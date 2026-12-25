@@ -974,6 +974,7 @@ sudo, 진짜 서버, 진짜 디스크 작업, 진짜 클라우드 계정은 자�
 | `internal/store/` | S3, 적합성 검사, 잠금 지기 | 공통 |
 | `internal/platform/platform.go` | 운영체제 약속 | 공통 |
 | 맨 위 폴더(`go.mod`, `README.md`), `cmd/`, `tools/`, `learn/` | 시작점, 빌드 도구, 설명 자료 | 공통 |
+| `memory/`, `docs/DEVLOG.md` | 현황, 버전마다 세 줄, 발행 문, 개발 기록 | 공통. Windows 자리는 자기가 발행하는 버전의 세 줄만 `memory/LOG.md`에 쓴다 |
 | `third_party/` | 엔진과 HSF의 버전, 주소, SHA-256. 파일은 빌드할 때 받는다 | 공통 |
 | `docs/common/`, `docs/linux/`, `docs/windows/` 안의 `TO_VERIFY.md` | 자리마다 확인하지 못한 것 | 자리마다 자기 것 |
 | `contracts/tests/expect_windows.json` | 운영체제마다 다른 기대값 | **Windows** (`contracts/`의 하나뿐인 예외) |
