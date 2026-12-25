@@ -5,8 +5,10 @@
 #   git gate review 바뀐곳|전체 찾은수 남은수 무엇으로     보안 점검을 적는다 (건너뛰면: review 건너뜀 까닭)
 #   git gate check v1.2.3   발행해도 되나. 버전 태그를 push하면 저절로 돈다
 # 새로 받은 폴더에서는 처음 한 번만: git -c alias.gate='!sh memory/gate.sh' gate start
+# HackNyang Dev Kit v0.1.0 · https://github.com/hacknyang-back/HackNyang-Dev-Kit
+# SPDX-License-Identifier: Apache-2.0
 WAS=$LC_ALL; export LC_ALL=C
-cd "$(git rev-parse --show-toplevel)" || exit 2
+root=$(git rev-parse --show-toplevel 2>/dev/null) && [ -n "$root" ] && cd "$root" || { echo '여기는 Git 저장소가 아니다. 저장소 폴더로 가거나 git init을 먼저 한다.' >&2; exit 1; }
 unset $(git rev-parse --local-env-vars)   # push 도중에 불려도 다른 저장소를 바르게 본다
 LOG=memory/LOG.md
 MINE=memory/private
@@ -70,6 +72,10 @@ push() { # 문이 만든 세 줄 커밋만, 비공개 저장소에만 올린다
 
 door() { # 태그를 push할 때 check가 돌게 하고, 어느 창에서나 git gate로 부를 수 있게 한다
   git config alias.gate >/dev/null || git config alias.gate '!sh memory/gate.sh'
+  if g=$(git config core.hooksPath) && [ "$g" != "$(git config --local core.hooksPath)" ]; then   # 거기에 달면 남의 저장소에서도 돈다
+    echo "주의: 모든 저장소가 함께 쓰는 훅 폴더($g)가 정해져 있어 문을 달지 못했다. 이 저장소만 따로 쓰려면 git config core.hooksPath .git/hooks 를 치고 다시 start 한다." >&2
+    return
+  fi
   h=$(git rev-parse --git-path hooks)/pre-push
   if [ ! -e "$h" ]; then
     mkdir -p "${h%/*}"
@@ -81,6 +87,7 @@ door() { # 태그를 push할 때 check가 돌게 하고, 어느 창에서나 git
 
 start() {
   door
+  git check-ignore -q $MINE/x || echo 'private/' >>memory/.gitignore   # 복사할 때 빠졌으면
   mkdir -p $MINE && rm -f $MINE/card.md
   none='이 컴퓨터에 지난 제품들의 기록이 없다'
   if k=$(hkc); then
@@ -90,9 +97,10 @@ start() {
   fi
   note "시작 | $(card)"
   if [ -s $MINE/card.md ]; then cat $MINE/card.md; else echo "한 장 없음: $none. 그대로 일한다."; fi
+  [ -e .gitignore ] || echo '.gitignore가 없다. 시험이나 빌드가 저절로 만드는 것(__pycache__/, node_modules/ 같은 것)을 적어 커밋해 두면 나중에 덜 막힌다.'
 }
 
-changed() { git -c core.quotepath=false diff --name-only "$1" "$2" -- . ':(exclude)memory' ':(exclude)*.md'; }   # 코드만 본다
+changed() { git -c core.quotepath=false diff --name-only "$1" "$2" -- . ':(exclude)*.md'; }   # 글은 보지 않는다
 
 ver() { sed -n 's/^## \(v[0-9][^ ]*\).*/\1/p' $LOG | tr -d '\r' | head -n 1; }   # 맨 위 버전
 top() { # 맨 위 버전(v)과 지금 커밋(c). 적으려는 줄의 자리가 있고, 커밋하지 않은 코드가 없어야 한다
@@ -100,13 +108,16 @@ top() { # 맨 위 버전(v)과 지금 커밋(c). 적으려는 줄의 자리가 �
   [ -n "$v" ] || die "$LOG 맨 위에 '## v0.1.0 · 날짜' 항목부터 쓴다."
   git rev-parse -q --verify "refs/tags/$v" >/dev/null && die "맨 위 항목 $v 은(는) 이미 태그가 있다. 발행한 버전이면 새 버전 항목부터 쓰고, 막혀서 못 올린 태그면 지운다: git tag -d $v"
   awk -v k="- $1:" '/^## v/ {n++} n == 1 && index($0, k) == 1 {d = 1} END {exit !d}' $LOG || die "$LOG 의 $v 항목에 '- $1:' 줄이 없다."
-  dirty=$(git status --porcelain -- . ':(exclude)memory' ':(exclude)*.md' | head -n 3)
+  u=all; [ "$1" = 시험 ] || u=no   # 시험은 Git이 모르는 파일도 쓸 수 있다. 점검은 커밋된 것만 본다
+  dirty=$(git status --porcelain --untracked-files=$u -- . ':(exclude)*.md' | head -n 3)
+  case $dirty in *'?? '*) made='
+시험이나 빌드가 저절로 만든 것이면 커밋하지 말고, 그 이름을 .gitignore에 적고 .gitignore를 커밋한다. 예: __pycache__/' ;; *) made= ;; esac
   [ -z "$dirty" ] || die "커밋하지 않은 것이 있다. 본 코드와 발행할 코드가 같아야 하니 커밋부터 한다:
-$dirty"
+$dirty$made"
   c=$(git rev-parse --short HEAD)
 }
 put() { # put 이름 글: 맨 위 버전의 그 줄을 새로 쓴다
-  LINE="- $1: $2" awk -v k="- $1:" '/^## v/ {n++} n == 1 && !d && index($0, k) == 1 {print ENVIRON["LINE"]; d = 1; next} {print}' $LOG >$LOG.new &&
+  LINE=$(printf '%s' "- $1: $2" | tr '\r\n' '  ') awk -v k="- $1:" '/^## v/ {n++} n == 1 && !d && index($0, k) == 1 {print ENVIRON["LINE"]; d = 1; next} {print}' $LOG >$LOG.new &&
     cat $LOG.new >$LOG && rm -f $LOG.new
 }
 
@@ -116,8 +127,13 @@ runtest() {
   (if [ -n "$WAS" ]; then LC_ALL=$WAS; else unset LC_ALL; fi; exec "$@"); r=$?
   [ $r = 0 ] && w=통과 || w="실패($r)"
   p=${1##*/}; shift; set -- "$p" "$@"   # 프로그램이 놓인 폴더(집 경로)는 적지 않는다
-  put 시험 "$w · $c · $* · $(now) · $(card)"
-  note "시험 $w | $v | $*"
+  s=
+  for a; do   # 명령은 공개 기록에 남는다. 이름이 비밀 같은 값은 가린다
+    case $a in *[Kk][Ee][Yy]*=* | *[Tt][Oo][Kk][Ee][Nn]*=* | *[Ss][Ee][Cc][Rr][Ee][Tt]*=* | *[Pp][Aa][Ss][Ss]*=*) a="${a%%=*}=…" ;; esac
+    s="$s$a "
+  done
+  put 시험 "$w · $c · $s· $(now) · $(card)"
+  note "시험 $w | $v | $s"
   echo "$v 시험 $w. $LOG 에 적었다."
   return $r
 }
@@ -202,7 +218,11 @@ check() { # check 버전 커밋
     seen=$x   # 마지막에 본 것이 점검 줄이다
     case $x in 바뀐곳*) printf '%s\n' "$log" | grep -q '^- 점검: 전체 · ' || off 점검 '전체를 본 적이 없다. 바뀐 곳만 보면 그 앞의 코드는 아무도 안 본 것이다. 한 번은 전체를 본다.' ;; esac
   fi
-  [ -z "$(git ls-tree -r --name-only "$c" -- $MINE)" ] || no "$MINE 이 커밋에 들어 있다. 공개하면 안 된다."
+  if [ -n "$(git ls-tree -r --name-only "$c" -- $MINE)" ]; then no "$MINE 이 커밋에 들어 있다. 공개하면 안 된다."
+  else
+    x=$(git rev-list --full-history -n 1 "$c" --not --remotes -- $MINE)   # 아직 올리지 않은 커밋만. 이미 올라간 것은 여기서 막아도 늦다
+    [ -z "$x" ] || no "$MINE 이 전에 커밋된 적이 있다. 파일을 지워도 기록에 남아 함께 공개된다. Claude에게 \"아직 올리지 않은 커밋에서 $MINE 을 빼 줘\"라고 한다."
+  fi
   for f in $LOG "$(sed -n 's/^현황: *\([^ ]*\).*/\1/p' CLAUDE.md 2>/dev/null | tr -d '\r' | head -n 1)" memory/STATUS.md; do
     [ -n "$f" ] || continue
     x=$(git show "$c:$f" 2>/dev/null | grep -nE '(^|[^0-9.])(10\.[0-9]{1,3}|192\.168|172\.(1[6-9]|2[0-9]|3[01]))\.[0-9]{1,3}\.[0-9]{1,3}|[A-Za-z0-9._-]+@[A-Za-z0-9-]+\.[A-Za-z]{2,}|gh[pousr]_[A-Za-z0-9]{20}|github_pat_|sk-[A-Za-z0-9_-]{20}|AKIA[0-9A-Z]{16}|-----BEGIN|[\\/]Users[\\/]|/home/[a-z]' | cut -d: -f1 | head -n 3)
@@ -252,5 +272,5 @@ case $1 in
       else bad=1; echo "막힌 태그를 먼저 지운다: git tag -d ${ref#refs/tags/}   그다음 고치고, 커밋하고, 태그를 다시 붙여 올린다." >&2; fi
     done
     exit $bad ;;
-  *) sed -n '2,7s/^# \{0,1\}//p' "$0" ;;
+  *) sed -n '2,8s/^# \{0,1\}//p' "$0" ;;
 esac
