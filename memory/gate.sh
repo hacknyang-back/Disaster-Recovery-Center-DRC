@@ -2,6 +2,7 @@
 # 발행 문. git과 sh만 쓴다. Windows에서는 Git에 들어 있는 sh로 돈다.
 #   sh memory/gate.sh start          시작: 한 장을 받아 보여 주고, 태그 push에 문을 단다
 #   sh memory/gate.sh test 명령…     시험을 돌리고 결과를 LOG.md 맨 위 항목에 적는다
+#   sh memory/gate.sh review 바뀐곳|전체 찾은수 남은수 무엇으로     보안 점검을 적는다 (건너뛰면: review 건너뜀 까닭)
 #   sh memory/gate.sh check v1.2.3   발행해도 되나. 버전 태그를 push하면 저절로 돈다
 WAS=$LC_ALL; export LC_ALL=C
 cd "$(git rev-parse --show-toplevel)" || exit 2
@@ -53,25 +54,66 @@ start() {
   if [ -s $MINE/card.md ]; then cat $MINE/card.md; else echo '한 장 없음: 지난 기록이 이 컴퓨터에 없거나 읽지 못했다. 그대로 일한다.'; fi
 }
 
-runtest() {
-  [ $# -gt 0 ] || die '시험 명령을 적는다. 예: sh memory/gate.sh test python -m pytest -q'
-  v=$(sed -n 's/^## \(v[0-9][^ ]*\).*/\1/p' $LOG | tr -d '\r' | head -n 1)
+changed() { git -c core.quotepath=false diff --name-only "$1" "$2" -- . ':(exclude)memory' ':(exclude)*.md'; }   # 코드만 본다
+
+ver() { sed -n 's/^## \(v[0-9][^ ]*\).*/\1/p' $LOG | tr -d '\r' | head -n 1; }   # 맨 위 버전
+top() { # 맨 위 버전(v)과 지금 커밋(c). 적으려는 줄의 자리가 있고, 커밋하지 않은 코드가 없어야 한다
+  v=$(ver)
   [ -n "$v" ] || die "$LOG 맨 위에 '## v0.1.0 · 날짜' 항목부터 쓴다."
   git rev-parse -q --verify "refs/tags/$v" >/dev/null && die "맨 위 항목 $v 은(는) 이미 태그가 있다. 새 버전 항목부터 쓴다."
+  awk -v k="- $1:" '/^## v/ {n++} n == 1 && index($0, k) == 1 {d = 1} END {exit !d}' $LOG || die "$LOG 의 $v 항목에 '- $1:' 줄이 없다."
   dirty=$(git status --porcelain -- . ':(exclude)memory' ':(exclude)*.md' | head -n 3)
-  [ -z "$dirty" ] || die "커밋하지 않은 것이 있다. 시험한 코드와 발행할 코드가 같아야 하니 커밋부터 한다:
+  [ -z "$dirty" ] || die "커밋하지 않은 것이 있다. 본 코드와 발행할 코드가 같아야 하니 커밋부터 한다:
 $dirty"
   c=$(git rev-parse --short HEAD)
+}
+put() { # put 이름 글: 맨 위 버전의 그 줄을 새로 쓴다
+  LINE="- $1: $2" awk -v k="- $1:" '/^## v/ {n++} n == 1 && !d && index($0, k) == 1 {print ENVIRON["LINE"]; d = 1; next} {print}' $LOG >$LOG.new &&
+    cat $LOG.new >$LOG && rm -f $LOG.new
+}
+
+runtest() {
+  [ $# -gt 0 ] || die '시험 명령을 적는다. 예: sh memory/gate.sh test python -m pytest -q'
+  top 시험
   (if [ -n "$WAS" ]; then LC_ALL=$WAS; else unset LC_ALL; fi; exec "$@"); r=$?
   [ $r = 0 ] && w=통과 || w="실패($r)"
   p=${1##*/}; shift; set -- "$p" "$@"   # 프로그램이 놓인 폴더(집 경로)는 적지 않는다
-  LINE="- 시험: $w · $c · $* · $(now) · $(card)" \
-    awk '/^## v/ {n++} n == 1 && !d && /^- 시험:/ {print ENVIRON["LINE"]; d = 1; next} {print} END {exit !d}' $LOG >$LOG.new ||
-    { rm -f $LOG.new; die "$LOG 의 $v 항목에 '- 시험:' 줄이 없다."; }
-  cat $LOG.new >$LOG && rm -f $LOG.new
+  put 시험 "$w · $c · $* · $(now) · $(card)"
   note "시험 $w | $v | $*"
   echo "$v 시험 $w. $LOG 에 적었다."
   return $r
+}
+
+review() { # 무엇을 어떻게 볼지는 정하지 않는다. 했다고 적은 것과, 그 뒤에 코드가 바뀌었는지만 다룬다
+  git rev-parse -q --verify "refs/tags/$(ver)" >/dev/null && n=0 || n=1   # 아직 발행하지 않은 맨 위 항목은 뺀다
+  p=$(awk -v m=$n '/^## v/ {n++} n > m' $LOG | sed -n -e 's/^- 점검: 전체 · \([0-9a-f]*\) .*/\1/p' -e 's/^- 점검: 바뀐곳 · \([0-9a-f]*\) .*/\1/p' | head -n 1)
+  [ -n "$p" ] && from="'git diff $p HEAD'에서 바뀐 곳을 보안 점검해 줘" || from='저장소 전체를 보안 점검해 줘'
+  how="sh memory/gate.sh review 바뀐곳|전체 찾은수 남은수 무엇으로   (건너뛰면: review 건너뜀 까닭)
+이번에 볼 곳: Claude에게 \"$from\"라고 한다."
+  case $1 in
+    건너뜀) [ -n "$2" ] || die "까닭을 적는다. $how"
+      top 점검; shift
+      if [ -z "$p" ]; then x='점검한 적 없음'
+      elif x=$(changed "$p" HEAD 2>/dev/null); then x="지난 점검 뒤 바뀐 파일 $(printf '%s' "$x" | grep -c '')개"
+      else x='지난 점검 뒤 바뀐 파일 수 모름'; fi
+      put 점검 "건너뜀 · $c · $* · $x · $(now)" ;;
+    전체 | 바뀐곳) s=$1 f=$2 l=$3
+      case $f in '' | *[!0-9]*) die "찾은 수를 적는다. $how" ;; esac
+      case $l in '' | *[!0-9]*) die "남은 수를 적는다. $how" ;; esac
+      [ -n "$4" ] || die "무엇으로 점검했는지 적는다. $how"
+      top 점검; shift 3
+      ! awk '/^## v/ {n++} n == 1' $LOG | grep -q '^- 점검: 전체 · ' || s=전체   # 전체를 보고 고친 뒤, 고친 곳만 다시 본 것
+      put 점검 "$s · $c · 찾음 $f · 남음 $l · $* · $(now)"
+      [ "$l" = 0 ] || echo "남은 $l개의 내용은 $MINE/ 에만 적는다. 공개 기록에는 수만 남긴다."
+      [ "$s" = 전체 ] || for b in HEAD main master; do
+        git merge-base --is-ancestor HEAD "refs/remotes/origin/$b" 2>/dev/null || continue
+        echo "주의: 이 코드는 이미 main에 올라가 있다. /security-review는 main에 없는 변경만 보므로 볼 것이 없어 0개였을 수 있다. 그랬다면 Claude에게 \"$from\"라고 시키고 다시 적는다."
+        break
+      done ;;
+    *) die "$how" ;;
+  esac
+  note "점검 | $v"
+  echo "$v 점검을 $LOG 에 적었다. 점검한 뒤에 코드를 고치면 다시 보고 다시 적는다."
 }
 
 check() { # check 버전 커밋
@@ -92,16 +134,27 @@ check() { # check 버전 커밋
         *) [ "$(printf '%s\n' "$log" | grep -cxF -- "- $k: $x")" = 1 ] || no "'$k' 줄이 전에 쓴 것과 똑같다." ;;
       esac
     done
-    x=$(printf '%s\n' "$entry" | sed -n 's/^- 시험: *//p' | head -n 1)
-    t=$(echo "$x" | sed -n 's/^통과 · \([0-9a-f]\{7,40\}\) .*/\1/p')
-    if [ -z "$t" ]; then
-      case $x in 실패*) no '마지막 시험이 실패했다.' ;; *) no '시험 기록이 없다. sh memory/gate.sh test 시험명령' ;; esac
-    elif ! git cat-file -e "$t^{commit}" 2>/dev/null; then
-      no "시험한 커밋 $t 이(가) 이 저장소에 없다."
-    else
-      x=$(git -c core.quotepath=false diff --name-only "$t" "$c" -- . ':(exclude)memory' ':(exclude)*.md' | head -n 3)
-      [ -z "$x" ] || no "시험한 뒤에 바뀐 파일이 있다. 다시 시험한다: $(echo $x)"
-    fi
+    for k in 시험 점검; do
+      x=$(printf '%s\n' "$entry" | sed -n "s/^- $k: *//p" | head -n 1)
+      case $k:$x in
+        시험:통과\ * | 점검:전체\ * | 점검:바뀐곳\ * | 점검:건너뜀\ *) t=$(echo "$x" | sed -n 's/^[^ ]* · \([0-9a-f]\{7,40\}\) .*/\1/p') ;;
+        시험:실패*) no '마지막 시험이 실패했다.'; continue ;;
+        *) t= ;;
+      esac
+      if [ -z "$t" ]; then
+        [ $k = 시험 ] && no '시험 기록이 없다. sh memory/gate.sh test 시험명령' || no '보안 점검 기록이 없다. sh memory/gate.sh review 라고 치면 쓰는 법이 나온다'
+        continue
+      fi
+      [ "$(printf '%s\n' "$log" | grep -cxF -- "- $k: $x")" = 1 ] || no "'$k' 줄이 전에 쓴 것과 똑같다."
+      if ! git cat-file -e "$t^{commit}" 2>/dev/null; then
+        no "${k}한 커밋 $t 이(가) 이 저장소에 없다."
+      else
+        y=$(changed "$t" "$c" | head -n 3)
+        [ -z "$y" ] || no "${k}한 뒤에 바뀐 파일이 있다. 다시 ${k}한다: $(echo $y)"
+      fi
+    done
+    seen=$x   # 마지막에 본 것이 점검 줄이다
+    case $x in 바뀐곳*) printf '%s\n' "$log" | grep -q '^- 점검: 전체 · ' || no '전체를 본 적이 없다. 바뀐 곳만 보면 그 앞의 코드는 아무도 안 본 것이다. 한 번은 전체를 본다.' ;; esac
   fi
   [ -z "$(git ls-tree -r --name-only "$c" -- $MINE)" ] || no "$MINE 이 커밋에 들어 있다. 공개하면 안 된다."
   for f in $LOG memory/STATUS.md; do
@@ -117,7 +170,7 @@ check() { # check 버전 커밋
 }
 
 passed() { # 통과한 기록 한 줄을 남기고, 세 줄을 다음 제품의 한 장에 올린다
-  line="$(about 1) $1 | $(card) | 막힌 횟수 $(grep -c "막음 | $1 |" $MINE/gate.log 2>/dev/null)"
+  line="$(about 1) $1 | $(card) | 막힌 횟수 $(grep -c "막음 | $1 |" $MINE/gate.log 2>/dev/null) | 점검 $seen"
   note "통과 | $line"
   k=$(hkc) && code=$(about 1) && ask "$k" fill "$code" --from "$PWD" >&2 || { echo '세 줄을 옮길 기록 폴더가 이 컴퓨터에 없다. 나중에 기록 쪽에서 가져간다.' >&2; return 0; }
   echo "- $(now) | $line" >>"$k/knowledge/gate-log.md"
@@ -133,6 +186,7 @@ passed() { # 통과한 기록 한 줄을 남기고, 세 줄을 다음 제품의 
 case $1 in
   start) start ;;
   test) shift; runtest "$@" ;;
+  review) shift; review "$@" ;;
   check) [ -n "$2" ] || die '버전을 적는다. 예: sh memory/gate.sh check v0.1.0'
     door; at=HEAD; git rev-parse -q --verify "refs/tags/$2" >/dev/null && at=refs/tags/$2
     check "$2" "$at" ;;
@@ -143,5 +197,5 @@ case $1 in
       if check "${ref#refs/tags/}" "$sha" </dev/null >&2; then passed "${ref#refs/tags/}" </dev/null; else bad=1; fi
     done
     exit $bad ;;
-  *) sed -n '2,5s/^# \{0,1\}//p' "$0" ;;
+  *) sed -n '2,6s/^# \{0,1\}//p' "$0" ;;
 esac
