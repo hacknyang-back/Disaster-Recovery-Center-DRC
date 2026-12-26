@@ -1,0 +1,455 @@
+// Package s3 는 S3 말을 쓰는 저장소에 노아가 직접 하는 일이다: 덮지 않고 올리기, 판 보기, 잠금 보기와 늘리기, 적합성 검사.
+// 사본을 읽고 푸는 일은 엔진이 한다. 여기에는 자료를 지우는 길이 하나뿐이고(Delete), 적합성 검사의 시험 파일에만 쓴다.
+package s3
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/md5"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/xml"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/engine"
+)
+
+// 거절된 까닭. 이것을 섞으면 "권한이 없어서 못 지운 것"을 "잠겨서 못 지운 것"으로 센다.
+var (
+	ErrLocked   = errors.New("잠겨 있어 거절했습니다")
+	ErrDenied   = fmt.Errorf("%w(S3)", engine.ErrDenied)
+	ErrKey      = errors.New("열쇠가 틀렸습니다")
+	ErrNotFound = errors.New("없습니다")
+	ErrExists   = errors.New("이미 있습니다")
+	ErrClock    = errors.New("이 컴퓨터의 시계가 저장소와 많이 다릅니다")
+	ErrNoWay    = errors.New("이 저장소가 모르는 요청입니다")
+)
+
+// Error 는 저장소가 한 말이다. Code와 Status로 까닭을 가린다.
+type Error struct {
+	Status  int
+	Code    string
+	Message string
+	Op      string
+	kind    error
+}
+
+func (e *Error) Error() string {
+	return fmt.Sprintf("%v (%s, %d %s: %s)", e.kind, e.Op, e.Status, e.Code, e.Message)
+}
+func (e *Error) Unwrap() error { return e.kind }
+
+// Client 는 통 하나의 자리 하나만 본다. 이름은 모두 자리(Prefix) 아래의 상대 이름이다.
+type Client struct {
+	Repo   engine.Repo
+	Access string
+	Secret engine.Secret
+	Limit  int64 // 올리기 속도. 초당 바이트. 0이면 끝없이
+	Skew   time.Duration
+	http   *http.Client
+}
+
+func New(r engine.Repo, s engine.Secrets) *Client {
+	return &Client{Repo: r, Access: s.AccessKey, Secret: s.SecretKey, http: &http.Client{
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }, // 서명한 요청을 다른 주소로 보내지 않는다
+		Transport: &http.Transport{DialContext: (&net.Dialer{Timeout: 15 * time.Second}).DialContext, TLSHandshakeTimeout: 15 * time.Second,
+			ResponseHeaderTimeout: 2 * time.Minute, IdleConnTimeout: 30 * time.Second, MaxIdleConnsPerHost: 8},
+	}}
+}
+
+func (c *Client) Close() { c.http.CloseIdleConnections() }
+
+func hexsum(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
+
+func mac(k []byte, s string) []byte {
+	h := hmac.New(sha256.New, k)
+	h.Write([]byte(s))
+	return h.Sum(nil)
+}
+
+// escape 는 서명이 정한 대로 글자를 바꾼다. 표준 라이브러리의 것은 빈칸과 몇 글자가 다르다.
+func escape(s string, slash bool) string {
+	var b strings.Builder
+	for i := range len(s) {
+		switch c := s[i]; {
+		case c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z', c >= '0' && c <= '9', c == '-', c == '_', c == '.', c == '~', c == '/' && !slash:
+			b.WriteByte(c)
+		default:
+			fmt.Fprintf(&b, "%%%02X", c)
+		}
+	}
+	return b.String()
+}
+
+type req struct {
+	op, method, key string // key가 비면 통에 하는 일
+	q               map[string]string
+	h               map[string]string
+	body            io.Reader
+	size            int64
+	sum             string // 몸의 SHA-256
+}
+
+func (c *Client) do(ctx context.Context, r req) (*http.Response, error) {
+	path := "/" + escape(c.Repo.Bucket, true)
+	if r.key != "" {
+		path += "/" + escape(r.key, false)
+	}
+	var qs []string
+	for k, v := range r.q {
+		qs = append(qs, escape(k, true)+"="+escape(v, true))
+	}
+	slices.Sort(qs)
+	scheme := "https://"
+	if c.Repo.Insecure {
+		scheme = "http://"
+	}
+	u, err := url.Parse(scheme + c.Repo.Endpoint + path)
+	if err != nil {
+		return nil, err
+	}
+	u.RawPath, u.RawQuery = path, strings.Join(qs, "&")
+	if r.sum == "" {
+		r.sum = hexsum(nil)
+	}
+	q, err := http.NewRequestWithContext(ctx, r.method, u.String(), r.body)
+	if err != nil {
+		return nil, err
+	}
+	q.URL = u
+	q.ContentLength = r.size
+	now := time.Now().UTC()
+	day, at := now.Format("20060102"), now.Format("20060102T150405Z")
+	h := map[string]string{"host": u.Host, "x-amz-content-sha256": r.sum, "x-amz-date": at}
+	for k, v := range r.h {
+		h[strings.ToLower(k)] = v
+	}
+	var names []string
+	for k, v := range h {
+		names = append(names, k)
+		if k != "host" {
+			q.Header.Set(k, v)
+		}
+	}
+	slices.Sort(names)
+	var canon strings.Builder
+	for _, k := range names {
+		canon.WriteString(k + ":" + strings.TrimSpace(h[k]) + "\n")
+	}
+	region := c.Repo.Region
+	if region == "" {
+		region = "us-east-1"
+	}
+	signed, scope := strings.Join(names, ";"), day+"/"+region+"/s3/aws4_request"
+	text := "AWS4-HMAC-SHA256\n" + at + "\n" + scope + "\n" + hexsum([]byte(strings.Join([]string{r.method, path, u.RawQuery, canon.String(), signed, r.sum}, "\n")))
+	key := mac(mac(mac(mac([]byte("AWS4"+c.Secret.Reveal()), day), region), "s3"), "aws4_request")
+	q.Header.Set("Authorization", "AWS4-HMAC-SHA256 Credential="+c.Access+"/"+scope+", SignedHeaders="+signed+", Signature="+hex.EncodeToString(mac(key, text)))
+	res, err := c.http.Do(q)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, fmt.Errorf("%w (%s: %v)", engine.ErrUnreachable, r.op, errors.Unwrap(err))
+	}
+	if d, err := http.ParseTime(res.Header.Get("Date")); err == nil {
+		c.Skew = d.Sub(now).Round(time.Second)
+	}
+	if res.StatusCode/100 == 2 {
+		return res, nil
+	}
+	defer res.Body.Close()
+	b, _ := io.ReadAll(io.LimitReader(res.Body, 64<<10))
+	var x struct{ Code, Message string }
+	_ = xml.Unmarshal(b, &x)
+	return nil, &Error{res.StatusCode, x.Code, x.Message, r.op, kind(res.StatusCode, x.Code, x.Message)}
+}
+
+// kind 는 거절된 까닭을 가린다. 잠겨서 거절했다는 말이 분명할 때만 잠금으로 센다. 모르면 "권한이 없음"이다.
+func kind(status int, code, msg string) error {
+	m := strings.ToLower(msg)
+	switch {
+	case code == "InvalidAccessKeyId" || code == "SignatureDoesNotMatch" || code == "InvalidToken" || code == "ExpiredToken":
+		return ErrKey
+	case code == "RequestTimeTooSkewed":
+		return ErrClock
+	case code == "ObjectLocked" || (code == "AccessDenied" || code == "InvalidRequest") && (strings.Contains(m, "object lock") || strings.Contains(m, "object is locked") || strings.Contains(m, "worm")):
+		return ErrLocked
+	case status == http.StatusPreconditionFailed || code == "PreconditionFailed":
+		return ErrExists
+	case status == http.StatusNotImplemented || status == http.StatusMethodNotAllowed || code == "NotImplemented":
+		return ErrNoWay
+	case status == http.StatusNotFound:
+		return ErrNotFound
+	case status == http.StatusForbidden || status == http.StatusUnauthorized:
+		return ErrDenied
+	case status >= 500 || status == http.StatusTooManyRequests || code == "SlowDown":
+		return engine.ErrUnreachable
+	}
+	return engine.ErrUnknown
+}
+
+// Put 은 없을 때만 올린다. 있으면 ErrExists다. 몸을 두 번 읽으므로 처음으로 되돌릴 수 있어야 한다.
+// 저장소가 "없을 때만"을 모르면 ErrNoWay다. 덮을 수 있는 방법으로 바꿔 하지 않는다.
+func (c *Client) Put(ctx context.Context, name string, body io.ReadSeeker) error {
+	_, err := c.put(ctx, name, body, map[string]string{"if-none-match": "*"})
+	return err
+}
+
+func (c *Client) put(ctx context.Context, name string, body io.ReadSeeker, h map[string]string) (version string, err error) {
+	s, m := sha256.New(), md5.New()
+	n, err := io.Copy(io.MultiWriter(s, m), body)
+	if err != nil {
+		return "", err
+	}
+	if _, err = body.Seek(0, io.SeekStart); err != nil {
+		return "", err
+	}
+	h["content-md5"] = base64.StdEncoding.EncodeToString(m.Sum(nil)) // 잠긴 저장소에 올릴 때 꼭 있어야 한다. 도중에 깨진 것도 저장소가 거절한다
+	h["content-length"] = strconv.FormatInt(n, 10)
+	res, err := c.do(ctx, req{op: "올리기", method: "PUT", key: c.Repo.Prefix + name, h: h, body: io.NopCloser(&slow{ctx: ctx, r: io.LimitReader(body, n), rate: c.Limit, t: time.Now()}), size: n, sum: hex.EncodeToString(s.Sum(nil))})
+	if err != nil {
+		return "", err
+	}
+	return res.Header.Get("X-Amz-Version-Id"), drain(res)
+}
+
+func drain(r *http.Response) error {
+	_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, 1<<20))
+	return r.Body.Close()
+}
+
+// slow 는 정한 속도보다 빨리 읽히지 않는다.
+type slow struct {
+	ctx  context.Context
+	r    io.Reader
+	rate int64
+	t    time.Time
+	n    int64
+}
+
+func (s *slow) Read(p []byte) (int, error) {
+	if s.rate > 0 {
+		p = p[:min(int64(len(p)), max(s.rate/10, 1))]
+		if wait := time.Duration(float64(s.n)/float64(s.rate)*float64(time.Second)) - time.Since(s.t); wait > 0 {
+			select {
+			case <-time.After(wait):
+			case <-s.ctx.Done():
+				return 0, s.ctx.Err()
+			}
+		}
+	}
+	n, err := s.r.Read(p)
+	s.n += int64(n)
+	return n, err
+}
+
+// Get 은 판 하나를 읽는다. version이 비면 가장 새 것. max보다 크면 오류다.
+func (c *Client) Get(ctx context.Context, name, version string, max int64) ([]byte, error) {
+	q := map[string]string{}
+	if version != "" {
+		q["versionId"] = version
+	}
+	res, err := c.do(ctx, req{op: "읽기", method: "GET", key: c.Repo.Prefix + name, q: q})
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close()
+	b, err := io.ReadAll(io.LimitReader(res.Body, max+1))
+	if err == nil && int64(len(b)) > max {
+		err = fmt.Errorf("%s가 너무 큽니다", name)
+	}
+	return b, err
+}
+
+// Object 는 목록의 한 줄이다. 판 목록이면 Version이 있고, 숨김 표시면 Hidden이다.
+type Object struct {
+	Name    string // 자리를 뗀 이름
+	Size    int64
+	Mod     time.Time
+	Version string
+	Latest  bool
+	Hidden  bool
+}
+
+type listed struct {
+	IsTruncated bool
+	NextContinuationToken,
+	NextKeyMarker,
+	NextVersionIdMarker string
+	Contents, Version []entry
+	DeleteMarker      []entry
+}
+
+type entry struct {
+	Key          string
+	Size         int64
+	LastModified time.Time
+	VersionId    string
+	IsLatest     bool
+}
+
+const maxPages = 100_000 // 끝나지 않는 목록에 붙잡히지 않는다. 한 장에 1000개
+
+func (c *Client) pages(ctx context.Context, op string, q map[string]string, next func(l *listed) map[string]string, each func(Object) error) error {
+	seen := ""
+	for range maxPages {
+		res, err := c.do(ctx, req{op: op, method: "GET", q: q})
+		if err != nil {
+			return err
+		}
+		var l listed
+		err = xml.NewDecoder(io.LimitReader(res.Body, 64<<20)).Decode(&l)
+		_ = res.Body.Close()
+		if err != nil {
+			return fmt.Errorf("%w (%s: 목록을 읽지 못함: %v)", engine.ErrUnknown, op, err)
+		}
+		for i, part := range [][]entry{l.Contents, l.Version, l.DeleteMarker} {
+			for _, e := range part {
+				name, ok := strings.CutPrefix(e.Key, c.Repo.Prefix)
+				if !ok {
+					return fmt.Errorf("%w (%s: 묻지 않은 자리의 이름을 줌)", engine.ErrUnknown, op)
+				}
+				if err := each(Object{name, e.Size, e.LastModified, e.VersionId, e.IsLatest, i == 2}); err != nil {
+					return err
+				}
+			}
+		}
+		if !l.IsTruncated {
+			return nil
+		}
+		more := next(&l)
+		if k := fmt.Sprint(more); k == seen || len(more) == 0 {
+			return fmt.Errorf("%w (%s: 목록이 이어지지 않음)", engine.ErrUnknown, op)
+		} else {
+			seen = k
+		}
+		for k, v := range more {
+			q[k] = v
+		}
+	}
+	return fmt.Errorf("%w (%s: 목록이 끝나지 않음)", engine.ErrUnknown, op)
+}
+
+// List 는 지금 보이는 것을 이름 순서로 준다.
+func (c *Client) List(ctx context.Context, prefix string, each func(Object) error) error {
+	return c.pages(ctx, "목록", map[string]string{"list-type": "2", "prefix": c.Repo.Prefix + prefix}, func(l *listed) map[string]string {
+		if l.NextContinuationToken == "" {
+			return nil
+		}
+		return map[string]string{"continuation-token": l.NextContinuationToken}
+	}, each)
+}
+
+// Versions 는 지난 판과 숨김 표시까지 모두 준다.
+func (c *Client) Versions(ctx context.Context, prefix string, each func(Object) error) error {
+	return c.pages(ctx, "지난 판 목록", map[string]string{"versions": "", "prefix": c.Repo.Prefix + prefix}, func(l *listed) map[string]string {
+		if l.NextKeyMarker == "" {
+			return nil
+		}
+		return map[string]string{"key-marker": l.NextKeyMarker, "version-id-marker": l.NextVersionIdMarker}
+	}, each)
+}
+
+// Lock 은 판 하나의 잠금이다. 없으면 Mode가 비어 있다.
+type Lock struct {
+	Mode  string    `xml:"Mode"`
+	Until time.Time `xml:"RetainUntilDate"`
+}
+
+func (c *Client) Lock(ctx context.Context, name, version string) (l Lock, err error) {
+	res, err := c.do(ctx, req{op: "잠금 보기", method: "GET", key: c.Repo.Prefix + name, q: map[string]string{"retention": "", "versionId": version}})
+	if err != nil {
+		var e *Error
+		if errors.As(err, &e) && e.Code == "NoSuchObjectLockConfiguration" {
+			return l, nil
+		}
+		return
+	}
+	defer res.Body.Close()
+	return l, xml.NewDecoder(io.LimitReader(res.Body, 64<<10)).Decode(&l)
+}
+
+// Extend 는 잠금을 규정 준수 모드로 그날까지 늘린다. 줄이는 것은 저장소가 거절한다.
+func (c *Client) Extend(ctx context.Context, name, version string, until time.Time) error {
+	b := []byte(`<Retention xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Mode>COMPLIANCE</Mode><RetainUntilDate>` + until.UTC().Format("2006-01-02T15:04:05Z") + `</RetainUntilDate></Retention>`)
+	m := md5.Sum(b)
+	res, err := c.do(ctx, req{op: "잠금 늘리기", method: "PUT", key: c.Repo.Prefix + name, q: map[string]string{"retention": "", "versionId": version},
+		h: map[string]string{"content-md5": base64.StdEncoding.EncodeToString(m[:])}, body: strings.NewReader(string(b)), size: int64(len(b)), sum: hexsum(b)})
+	if err != nil {
+		return err
+	}
+	return drain(res)
+}
+
+// Bucket 은 통의 설정이다.
+type Bucket struct {
+	Versioning bool
+	Lock       bool
+	Mode       string // 저절로 붙는 잠금
+	Days       int
+}
+
+func (c *Client) Bucket(ctx context.Context) (b Bucket, err error) {
+	res, err := c.do(ctx, req{op: "판 기록 설정 보기", method: "GET", q: map[string]string{"versioning": ""}})
+	if err != nil {
+		return
+	}
+	var v struct{ Status string }
+	err = xml.NewDecoder(io.LimitReader(res.Body, 64<<10)).Decode(&v)
+	_ = res.Body.Close()
+	if err != nil && !errors.Is(err, io.EOF) {
+		return
+	}
+	b.Versioning = v.Status == "Enabled"
+	res, err = c.do(ctx, req{op: "잠금 설정 보기", method: "GET", q: map[string]string{"object-lock": ""}})
+	if err != nil {
+		if errors.Is(err, ErrNotFound) || errors.Is(err, ErrNoWay) {
+			err = nil
+		}
+		return
+	}
+	defer res.Body.Close()
+	var l struct {
+		ObjectLockEnabled string
+		Rule              struct {
+			DefaultRetention struct {
+				Mode        string
+				Days, Years int
+			}
+		}
+	}
+	if err = xml.NewDecoder(io.LimitReader(res.Body, 64<<10)).Decode(&l); err != nil {
+		return
+	}
+	d := l.Rule.DefaultRetention
+	b.Lock, b.Mode, b.Days = l.ObjectLockEnabled == "Enabled", d.Mode, d.Days+365*d.Years
+	return
+}
+
+// Delete 는 적합성 검사의 시험 파일에만 쓴다. 다른 이름이면 하지 않는다. version이 비면 숨김 표시만 남는다.
+func (c *Client) Delete(ctx context.Context, name, version string) error {
+	if !strings.HasPrefix(name, probe) {
+		return errors.New("시험 파일이 아닌 것은 지우지 않습니다")
+	}
+	q := map[string]string{}
+	if version != "" {
+		q["versionId"] = version
+	}
+	res, err := c.do(ctx, req{op: "지우기", method: "DELETE", key: c.Repo.Prefix + name, q: q})
+	if err != nil {
+		return err
+	}
+	return drain(res)
+}
+
+const probe = "noah-check/" // 적합성 검사의 시험 파일이 놓이는 자리
