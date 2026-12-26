@@ -532,6 +532,9 @@ func (a *App) office(ctx context.Context, path string, move bool) (id string, er
 	}
 	t := a.Target()
 	home, _ := real(a.o.Dir)
+	if inside(dst, "/drc") {
+		return "", errors.New("/drc는 노아가 시험 칸 안에서 쓰는 이름이라 되살려 볼 수 없습니다. 다른 이름의 폴더를 고르세요")
+	}
 	if inside(dst, home) || inside(home, dst) {
 		return "", errors.New("노아의 설정 폴더에는 보관할 수 없습니다")
 	}

@@ -255,6 +255,10 @@ func Build(ctx context.Context, root string, head core.ManifestHead, o Options) 
 		}
 		old, had := prev[rel]
 		delete(prev, rel)
+		// 지난 백업 도중에 바뀐 파일이다. 엔진은 바뀌기 앞의 시각으로 옛 내용을 들고 있을 수 있다. 누가 시각을 그때로 돌려놓았으면 엔진은 바뀐 것을 모른다
+		if had && old.Type == "f" && old.Hash == "" && e.Mod < old.Mod && !Match(head.Scope.Volatile, rel) {
+			n.Unsure = true
+		}
 		if !had || old.Size != e.Size || old.Mod != e.Mod || old.Type != e.Type {
 			if e.Type != "d" {
 				n.Changed++
@@ -382,7 +386,7 @@ func (t *Table) Settle(ctx context.Context, root string, live []string) error {
 		o := &t.Entries[k]
 		if o.Type != e.Type || o.Size != e.Size || o.Mod != e.Mod || o.Type != "d" && t.ctime[rel] != ctime(i) {
 			// 엔진이 담은 것은 이 시각의 파일이다. 앞의 시각을 적어 두면, 그 뒤에 시각이 안 바뀌게 쓴 것을 다음 백업이 알아채지 못한다
-			o.Type, o.Size, o.Mod, o.Chg = e.Type, e.Size, e.Mod, e.Chg
+			o.Type, o.Size, o.Mod, o.Chg = e.Type, e.Size, max(o.Mod, e.Mod), e.Chg
 			if o.Vol = o.Vol && e.Type != "d"; !o.Vol && o.Why == "" {
 				o.Hash, o.Why = "", WhyChanging
 			}
@@ -599,9 +603,15 @@ func (t *Table) Compare(ctx context.Context, dir string) (c core.FileCompare, mi
 			c.Changing++
 			note(&unsure, "백업 도중에 바뀜", e.Path)
 		case e.Why == WhyUnreadable:
+			if e.Type == "d" {
+				c.Total++
+			}
 			c.Unreadable++
 			note(&unsure, "읽지 못함", e.Path)
 		case e.Why == WhySpecial:
+			if e.Type == "d" {
+				c.Total++
+			}
 			c.Special++
 			note(&unsure, "특수 파일", e.Path)
 		case e.Why == WhyBadName:

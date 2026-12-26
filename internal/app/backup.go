@@ -244,32 +244,65 @@ func (a *App) backupFolder(ctx context.Context, j *Job, it core.Item, s core.Sto
 }
 
 // lastFailed 는 이 항목의 마지막 시험이 원본과 달랐고 그 뒤로 새 사본이 없는지다. 그러면 다음 백업은 모두 다시 읽어 담는다.
-func (a *App) lastFailed(item, store string) (bad bool) {
+// 그 뒤에 끊긴 시험이나 더 옛 사본의 시험은 그 실패를 지우지 못한다.
+func (a *App) lastFailed(item, store string) bool {
+	var failed *core.Drill
 	for _, e := range a.Evidence() {
 		if r := e.Run; r != nil && r.Item == item && r.Job == "backup" && r.Snapshot != "" {
-			bad = false
+			failed = nil
 		}
 		if d := e.Drill; d != nil && d.Item == item && d.From.Store == store {
-			t := core.Truth(*d)
-			bad = len(t) > 0 && t[0].State == core.Fail
+			switch t := core.Truth(*d); {
+			case len(t) > 0 && t[0].State == core.Fail:
+				failed = d
+			case len(t) > 0 && t[0].State == core.Unknown, failed != nil && d.From.AsOf.Before(failed.From.AsOf):
+			default:
+				failed = nil
+			}
 		}
 	}
-	return
+	return failed != nil
 }
 
 // tested 는 정리할 때 언제나 남길 사본이다: 지금 초록의 근거와, 항목마다 끝까지 되살려 봐서 모두 같았던 것 가운데 가장 새 것.
 // 뒤의 것은 마지막 시험이 "일부만"이어도 남긴다. 읽지 못하게 된 파일은 그 사본에만 들어 있을 수 있다.
-func (a *App) tested() (out []string) {
-	best := map[[2]string]core.From{}
+// 못 읽은 파일 없이 뜬 가장 새 사본과, 우리 기록에 없는 온전한 사본도 남긴다. 기록장을 새로 시작한 뒤에는 무엇이 귀한지 모른다.
+// 지금 저장소에 있는 것(all)만 본다. 다른 디스크에 있는 사본을 믿고 이 디스크의 것을 지우면 안 된다.
+func (a *App) tested(all []engine.Snapshot) (out []string) {
+	there, known := map[string]bool{}, map[string]bool{}
+	for _, q := range all {
+		there[q.ID] = true
+	}
+	last, read := map[string]core.Drill{}, map[string]string{}
 	for _, e := range a.Evidence() {
-		if d := e.Drill; d != nil && d.Scope == "full" && len(core.Truth(*d)) == 0 {
-			if k := [2]string{d.Item, d.From.Store}; !d.From.AsOf.Before(best[k].AsOf) {
-				best[k] = d.From
+		if d := e.Drill; d != nil && d.Scope == "full" {
+			if t := core.Truth(*d); len(t) == 0 || t[0].State != core.Unknown { // 끊긴 시험은 앞의 결과를 지우지 않는다
+				last[d.From.Snapshot] = *d
 			}
+		}
+		if r := e.Run; r != nil && r.Job == "backup" && r.Snapshot != "" {
+			known[r.Snapshot] = true
+			if there[r.Snapshot] && !slices.ContainsFunc(r.Problems, func(p core.Problem) bool { return p.Code == core.ProbUnreadable || p.Code == core.ProbMustMissing }) {
+				read[r.Item] = r.Snapshot
+			}
+		}
+	}
+	best := map[[2]string]core.From{}
+	for _, d := range last {
+		if k := [2]string{d.Item, d.From.Store}; there[d.From.Snapshot] && len(core.Truth(d)) == 0 && !d.From.AsOf.Before(best[k].AsOf) {
+			best[k] = d.From
 		}
 	}
 	for _, f := range best {
 		out = append(out, f.Snapshot)
+	}
+	for _, id := range read {
+		out = append(out, id)
+	}
+	for _, q := range whole(all, "") {
+		if !known[q.ID] {
+			out = append(out, q.ID)
+		}
 	}
 	for _, c := range a.Verdict().Cells {
 		if c.Proven != nil {
@@ -365,7 +398,7 @@ func (a *App) keep(r core.Run, all []engine.Snapshot) (k engine.KeepRule, ok boo
 	if core.Unreadable(t, a.Evidence()) { // 기록장을 믿을 수 없으면 무엇이 멀쩡한지 모른다
 		return k, false
 	}
-	k = engine.KeepRule{Daily: t.Keep.Daily, Weekly: t.Keep.Weekly, Monthly: t.Keep.Monthly, Always: a.tested()}
+	k = engine.KeepRule{Daily: t.Keep.Daily, Weekly: t.Keep.Weekly, Monthly: t.Keep.Monthly, Always: a.tested(all)}
 	acked := slices.ContainsFunc(a.Evidence(), func(e core.Evidence) bool {
 		return e.Check != nil && e.Check.What == "ack" && e.Check.Value.Run == r.ID
 	})

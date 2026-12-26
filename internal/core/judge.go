@@ -1082,7 +1082,7 @@ func (b *book) answer(v Verdict) Answer {
 // Label 은 화면에 보일 이름이다.
 func (it Item) Label() string {
 	return strings.Map(func(r rune) rune { // 이름에 줄바꿈을 넣어 결과 한 줄을 지어낼 수 있다
-		if unicode.IsControl(r) {
+		if unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) { // 글 방향을 뒤집는 글자로도 이름을 속일 수 있다
 			return ' '
 		}
 		return r
