@@ -206,12 +206,14 @@ function items(box) {
 
 // PostgreSQL 더하기. 먼저 붙어 보고, 모자란 것은 고칠 명령과 함께 보인다
 function dbPanel() {
-  const host = input('/var/run/postgresql', { class: 'drc-path' }), port = input('5432', { inputmode: 'numeric' }), user = input('drc'), name = input('', { placeholder: '안 적으면 PostgreSQL' }), bin = input('', { class: 'drc-path', placeholder: '안 적으면 찾습니다' });
-  const pw = input('', { type: 'password', autocomplete: 'new-password' }), found = h('div.drc-stack', { 'aria-live': 'polite' });
+  const host = input('/var/run/postgresql', { class: 'drc-path' }), port = input('5432', { inputmode: 'numeric' }), user = input('drc_backup'), name = input('', { placeholder: '안 적으면 PostgreSQL' }), bin = input('', { class: 'drc-path', placeholder: '안 적으면 찾습니다' });
+  const pw = input('', { type: 'password', autocomplete: 'new-password' }), found = h('div.drc-stack', { 'aria-live': 'polite' }), sql = h('pre.drc-cmd');
+  get('/api/db/account').then(r => { sql.textContent = r.sql; }).catch(() => {});
   const body = () => ({ host: host.value.trim(), port: +port.value || 0, user: user.value.trim(), password: pw.value, bin: bin.value.trim(), name: name.value });
   const show1 = c => found.replaceChildren(h('p', c.ok ? badge('green', '백업할 수 있습니다') : badge('yellow', '먼저 고칠 것이 있습니다'), ` PostgreSQL ${plain(c.version)}, DB ${num((c.databases || []).length)}개, ${size(c.bytes || 0)}`),
     c.findings.map(f => h('div', h('p', (f.stop ? '고쳐야 함: ' : '알아 둘 것: ') + plain(f.text)), f.fix ? h('pre.drc-cmd', plain(f.fix)) : null)));
-  return panel('PostgreSQL 더하기', h('p.drc-note', '연결해서 읽기만 합니다. 모자란 것이 있으면 DB 관리자가 칠 명령을 보여 줍니다.'), h('div.drc-cols', field('주소 또는 소켓 폴더', host), field('포트', port), field('백업용 계정', user), field('비밀번호', pw, '이 컴퓨터에만 저장합니다. 비밀번호 없이 붙는 계정이면 비워 두세요')),
+  return panel('PostgreSQL 더하기', h('p.drc-note', '읽기만 하는 백업용 계정으로 붙습니다. 모자란 것이 있으면 DB 관리자가 칠 명령을 보여 줍니다.'),
+    h('details', h('summary', '처음이면: 백업용 계정 만들기'), h('p.drc-note', 'DB 관리자가 psql에서 한 번 칩니다. 표를 고치는 권한은 주지 않습니다. 마지막 두 줄은 노아가 멈춰 있을 때 DB 디스크가 차지 않게 합니다.'), sql), h('div.drc-cols', field('주소 또는 소켓 폴더', host), field('포트', port), field('백업용 계정', user), field('비밀번호', pw, '이 컴퓨터에만 저장합니다. 비밀번호 없이 붙는 계정이면 비워 두세요')),
     h('details', h('summary', '자세히: 이름, 프로그램 폴더'), h('div.drc-cols', field('이름', name), field('PostgreSQL 프로그램 폴더', bin, 'pg_basebackup이 들어 있는 폴더. DB와 주 버전이 같아야 합니다'))), found,
     h('div.drc-row', button('연결 확인', async () => { found.replaceChildren(h('p.drc-note', '붙어 봅니다')); try { show1(await post('/api/db/check', body())); } catch (e) { found.replaceChildren(); throw e; } }),
       button('더하기', async () => { const c = await post('/api/db/check', body()); if (!c.ok) { show1(c); throw new Error('먼저 고칠 것이 있습니다. 아래의 명령을 DB 관리자에게 부탁하세요'); } await post('/api/db', body()); await refresh(); show(at); good('PostgreSQL 더하기', '지킬 것에 넣었습니다. 변경 기록을 받기 시작했습니다'); }, '.primary')));

@@ -166,7 +166,11 @@ func (s Source) Check(ctx context.Context) (in Info, out []Finding, err error) {
 	for _, p := range []string{"pg_basebackup", "pg_receivewal", "pg_verifybackup", "pg_waldump"} {
 		v, e := pgroom.Version(ctx, s.BinDir, p)
 		if e != nil || v != in.Server.Major {
-			add("programs", fmt.Sprintf("%s가 없거나 서버(%d)와 주 버전이 다릅니다", filepath.Join(s.BinDir, p), in.Server.Major), "", true)
+			text := fmt.Sprintf("%s가 없거나 서버(%d)와 주 버전이 다릅니다", filepath.Join(s.BinDir, p), in.Server.Major)
+			if s.BinDir == "" {
+				text = fmt.Sprintf("이 컴퓨터에서 PostgreSQL %d의 프로그램을 찾지 못했습니다. 깔려 있으면 프로그램 폴더(pg_basebackup이 든 폴더)를 적어 주세요. 없으면 서버와 같은 주 버전을 까세요", in.Server.Major)
+			}
+			add("programs", text, "", true)
 			break
 		}
 	}

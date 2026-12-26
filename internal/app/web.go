@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/core"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/db/pgsrc"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/manifest"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/web"
 )
@@ -390,6 +391,9 @@ func (a *App) api() http.Handler {
 		Port                       int
 		Bin                        string
 	}
+	on("GET /api/db/account", func(r *http.Request) (any, error) { // 관리자가 한 번 칠 명령. 비밀번호는 사람이 정해 넣는다
+		return map[string]string{"sql": pgsrc.Account("여기에-긴-비밀번호", 10)}, nil
+	})
 	on("POST /api/db/check", func(r *http.Request) (any, error) { // 아무것도 바꾸지 않는다
 		var q dbq
 		if err := body(r, &q); err != nil {

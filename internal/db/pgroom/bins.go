@@ -33,7 +33,10 @@ func Version(ctx context.Context, bin, program string) (int, error) {
 func FindBins(ctx context.Context, major int) string {
 	l, _ := filepath.Glob("/usr/lib/postgresql/*/bin")
 	m, _ := filepath.Glob("/usr/pgsql-*/bin")
-	for _, d := range slices.Concat(l, m, []string{"/usr/local/pgsql/bin", "/usr/bin"}) {
+	for _, d := range slices.Concat(l, m, []string{"/usr/local/pgsql/bin", "/usr/bin"}, filepath.SplitList(os.Getenv("PATH"))) {
+		if !filepath.IsAbs(d) {
+			continue
+		}
 		if _, err := os.Stat(filepath.Join(d, "postgres")); err != nil {
 			continue
 		}

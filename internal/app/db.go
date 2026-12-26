@@ -111,6 +111,9 @@ func (a *App) CheckDB(ctx context.Context, d core.DBConn, password string) (DBCh
 	src := sourceOf(d, password, "check")
 	in, find, err := src.Check(ctx)
 	if err != nil {
+		if s := err.Error(); strings.Contains(s, "28P01") || strings.Contains(s, "28000") {
+			return c, engine.Detail(errors.New("계정이나 비밀번호가 맞지 않거나, DB가 이 계정의 접속을 받지 않습니다"), s)
+		}
 		return c, pgsrc.Named(err)
 	}
 	if d.BinDir == "" { // 서버와 주 버전이 같은 프로그램을 찾아 다시 본다
