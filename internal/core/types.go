@@ -97,11 +97,11 @@ type Tests struct {
 
 // DBConn 은 DB에 닿는 방법이다. 비밀번호는 여기에 없다.
 type DBConn struct {
-	BinDir    string   `json:"bin_dir"`
-	Host      string   `json:"host"` // 소켓 폴더 또는 주소
-	Port      int      `json:"port"`
-	User      string   `json:"user"`
-	Databases []string `json:"databases,omitempty"` // 비우면 모두
+	BinDir  string `json:"bin_dir"`
+	Host    string `json:"host"` // 소켓 폴더 또는 주소
+	Port    int    `json:"port"`
+	User    string `json:"user"`
+	DataDir string `json:"data_dir,omitempty"` // 이 컴퓨터에 있으면 그 자리. 되살린 것이 건드리지 못하게 막고, 빈자리를 본다
 }
 
 type Store struct {
@@ -171,6 +171,7 @@ const (
 	ProbLogBroken     = "log_broken"         // 변경 기록이 끊김
 	ProbNoMark        = "no_mark"            // 비교할 수 있는 기준점을 얻지 못함
 	ProbNotReached    = "target_not_reached" // 부탁한 지점에 닿지 못함
+	ProbDBNotReady    = "db_not_ready"       // DB에 연결하지 못했거나 백업할 준비가 안 됨
 	ProbTampered      = "store_tampered"     // 누가 다른 장소의 조각을 숨기거나 덮음
 )
 

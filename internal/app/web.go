@@ -381,7 +381,30 @@ func (a *App) api() http.Handler {
 		}
 		return ok, a.RemoveItem(q.ID)
 	})
-	type pick struct{ Item, Store, Snapshot, Sub, Parent string }
+	type pick struct {
+		Item, Store, Snapshot, Sub, Parent string
+		At                                 time.Time // DB를 이 시각까지
+	}
+	type dbq struct {
+		Host, User, Password, Name string
+		Port                       int
+		Bin                        string
+	}
+	on("POST /api/db/check", func(r *http.Request) (any, error) { // 아무것도 바꾸지 않는다
+		var q dbq
+		if err := body(r, &q); err != nil {
+			return nil, err
+		}
+		return a.CheckDB(r.Context(), core.DBConn{Host: q.Host, Port: q.Port, User: q.User, BinDir: q.Bin}, q.Password)
+	})
+	on("POST /api/db", func(r *http.Request) (any, error) {
+		var q dbq
+		if err := body(r, &q); err != nil {
+			return nil, err
+		}
+		id, c, err := a.AddDB(r.Context(), core.DBConn{Host: q.Host, Port: q.Port, User: q.User, BinDir: q.Bin}, q.Password, q.Name)
+		return map[string]any{"id": id, "check": c}, err
+	})
 	on("POST /api/backup", func(r *http.Request) (any, error) {
 		var q pick
 		if err := body(r, &q); err != nil {
@@ -411,7 +434,7 @@ func (a *App) api() http.Handler {
 		if err := body(r, &q); err != nil {
 			return nil, err
 		}
-		return job(a.Restore(q.Item, q.Store, q.Snapshot, q.Sub, q.Parent))
+		return job(a.RestoreAt(q.Item, q.Store, q.Snapshot, q.Sub, q.Parent, q.At))
 	})
 	on("POST /api/read", func(r *http.Request) (any, error) {
 		var q pick

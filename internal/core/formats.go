@@ -104,3 +104,32 @@ type LogHead struct {
 	Settings map[string]string `json:"settings,omitempty"`
 	Spaces   []string          `json:"spaces,omitempty"`
 }
+
+// Largest 는 기준점들에서 DB마다 하나씩 고른 것이다.
+func (m Marks) Largest() map[string]DBSum {
+	out := map[string]DBSum{}
+	for _, k := range m.Marks {
+		for _, d := range k.DBs {
+			out[d.Name] = d
+		}
+	}
+	return out
+}
+
+// Missing 은 꼭 있어야 하는데 없거나 빈 표다. 기준점을 얻지 못한 DB의 것은 알 수 없으므로 없는 것으로 센다.
+func (m Marks) Missing() (out []string) {
+	have := map[string]bool{}
+	for _, d := range m.Largest() {
+		for _, t := range d.Tables {
+			if t.Rows > 0 || t.Why == "volatile" {
+				have[t.Name], have[d.Name+"."+t.Name] = true, true
+			}
+		}
+	}
+	for _, x := range m.Scope.Must {
+		if !have[x] {
+			out = append(out, x)
+		}
+	}
+	return
+}

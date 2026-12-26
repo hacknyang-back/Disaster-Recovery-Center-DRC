@@ -7,6 +7,45 @@ import (
 
 var kst = time.FixedZone("KST", 9*3600)
 
+// KindLog 는 DB의 변경 기록 사본이다. 새것은 앞의 것을 모두 품고 있어, 남길 전체 사본마다 그것을 이어 돌릴 수 있는 가장 새 것 하나면 된다.
+const KindLog = "log"
+
+// Covers 는 이 변경 기록 사본이 그 전체 사본부터 이어지는지다. from은 담긴 첫 조각의 이름이고, 뒤 16자가 자리다.
+func Covers(log, base Snapshot) bool {
+	l, b := log.Tags["from"], base.Tags["from"]
+	return log.Tags["kind"] == KindLog && log.Tags["item"] == base.Tags["item"] && log.Tags["system"] == base.Tags["system"] &&
+		len(l) == 24 && len(b) == 24 && l[8:] <= b[8:] && !log.Start.Before(base.Start)
+}
+
+func oldLogs(all []Snapshot, gone map[string]bool, k KeepRule) (out []string) {
+	keep, last := map[string]bool{}, map[string]Snapshot{}
+	newest := func(key string, s Snapshot) {
+		if o, ok := last[key]; !ok || !s.Start.Before(o.Start) {
+			last[key] = s
+		}
+	}
+	for _, s := range all {
+		if s.Tags["kind"] != KindLog {
+			continue
+		}
+		newest("item "+s.Tags["item"], s)
+		for _, b := range all {
+			if b.Tags["kind"] == "base" && !gone[b.ID] && Covers(s, b) {
+				newest("base "+b.ID, s)
+			}
+		}
+	}
+	for _, s := range last {
+		keep[s.ID] = true
+	}
+	for _, s := range all {
+		if s.Tags["kind"] == KindLog && !keep[s.ID] && !slices.Contains(k.Always, s.ID) {
+			out = append(out, s.ID)
+		}
+	}
+	return
+}
+
 // Expired 는 보관 규칙에 맞지 않아 지워도 되는 사본의 번호다. 날마다, 주마다, 달마다 가장 새 것을 남긴다.
 // 항목마다 가장 새 사본과 그 앞 48시간의 사본은 규칙과 상관없이 남긴다. 규칙이 모두 0이면 아무것도 지우지 않는다.
 // 되살려 본 사본(Always)도 남긴다. 초록의 근거가 사라지면 안 된다.
@@ -19,7 +58,7 @@ func Expired(all []Snapshot, k KeepRule) (out []string) {
 	there, gone := map[string]bool{}, map[string]bool{}
 	for _, s := range all {
 		there[s.ID] = true
-		if s.Tags["for"] != "" {
+		if s.Tags["for"] != "" || s.Tags["kind"] == KindLog {
 			continue
 		}
 		by[s.RecordAs] = append(by[s.RecordAs], s)
@@ -56,6 +95,7 @@ func Expired(all []Snapshot, k KeepRule) (out []string) {
 			out = append(out, s.ID)
 		}
 	}
+	out = append(out, oldLogs(all, gone, k)...)
 	slices.Sort(out)
 	return
 }

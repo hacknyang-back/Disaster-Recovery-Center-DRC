@@ -5,15 +5,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/core"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/db/pgroom"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/db/pgsum"
-	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/proc"
 )
 
 type Source struct {
@@ -166,46 +164,13 @@ func (s Source) Check(ctx context.Context) (in Info, out []Finding, err error) {
 		add("unsafe_settings", "fsync나 full_page_writes가 꺼져 있습니다. 서버가 갑자기 꺼지면 DB가 깨질 수 있는 설정입니다", "", false)
 	}
 	for _, p := range []string{"pg_basebackup", "pg_receivewal", "pg_verifybackup", "pg_waldump"} {
-		v, e := s.version(ctx, p)
+		v, e := pgroom.Version(ctx, s.BinDir, p)
 		if e != nil || v != in.Server.Major {
 			add("programs", fmt.Sprintf("%s가 없거나 서버(%d)와 주 버전이 다릅니다", filepath.Join(s.BinDir, p), in.Server.Major), "", true)
 			break
 		}
 	}
 	return in, out, nil
-}
-
-func (s Source) version(ctx context.Context, program string) (int, error) {
-	r, err := proc.Run(ctx, proc.Cmd{Path: filepath.Join(s.BinDir, program), Args: []string{"--version"}, Env: []string{"LC_ALL=C"}})
-	if err != nil {
-		return 0, err
-	}
-	f := strings.Fields(string(r.Stdout))
-	if len(f) < 3 {
-		return 0, errors.New("버전을 읽지 못했습니다")
-	}
-	n := f[2]
-	if i := strings.IndexFunc(n, func(r rune) bool { return r < '0' || r > '9' }); i > 0 { // 18.7, 18beta1
-		n = n[:i]
-	}
-	return strconv.Atoi(n)
-}
-
-// FindBins 는 이 컴퓨터에 깔린 PostgreSQL 프로그램 폴더 가운데 주 버전이 맞는 것이다.
-func FindBins(ctx context.Context, major int) string {
-	l, _ := filepath.Glob("/usr/lib/postgresql/*/bin")
-	m, _ := filepath.Glob("/usr/pgsql-*/bin")
-	l = append(append(l, m...), "/usr/local/pgsql/bin", "/usr/bin")
-	slices.Reverse(l[:len(l)-2])
-	for _, d := range l {
-		if _, err := os.Stat(filepath.Join(d, "pg_receivewal")); err != nil {
-			continue
-		}
-		if v, err := (Source{BinDir: d}).version(ctx, "pg_receivewal"); err == nil && (major == 0 || v == major) {
-			return d
-		}
-	}
-	return ""
 }
 
 func (s Source) env() []string {

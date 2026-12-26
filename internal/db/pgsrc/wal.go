@@ -216,3 +216,46 @@ func Whole(dir, from string, size uint64) error {
 	}
 	return nil
 }
+
+// Collect 는 받아 둔 조각들을 into에 그대로 이어 붙이고(복사하지 않는다) 빠진 것이 없는지 본 다음, 가장 앞 조각의 이름을 준다.
+// 다 차지 않은 조각은 .partial이 붙은 채로 담는다. 그 뒤에 이름이 바뀌어도 담은 것은 그대로다.
+func Collect(wal, into string) (from string, err error) {
+	if err = os.Mkdir(into, 0o700); err != nil {
+		return
+	}
+	l, err := os.ReadDir(wal)
+	if err != nil {
+		return
+	}
+	var size int64
+	for _, e := range l {
+		n := strings.TrimSuffix(e.Name(), ".partial")
+		if strings.HasSuffix(n, ".history") && len(n) == 16 {
+			if err = os.Link(filepath.Join(wal, n), filepath.Join(into, n)); err != nil {
+				return
+			}
+			continue
+		}
+		if !segment(n) {
+			continue
+		}
+		to := filepath.Join(into, e.Name())
+		if err = os.Link(filepath.Join(wal, e.Name()), to); errors.Is(err, os.ErrNotExist) { // 그사이 다 차서 이름이 바뀌었다
+			to = filepath.Join(into, n)
+			err = os.Link(filepath.Join(wal, n), to)
+		}
+		if err != nil && !errors.Is(err, os.ErrExist) {
+			return
+		}
+		if from == "" || n[8:] < from[8:] {
+			from = n
+		}
+		if st, e := os.Stat(to); e == nil {
+			size = max(size, st.Size())
+		}
+	}
+	if from == "" || size < 1<<20 || size&(size-1) != 0 {
+		return "", errors.New("받아 둔 변경 기록이 없습니다")
+	}
+	return from, Whole(into, from, uint64(size))
+}

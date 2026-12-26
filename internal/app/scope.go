@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path"
@@ -80,6 +81,12 @@ func fewRules(s core.Scope) error {
 func checkScope(kind string, s core.Scope) error {
 	if err := fewRules(s); err != nil {
 		return err
+	}
+	if kind != "folder" {
+		if len(s.Exclude) > 0 {
+			return errors.New("DB는 통째로 뜨므로 일부를 뺄 수 없습니다")
+		}
+		return nil
 	}
 	return manifest.CheckScope(s)
 }

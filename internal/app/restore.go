@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/core"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/dbrescue"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/drill"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/engine"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/manifest"
@@ -167,15 +168,26 @@ type Restored struct {
 	Seconds  float64          `json:"seconds"`
 	OK       bool             `json:"ok"`
 	Text     string           `json:"text"`
+	DB       *core.DBCompare  `json:"db,omitempty"`
+	Start    string           `json:"start,omitempty"` // DB: 켜 보는 명령
+	Notes    []string         `json:"notes,omitempty"`
 }
 
 // Restore 는 사본(또는 그 안의 폴더나 파일 하나)을 새 폴더에 되살린다. 어디에 덮을지 고르는 칸은 없다.
 // parent는 새 폴더를 만들 윗폴더다. 비우면 사용자의 홈 폴더다.
 func (a *App) Restore(item, store, snap, sub, parent string) *Job {
+	return a.RestoreAt(item, store, snap, sub, parent, time.Time{})
+}
+
+// RestoreAt 의 at은 DB에서만 쓴다: 그 시각까지 되살린다. 비우면 받아 둔 끝까지다.
+func (a *App) RestoreAt(item, store, snap, sub, parent string, at time.Time) *Job {
 	return a.enqueue(&Job{Kind: "restore", Item: item, Store: store, do: func(ctx context.Context, j *Job) (any, error) {
 		it, err := a.item(item)
 		if err != nil {
 			return nil, err
+		}
+		if it.Kind != "folder" {
+			return a.restoreDB(ctx, j, it, store, snap, parent, at)
 		}
 		t, err := a.table(ctx, item, store, snap)
 		if err != nil {
@@ -240,6 +252,9 @@ func (a *App) freshDir(parent, label string, asOf time.Time) (engine.EmptyDir, e
 		if it.Scope.Path != "" {
 			bad = append(bad, it.Scope.Path)
 		}
+		if it.DB != nil && it.DB.DataDir != "" {
+			bad = append(bad, it.DB.DataDir)
+		}
 	}
 	for _, b := range bad {
 		if inside(p, b) {
@@ -268,4 +283,65 @@ func (a *App) freshDir(parent, label string, asOf time.Time) (engine.EmptyDir, e
 		}
 	}
 	return engine.EmptyDir{}, errors.New("되살릴 폴더를 만들지 못했습니다")
+}
+
+// restoreDB 는 DB를 새 폴더에 되살려 부탁한 시각까지 돌리고, 원본의 기록과 견준 다음 꺼 둔다. 켜는 것은 사람이 한다.
+func (a *App) restoreDB(ctx context.Context, j *Job, it core.Item, store, snap, parent string, at time.Time) (any, error) {
+	x, _, err := a.open(ctx, store)
+	if err != nil {
+		return nil, err
+	}
+	defer x.Close()
+	all, err := x.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	bases := whole(all, it.ID)
+	if snap != "" {
+		bases = slices.DeleteFunc(bases, func(q engine.Snapshot) bool { return q.ID != snap })
+	}
+	base, err := drill.PickBase(bases, at)
+	if err != nil {
+		return nil, err
+	}
+	log, err := drill.PickLog(all, base, at)
+	if err != nil {
+		return nil, err
+	}
+	asOf := log.Start
+	if !at.IsZero() && at.Before(asOf) {
+		asOf = at
+	}
+	if parent == "" {
+		if parent, err = os.UserHomeDir(); err != nil {
+			return nil, err
+		}
+	}
+	into, err := a.freshDir(parent, it.Label(), asOf)
+	if err != nil {
+		return nil, err
+	}
+	if free, err := a.plat.FreeBytes(into.Path()); err != nil || free < base.Bytes+log.Bytes+logRoom(it) {
+		_ = os.Remove(into.Path())
+		return nil, problem(core.ProbNoSpace)
+	}
+	bin := it.DB.BinDir
+	if _, err := os.Stat(filepath.Join(bin, "postgres")); err != nil {
+		bin = ""
+	}
+	hidden, _ := a.prod("")
+	hidden = slices.DeleteFunc(hidden, func(p string) bool { return inside(into.Path(), p) })
+	t0 := time.Now()
+	a.step(j, "새 폴더에 되살립니다")
+	r, err := dbrescue.Restore(ctx, x, dbrescue.Spec{Host: drill.Host{Plat: a.plat, Programs: a.o.Programs}, Item: it.ID, Into: into, Truth: drill.Truths(all)[base.ID], Base: base, Log: log,
+		At: at, Bin: bin, Hidden: hidden, Say: func(t string) { a.step(j, t) }, Prog: a.progress(j, base.Bytes+log.Bytes)})
+	out := Restored{Path: into.Path(), Snapshot: base.ID, AsOf: r.AsOf, Seconds: time.Since(t0).Seconds(), Missing: r.Missing, Notes: r.Notes, DB: &r.DB}
+	if err != nil {
+		return out, err
+	}
+	out.Start = r.HowToStart()
+	if out.OK, out.Text = core.DBText(r.DB, r.Rows, r.AsOf, r.Missing, r.Scope); r.DB.Mismatch > 0 || !r.DB.SchemaEqual && r.DB.Mark == "exact" {
+		return out, errors.New("되살렸지만 " + out.Text)
+	}
+	return out, nil
 }

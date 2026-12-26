@@ -49,6 +49,7 @@ type DBResult struct {
 	Replay  float64        `json:"replay"`
 	Compare float64        `json:"compare"`
 	Notes   []string       `json:"notes,omitempty"`
+	Missing []string       `json:"missing,omitempty"` // 꼭 있어야 하는데 없거나 빈 표
 }
 
 // DB 는 되살린 DB를 네트워크 없는 칸에서 켜서, 기준점마다 멈춰 원본의 기록과 견주고, 부탁한 끝까지 간다.
@@ -84,7 +85,7 @@ func DB(ctx context.Context, in io.Reader) (r DBResult) {
 	if m.Item != j.Item || l.Item != j.Item || m.Server.System != l.System || m.Server.Kind != "postgres" {
 		return fail(fmt.Errorf("%w: 서로 다른 DB의 기록이 섞여 있습니다", engine.ErrCorrupt))
 	}
-	r.Scope = m.Scope
+	r.Scope, r.Notes, r.Missing = m.Scope, m.Notes, m.Missing()
 	r.DB = core.DBCompare{Mark: "none", MarksTried: m.Try.Tried, MarksGot: m.Try.Got, SchemaEqual: true, IndexCheck: "not_needed"}
 
 	t0 := time.Now()

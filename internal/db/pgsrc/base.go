@@ -82,6 +82,17 @@ func fail(said string) error {
 	return engine.ErrUnknown
 }
 
+// Named 는 연결하다 난 오류에 우리 이름을 붙인다. 이미 이름이 있으면 그대로 둔다. 서버의 말에는 비밀번호가 들어 있지 않다.
+func Named(err error) error {
+	if err == nil || engine.Code(err) != "unknown" || errors.Is(err, ErrLogBroken) {
+		return err
+	}
+	if k := fail(err.Error()); k != engine.ErrUnknown {
+		return engine.Detail(k, err.Error())
+	}
+	return err
+}
+
 // confs 는 설정을 함께 담는다. 파일을 못 읽는 계정이면 DB에 물어본 값이라도 담고, 무엇을 못 담았는지 말한다.
 func (s Source) confs(ctx context.Context, c *pgsum.Conn, in Info, dir string) (notes []string, err error) {
 	if err := os.Mkdir(dir, 0o700); err != nil {

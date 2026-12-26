@@ -2,12 +2,12 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/core"
@@ -28,7 +28,11 @@ func (a *App) Drill(item, store, snap string) *Job {
 			return nil, err
 		}
 		h := a.plat.Describe()
-		d := core.Drill{Target: a.Target().ID, Item: it.ID, Kind: "folder", Scope: "full", Start: a.now(), By: "person", Goal: it.Goal,
+		kind := "folder"
+		if it.Kind != "folder" {
+			kind = "db"
+		}
+		d := core.Drill{Target: a.Target().ID, Item: it.ID, Kind: kind, Scope: "full", Start: a.now(), By: "person", Goal: it.Goal,
 			From:      core.From{Store: s.ID, Place: s.Place, Snapshot: snap},
 			Machine:   core.Machine{CPUs: h.CPUs, MemoryMB: h.MemoryMB, OS: h.OS, Link: link(s)},
 			Isolation: core.Isolation{Network: "open", ProdWrite: "unknown"}, Range: it.Scope}
@@ -90,6 +94,13 @@ func (a *App) prod(keep string) (hidden, noWrite []string) {
 	defer func() { noWrite = append(noWrite, hidden...) }()
 	for _, it := range t.Items {
 		p := it.Scope.Path
+		if it.DB != nil {
+			if p = it.DB.DataDir; p != "" {
+				if q, err := filepath.EvalSymlinks(p); err == nil {
+					p = q
+				}
+			}
+		}
 		if p == "" {
 			continue
 		}
@@ -104,7 +115,7 @@ func (a *App) prod(keep string) (hidden, noWrite []string) {
 			hidden = append(hidden, s.Path)
 		}
 	}
-	for _, n := range []string{"secrets", "target.json", "ledger.jsonl", "manifests", "agent.sock"} {
+	for _, n := range []string{"secrets", "target.json", "ledger.jsonl", "manifests", "agent.sock", "db"} {
 		if _, err := os.Lstat(a.path(n)); err == nil {
 			hidden = append(hidden, a.path(n))
 		}
@@ -112,20 +123,13 @@ func (a *App) prod(keep string) (hidden, noWrite []string) {
 	return
 }
 
-// 칸 안에서 부르는 이름. 바깥의 경로는 칸 안에 나타나지 않는다.
-const (
-	inRoom   = "/drc/room"
-	inStore  = "/drc/store"
-	inEngine = "/drc/engine"
-)
-
 func (a *App) drill(ctx context.Context, j *Job, it core.Item, s core.Store, d *core.Drill) error {
 	sec, err := a.secrets(s)
 	if err != nil {
 		return err
 	}
 	a.step(j, "시험할 사본을 고릅니다")
-	size, err := a.pick(ctx, it, s, sec, d)
+	size, log, err := a.pick(ctx, it, s, sec, d)
 	if err != nil {
 		return err
 	}
@@ -138,28 +142,28 @@ func (a *App) drill(ctx context.Context, j *Job, it core.Item, s core.Store, d *
 			d.Problems = append(d.Problems, core.Problem{Code: "cleanup"})
 		}
 	}()
-	if free, err := a.plat.FreeBytes(room); err != nil || free < size+size/10+256<<20 {
+	if free, err := a.plat.FreeBytes(room); err != nil || free < size+size/10+logRoom(it)+256<<20 {
 		return problem(core.ProbNoSpace)
 	}
 	t0 := time.Now()
 
 	a.step(j, "저장소에서 받아 시험 폴더에 되살립니다")
 	keep, repo := "", repoOf(s)
-	ro := []platform.Bind{{Host: a.o.Engine, In: inEngine}}
+	ro := []platform.Bind{{Host: a.o.Engine, In: drill.InEngine}}
 	if s.Kind == "folder" {
 		a.plat.Forget(ctx, s.Path) // 방금 백업한 것은 메모리에 남아 있다. 디스크에 정말 있는지 보려면 디스크에서 읽어야 한다
-		keep, repo.Path = s.ID, inStore
-		ro = append(ro, platform.Bind{Host: s.Path, In: inStore})
+		keep, repo.Path = s.ID, drill.InStore
+		ro = append(ro, platform.Bind{Host: s.Path, In: drill.InStore})
 	}
 	hidden, noWrite := a.prod(keep)
 	d.From.OfficeHidden = s.Place == core.PlaceFar // 아래에서 정말 못 읽는지 해 본 결과로 다시 정한다
 	needNet := s.Kind == "s3"
 	pr := platform.Probe{Hidden: hidden, DenyWrite: noWrite}
 	if keep != "" {
-		pr.DenyWrite = append(pr.DenyWrite, inStore)
+		pr.DenyWrite = append(pr.DenyWrite, drill.InStore)
 	}
-	fj := drill.FetchJob{EnginePath: inEngine, Repo: repo, Password: sec.Password.Reveal(), AccessKey: sec.AccessKey, SecretKey: sec.SecretKey.Reveal(),
-		At: d.From.OpenedAt, Snapshot: d.From.Snapshot, Room: inRoom, NoNetwork: !needNet}
+	fj := drill.FetchJob{EnginePath: drill.InEngine, Repo: repo, Password: sec.Password.Reveal(), AccessKey: sec.AccessKey, SecretKey: sec.SecretKey.Reveal(),
+		At: d.From.OpenedAt, Snapshot: d.From.Snapshot, Log: log, Room: drill.InRoom, NoNetwork: !needNet}
 	var fr drill.FetchResult
 	stop := watchSize(ctx, filepath.Join(room, drill.DataDir), a.progress(j, size))
 	err = a.room(ctx, "drc-fetch", room, ro, needNet, &pr, func() any { fj.Probe = pr; return fj }, &fr)
@@ -173,12 +177,18 @@ func (a *App) drill(ctx context.Context, j *Job, it core.Item, s core.Store, d *
 		return named(fr.Problem, fr.Detail)
 	}
 
+	if it.Kind != "folder" {
+		err := a.drillDB(ctx, j, it, room, fr, needNet, d)
+		d.Data.Bytes = size
+		d.Seconds.Total = time.Since(t0).Seconds()
+		return err
+	}
 	a.step(j, "원본 기록과 하나씩 견줍니다")
 	t1 := time.Now()
 	hidden, noWrite = a.prod("")
 	pr = platform.Probe{Hidden: append(hidden, a.o.Engine), DenyWrite: noWrite}
 	var cr drill.CompareResult
-	if err := a.room(ctx, "drc-drill", room, nil, false, &pr, func() any { return drill.CompareJob{Room: inRoom, Item: it.ID, Probe: pr} }, &cr); err != nil {
+	if err := a.room(ctx, "drc-drill", room, nil, false, &pr, func() any { return drill.CompareJob{Room: drill.InRoom, Item: it.ID, Probe: pr} }, &cr); err != nil {
 		return err
 	}
 	d.Seconds.Compare = time.Since(t1).Seconds()
@@ -193,21 +203,57 @@ func (a *App) drill(ctx context.Context, j *Job, it core.Item, s core.Store, d *
 	return nil
 }
 
+// logRoom 은 변경 기록을 다시 돌리는 동안 더 필요한 자리다. 돌린 만큼 새 조각이 잠깐 생긴다.
+func logRoom(it core.Item) int64 {
+	if it.Kind == "folder" {
+		return 0
+	}
+	return 2 << 30
+}
+
+// drillDB 는 받은 DB를 네트워크 없는 칸에서 켜서 원본의 기록과 견준다.
+func (a *App) drillDB(ctx context.Context, j *Job, it core.Item, room string, fr drill.FetchResult, needNet bool, d *core.Drill) error {
+	a.step(j, "받은 DB를 떼어 놓은 칸에서 켜서 원본의 기록과 견줍니다")
+	bin, ro, err := drill.BindPG(it.DB.BinDir)
+	if err != nil {
+		return notReady(err.Error())
+	}
+	hidden, noWrite := a.prod("")
+	pr := platform.Probe{Hidden: append(hidden, a.o.Engine), DenyWrite: noWrite}
+	var r drill.DBResult
+	if err := a.room(ctx, "drc-drill", room, ro, false, &pr, func() any {
+		return drill.DBJob{DB: true, Room: drill.InRoom, Item: it.ID, Bin: bin, Libc: a.plat.Describe().Libc, Probe: pr}
+	}, &r); err != nil {
+		return err
+	}
+	d.Seconds.Start, d.Seconds.Replay, d.Seconds.Compare = r.Start, r.Replay, r.Compare
+	d.Isolation = core.Isolation{Network: r.Proof.Network, ProdWrite: r.Proof.ProdWrite, Proved: r.Proof.OK(true) && fr.Proof.OK(!needNet)}
+	if !r.AsOf.IsZero() {
+		d.From.AsOf = r.AsOf
+	}
+	d.DB, d.Range, d.Missing, d.Data.Rows = &r.DB, r.Scope, r.Missing, r.Rows
+	if r.Problem != "" {
+		return named(r.Problem, r.Detail)
+	}
+	j.Detail = strings.Join(r.Notes, "\n")
+	return nil
+}
+
 // pick 은 되살릴 사본을 저장소에 직접 물어 정한다. 우리 기록만 믿지 않는다.
-func (a *App) pick(ctx context.Context, it core.Item, s core.Store, sec engine.Secrets, d *core.Drill) (int64, error) {
+func (a *App) pick(ctx context.Context, it core.Item, s core.Store, sec engine.Secrets, d *core.Drill) (size int64, log string, err error) {
 	x, err := a.eng.Open(ctx, repoOf(s), sec, engine.OpenOpts{ReadOnly: true, At: d.From.OpenedAt})
 	if err != nil {
-		return 0, err
+		return
 	}
 	defer x.Close()
-	all, err := x.List(ctx)
+	there, err := x.List(ctx)
 	if err != nil {
-		return 0, err
+		return
 	}
-	if err := a.present(s.ID, all); err != nil {
-		return 0, err
+	if err = a.present(s.ID, there); err != nil {
+		return
 	}
-	all = whole(all, it.ID)
+	all := whole(there, it.ID)
 	last := ""
 	for _, r := range a.runs(it.ID) {
 		if r.Snapshot != "" {
@@ -222,41 +268,26 @@ func (a *App) pick(ctx context.Context, it core.Item, s core.Store, sec engine.S
 	for i := len(all) - 1; i >= 0; i-- {
 		if q := all[i]; d.From.Snapshot == "" || d.From.Snapshot == q.ID {
 			d.From.Snapshot, d.From.AsOf = q.ID, q.Start
-			return q.Bytes, nil
+			if it.Kind != "folder" {
+				l, err := drill.PickLog(there, q, time.Time{})
+				if err != nil {
+					return 0, "", err
+				}
+				return q.Bytes + l.Bytes, l.ID, nil
+			}
+			return q.Bytes, "", nil
 		}
 	}
-	return 0, engine.Detail(engine.ErrCorrupt, "저장소에 되살릴 사본이 없습니다")
+	return 0, "", engine.Detail(engine.ErrCorrupt, "저장소에 되살릴 사본이 없습니다")
 }
 
-// room 은 시험 칸에서 프로그램 하나를 켜고 답을 읽는다. 문을 하나 띄워 네트워크가 정말 끊겼는지도 보게 한다.
+// room 은 시험 칸에서 프로그램 하나를 켜고 답을 읽는다.
 func (a *App) room(ctx context.Context, program, room string, ro []platform.Bind, network bool, p *platform.Probe, job func() any, out any) error {
-	visits := func() int { return 0 }
-	if !network {
-		door, v, shut, err := platform.OpenDoor()
-		if err != nil {
-			return problem(core.ProbNoIsolation)
-		}
-		defer shut()
-		p.Door, visits = door, v
-	}
-	in, err := json.Marshal(job())
-	if err != nil {
-		return err
-	}
-	r, err := a.plat.Sandbox(ctx, platform.SandboxSpec{Program: filepath.Join(a.o.Programs, program), Stdin: in, ReadOnly: ro, Writable: []platform.Bind{{Host: room, In: inRoom}}, Network: network, Probe: *p})
+	err := drill.Host{Plat: a.plat, Programs: a.o.Programs}.Run(ctx, program, room, ro, network, p, job, out)
 	if errors.Is(err, platform.ErrNoIsolation) {
 		return fmt.Errorf("%w\n%s", problem(core.ProbNoIsolation), err)
 	}
-	if err != nil {
-		return err
-	}
-	if visits() > 0 { // 안에서 한 말과 상관없이, 밖에서 띄운 문에 누가 왔으면 네트워크가 끊기지 않은 것이다
-		return fmt.Errorf("%w\n시험 칸에서 네트워크에 닿았습니다", problem(core.ProbNoIsolation))
-	}
-	if r.Code != 0 || r.Over || json.Unmarshal(r.Stdout, out) != nil {
-		return engine.Detail(engine.ErrUnknown, "시험 프로그램의 답을 읽지 못했습니다\n"+r.Stderr)
-	}
-	return nil
+	return err
 }
 
 func named(code, detail string) error {

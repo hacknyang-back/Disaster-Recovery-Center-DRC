@@ -49,7 +49,12 @@ type App struct {
 	wake   chan struct{}
 	askTwo map[string][2]int // 종이 확인: 물어본 묶음
 	web    *webUI
-	quit   chan struct{}        // drc stop
+	quit   chan struct{}   // drc stop
+	life   context.Context // 일꾼이 켜져 있는 동안
+	die    context.CancelFunc
+	logs   sync.Mutex           // 변경 기록을 담거나 치우는 일은 한 번에 하나
+	recv   map[string]*receiver // DB마다 변경 기록 받기
+	fresh  map[string]core.Run  // 기록장에 아직 적지 않은 가장 새 변경 기록 사본
 	making sync.Mutex           // 보관할 곳을 만들거나 바꾸는 일은 한 번에 하나
 	tried  map[string]time.Time // 때가 돼서 스스로 백업한 마지막 때. 기록장에 못 적을 때만 본다
 	unsaid bool                 // 결과를 기록장에 쓰지 못한 적이 있다. 쓸 수 있을 때까지 아무것도 초록이 아니다
@@ -130,7 +135,8 @@ func Open(o Options) (*App, error) {
 	if err := os.MkdirAll(o.Dir, 0o700); err != nil {
 		return nil, err
 	}
-	a := &App{o: o, plat: local.New(filepath.Join(o.Dir, "secrets")), wake: make(chan struct{}, 1), quit: make(chan struct{}, 1), askTwo: map[string][2]int{}}
+	a := &App{o: o, plat: local.New(filepath.Join(o.Dir, "secrets")), wake: make(chan struct{}, 1), quit: make(chan struct{}, 1), askTwo: map[string][2]int{}, recv: map[string]*receiver{}, fresh: map[string]core.Run{}}
+	a.life, a.die = context.WithCancel(context.Background())
 	a.eng = kopia.Engine{Path: o.Engine, TempDir: filepath.Join(o.Dir, "tmp")}
 	if ps := a.plat.CheckInstall(o.Dir); len(ps) > 0 {
 		return nil, fmt.Errorf("안전하지 않아 켜지 않습니다: %s", ps[0].Text)
@@ -308,6 +314,21 @@ func (a *App) Target() (t core.Target) {
 }
 
 func (a *App) Evidence() []core.Evidence {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	out := slices.Clone(a.evs)
+	for _, r := range a.fresh { // 기록장에 아직 적지 않은 것은 그것이 끝난 때의 자리에 끼운다
+		i := len(out)
+		for i > 0 && seqOf(out[i-1]) > r.Seq {
+			i--
+		}
+		out = slices.Insert(out, i, core.Evidence{Run: &r})
+	}
+	return out
+}
+
+// ledgerEvidence 는 기록장에 적힌 것만이다.
+func (a *App) ledgerEvidence() []core.Evidence {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return slices.Clone(a.evs)
@@ -497,14 +518,21 @@ func (a *App) SetItem(id string, name string, scope core.Scope, goal core.Goal, 
 
 // RemoveItem 은 더는 지키지 않게 한다. 이미 뜬 사본은 지우지 않는다.
 func (a *App) RemoveItem(id string) error {
-	return a.change(func(t *core.Target) error {
+	it, err := a.item(id)
+	if err != nil {
+		return err
+	}
+	if err := a.change(func(t *core.Target) error {
 		n := len(t.Items)
 		t.Items = slices.DeleteFunc(t.Items, func(it core.Item) bool { return it.ID == id })
 		if len(t.Items) == n {
 			return errors.New("그런 항목이 없습니다")
 		}
 		return nil
-	})
+	}); err != nil || it.DB == nil {
+		return err
+	}
+	return a.leaveDB(it)
 }
 
 // AddOffice 는 가까운 곳(다른 디스크, 외장 디스크, 공유 폴더)에 저장소를 만든다.
@@ -594,6 +622,14 @@ func (a *App) Close() error {
 			j.cancel()
 		}
 	}
+	var rs []*receiver
+	a.die()
+	for _, r := range a.recv {
+		rs = append(rs, r)
+	}
 	a.mu.Unlock()
+	for _, r := range rs {
+		<-r.done
+	}
 	return a.lock.Close()
 }

@@ -30,7 +30,11 @@ func (a *App) Backup(item string) *Job {
 		}
 		r := core.Run{Target: a.Target().ID, Item: it.ID, Job: "backup", Store: s.ID, Start: a.now(), Scope: &it.Scope}
 		var there []engine.Snapshot
-		there, err = a.backupFolder(ctx, j, it, s, &r)
+		if it.Kind == "folder" {
+			there, err = a.backupFolder(ctx, j, it, s, &r)
+		} else {
+			there, err = a.backupDB(ctx, j, it, s, &r)
+		}
 		r.End = a.now()
 		if err != nil {
 			r.Problems = append([]core.Problem{{Code: problemCode(err)}}, r.Problems...)
@@ -60,7 +64,7 @@ func whole(all []engine.Snapshot, item string) (out []engine.Snapshot) {
 		}
 	}
 	for _, q := range all {
-		if q.Tags["kind"] == "folder" && truth[q.ID] && (item == "" || q.Tags["item"] == item) {
+		if (q.Tags["kind"] == "folder" || q.Tags["kind"] == "base") && truth[q.ID] && (item == "" || q.Tags["item"] == item) {
 			out = append(out, q)
 		}
 	}
@@ -92,6 +96,13 @@ func (a *App) present(store string, all []engine.Snapshot) error {
 			}
 		}
 	}
+	for _, q := range all {
+		now[q.ID] = now[q.ID] || q.Tags["kind"] == engine.KindLog
+	}
+	for _, id := range a.lastLogs(store) {
+		known = append(known, id)
+		seen[id] = true
+	}
 	var v core.CheckValue
 	for _, id := range known {
 		if !now[id] && !gone[id] && len(v.Gone) < 5000 {
@@ -100,9 +111,9 @@ func (a *App) present(store string, all []engine.Snapshot) error {
 			v.Back = append(v.Back, id)
 		}
 	}
-	for id := range now { // 상태 폴더를 옛것으로 되돌렸거나 기록이 빠졌으면, 저장소에 우리가 모르는 사본이 있다
-		if !seen[id] && len(v.New) < 5000 {
-			v.New = append(v.New, id)
+	for _, q := range whole(all, "") { // 상태 폴더를 옛것으로 되돌렸거나 기록이 빠졌으면, 저장소에 우리가 모르는 사본이 있다
+		if !seen[q.ID] && len(v.New) < 5000 {
+			v.New = append(v.New, q.ID)
 		}
 	}
 	slices.Sort(v.New)
@@ -216,12 +227,17 @@ func (a *App) backupFolder(ctx context.Context, j *Job, it core.Item, s core.Sto
 	if err := t.Write(a.manifest(snap.ID)); err != nil {
 		return nil, err
 	}
-	if err := a.saveRecords(ctx, x, it.ID, snap.ID); err != nil {
+	if err := a.saveRecords(ctx, x, it.ID, snap.ID, a.manifest(snap.ID), drill.ManifestName); err != nil {
 		return nil, err
 	}
+	return a.tidyUp(ctx, j, x, r), nil
+}
+
+// tidyUp 은 백업이 끝난 뒤 저장소에 있는 사본들을 세고, 오래된 것을 정리한다. 백업은 이미 됐으므로 여기서 안 된 것은 백업의 실패가 아니다.
+func (a *App) tidyUp(ctx context.Context, j *Job, x engine.Session, r *core.Run) []engine.Snapshot {
 	all, err := x.List(ctx)
 	if err != nil {
-		return nil, nil // 백업은 됐다. 다음 백업이나 읽기 검사가 다시 센다
+		return nil // 다음 백업이나 읽기 검사가 다시 센다
 	}
 	if k, ok := a.keep(*r, all); ok {
 		a.step(j, "오래된 사본을 정리합니다")
@@ -229,10 +245,10 @@ func (a *App) backupFolder(ctx context.Context, j *Job, it core.Item, s core.Sto
 			j.Detail = "오래된 사본을 정리하지 못했습니다: " + engine.Code(err) // 백업은 됐다
 		}
 		if all, err = x.List(ctx); err != nil {
-			return nil, nil
+			return nil
 		}
 	}
-	return all, nil
+	return all
 }
 
 // lastFailed 는 이 항목의 마지막 시험이 원본과 달랐고 그 뒤로 새 사본이 없는지다. 그러면 다음 백업은 모두 다시 읽어 담는다.
@@ -262,7 +278,7 @@ func (a *App) tested() (out []string) {
 func (a *App) manifest(snap string) string { return a.path("manifests", snap+".gz") }
 
 // saveRecords 는 노아의 설정과 기록과 이 사본의 기록표를 같은 저장소에 넣는다. 비밀은 넣지 않는다.
-func (a *App) saveRecords(ctx context.Context, x engine.Session, item, snap string) error {
+func (a *App) saveRecords(ctx context.Context, x engine.Session, item, snap, truth, name string) error {
 	d, err := os.MkdirTemp(a.path("tmp"), "records-")
 	if err != nil {
 		return err
@@ -278,7 +294,7 @@ func (a *App) saveRecords(ctx context.Context, x engine.Session, item, snap stri
 	if err := copyFile(a.path("ledger.jsonl"), filepath.Join(d, drill.LedgerName)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if err := copyFile(a.manifest(snap), filepath.Join(d, drill.ManifestName)); err != nil {
+	if err := copyFile(truth, filepath.Join(d, name)); err != nil {
 		return err
 	}
 	_, err = x.Backup(ctx, engine.BackupSpec{ReadFrom: d, RecordAs: "/drc-records", Tags: map[string]string{"item": item, "kind": "records", "for": snap}}, nil)

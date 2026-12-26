@@ -1,0 +1,106 @@
+// Package dbrescue 는 DB의 사본을 새 폴더에 되살린다. 받은 것을 떼어 놓은 칸 안에서 켜서 부탁한 시각까지 돌리고, 원본의 기록과 견준 다음 꺼 둔다.
+// 운영 DB에 닿는 코드는 여기에도 없다. 켜는 것은 사람이 한다.
+package dbrescue
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/core"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/db/pgroom"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/drill"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/engine"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/platform"
+)
+
+type Spec struct {
+	Host   drill.Host
+	Item   string
+	Into   engine.EmptyDir
+	Truth  string // 원본 기록 사본
+	Base   engine.Snapshot
+	Log    engine.Snapshot
+	At     time.Time // 이 시각까지. 비우면 끝까지
+	Bin    string    // PostgreSQL 프로그램 폴더. 비우면 찾는다
+	Hidden []string  // 칸에서 보이면 안 되는 자리(운영 DB의 폴더, 저장소)
+	Say    func(string)
+	Prog   engine.Progress
+}
+
+type Result struct {
+	drill.DBResult
+	Fetch float64
+	Bin   string
+	Major int
+	Data  string // 되살린 데이터 폴더
+}
+
+// Restore 는 끝까지 한다. 오류로 끝나도 받은 자료는 지우지 않는다.
+func Restore(ctx context.Context, x engine.Session, s Spec) (r Result, err error) {
+	if s.Say == nil {
+		s.Say = func(string) {}
+	}
+	root := s.Into.Path()
+	t0 := time.Now()
+	for _, p := range []struct{ id, dir string }{{s.Truth, drill.TruthDir}, {s.Log.ID, drill.LogDir}, {s.Base.ID, drill.DataDir}} {
+		d, err := engine.NewEmptyDir(filepath.Join(root, p.dir))
+		if err != nil {
+			return r, err
+		}
+		if _, err := x.Restore(ctx, p.id, "", d, s.Prog); err != nil {
+			return r, err
+		}
+	}
+	r.Fetch = time.Since(t0).Seconds()
+	var m core.Marks
+	if err := pgroom.ReadJSON(filepath.Join(root, drill.TruthDir, drill.MarksName), core.FormatMarks, &m); err != nil {
+		return r, fmt.Errorf("DB는 받았지만 원본의 기록을 읽지 못해 켜 보지 못했습니다: %w", err)
+	}
+	if r.Major, r.Bin = m.Server.Major, s.Bin; r.Bin == "" {
+		if r.Bin = pgroom.FindBins(ctx, r.Major); r.Bin == "" {
+			return r, fmt.Errorf("DB는 받았지만 켜 보지 못했습니다. PostgreSQL %d을 깔고 다시 하세요(폴더는 --pg로 알려 줄 수 있습니다)", r.Major)
+		}
+	}
+	in, ro, err := drill.BindPG(r.Bin)
+	if err != nil {
+		return r, err
+	}
+	s.Say("받은 DB를 떼어 놓은 칸에서 켜서 부탁한 지점까지 돌리고, 원본의 기록과 견줍니다")
+	pr := platform.Probe{Hidden: s.Hidden, DenyWrite: append([]string{"/usr"}, s.Hidden...)}
+	home, err := os.UserHomeDir()
+	if err == nil && home != "/" {
+		pr.Hidden, pr.DenyWrite = append(pr.Hidden, home), append(pr.DenyWrite, home)
+	}
+	if err := s.Host.Run(ctx, "drc-drill", root, ro, false, &pr, func() any {
+		return drill.DBJob{DB: true, Room: drill.InRoom, Item: s.Item, Bin: in, Libc: s.Host.Plat.Describe().Libc, At: s.At, Keep: true, Probe: pr}
+	}, &r.DBResult); err != nil {
+		return r, err
+	}
+	if r.Problem != "" {
+		return r, errors.New(core.ProblemText([]core.Problem{{Code: r.Problem}}) + "\n" + r.Detail)
+	}
+	// 사람이 찾기 쉽게 한 겹 올린다. 표 공간의 링크는 상대 경로라 함께 옮기면 그대로 맞는다
+	deep := filepath.Join(root, ".받은 것")
+	if err := os.Rename(filepath.Join(root, drill.DataDir), deep); err != nil {
+		return r, err
+	}
+	for _, n := range []string{"data", "ts", "conf"} {
+		if err := os.Rename(filepath.Join(deep, n), filepath.Join(root, n)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return r, err
+		}
+	}
+	_ = os.Remove(deep)
+	r.Data = filepath.Join(root, "data")
+	return r, nil
+}
+
+// HowToStart 는 되살린 DB를 켜 보는 명령이다.
+func (r Result) HowToStart() string {
+	q := func(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+	return fmt.Sprintf("%s -D %s -l %s start", q(filepath.Join(r.Bin, "pg_ctl")), q(r.Data), q(filepath.Join(filepath.Dir(r.Data), "db.log")))
+}

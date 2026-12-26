@@ -37,14 +37,8 @@
        "bin_dir": {
         "type": "string"
        },
-       "databases": {
-        "items": {
-         "type": "string"
-        },
-        "type": [
-         "array",
-         "null"
-        ]
+       "data_dir": {
+        "type": "string"
        },
        "host": {
         "type": "string"
