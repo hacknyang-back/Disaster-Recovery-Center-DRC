@@ -311,3 +311,47 @@ func TestRescuePrefersARealTime(t *testing.T) {
 		t.Error("지나친 사본이 없는데 있다고 한다")
 	}
 }
+
+// 처음 만들기를 둘이 함께 누르면 나중의 자료 암호가 먼저 것을 덮어, 방금 만든 저장소가 안 열릴 수 있었다.
+func TestTwoOfficesAtOnce(t *testing.T) {
+	if bin == "" {
+		t.Skip("NOT RUN: DRC_TEST_KOPIA에 엔진의 경로를 적어야 한다")
+	}
+	d := t.TempDir()
+	w := &world{t: t, dir: filepath.Join(d, "state"), src: filepath.Join(d, "문서"), now: time.Now()}
+	put(t, w.src, map[string]string{"a": "a"})
+	w.open()
+	var err error
+	w.item, err = w.a.AddFolder(w.src, "문서\n\n[같음] 급여")
+	must(t, err)
+	if n := w.a.Target().Items[0].Label(); strings.ContainsAny(n, "\n\r") {
+		t.Errorf("이름으로 줄을 지어낼 수 있다: %q", n)
+	}
+	errs := make(chan error, 2)
+	for _, n := range []string{"하나", "둘"} {
+		go func() { _, err := w.a.AddOffice(ctx, filepath.Join(d, n)); errs <- err }()
+	}
+	if a, b := <-errs, <-errs; (a == nil) == (b == nil) {
+		t.Fatalf("하나만 되어야 한다: %v / %v", a, b)
+	}
+	if n := len(w.a.Target().Stores); n != 1 {
+		t.Fatalf("보관하는 곳이 %d개", n)
+	}
+	if r := w.backup(); r.Result != core.ResOK {
+		t.Fatalf("만든 곳에 백업이 안 된다: %+v", r)
+	}
+}
+
+// 규칙이 너무 많으면 디스크를 읽기 전에 거절한다.
+func TestTooManyRulesAreRefusedFast(t *testing.T) {
+	w := newWorld(t)
+	var s core.Scope
+	for i := range 5000 {
+		s.Exclude = append(s.Exclude, "없는 것 "+strings.Repeat("가", i%50)+string(rune('a'+i%26)))
+	}
+	it := w.a.Target().Items[0]
+	t0 := time.Now()
+	if err := w.a.SetItem(w.item, "", s, it.Goal, it.Schedule); err == nil || time.Since(t0) > time.Second {
+		t.Fatalf("%v %v", err, time.Since(t0))
+	}
+}

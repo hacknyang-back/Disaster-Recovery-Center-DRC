@@ -147,7 +147,7 @@ func (a *App) drill(ctx context.Context, j *Job, it core.Item, s core.Store, d *
 	keep, repo := "", repoOf(s)
 	ro := []platform.Bind{{Host: a.o.Engine, In: inEngine}}
 	if s.Kind == "folder" {
-		a.plat.Forget(s.Path) // 방금 백업한 것은 메모리에 남아 있다. 디스크에 정말 있는지 보려면 디스크에서 읽어야 한다
+		a.plat.Forget(ctx, s.Path) // 방금 백업한 것은 메모리에 남아 있다. 디스크에 정말 있는지 보려면 디스크에서 읽어야 한다
 		keep, repo.Path = s.ID, inStore
 		ro = append(ro, platform.Bind{Host: s.Path, In: inStore})
 	}

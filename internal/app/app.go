@@ -50,6 +50,7 @@ type App struct {
 	askTwo map[string][2]int // 종이 확인: 물어본 묶음
 	web    *webUI
 	quit   chan struct{}        // drc stop
+	making sync.Mutex           // 보관할 곳을 만들거나 바꾸는 일은 한 번에 하나
 	tried  map[string]time.Time // 때가 돼서 스스로 백업한 마지막 때. 기록장에 못 적을 때만 본다
 	unsaid bool                 // 결과를 기록장에 쓰지 못한 적이 있다. 쓸 수 있을 때까지 아무것도 초록이 아니다
 }
@@ -324,11 +325,11 @@ func (a *App) Verdict() core.Verdict {
 }
 
 func (a *App) record(e core.Evidence) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	if a.ledger == nil {
 		return core.ErrLedgerBroken
 	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
 	if a.unsaid {
 		a.closeGap()
 	}
@@ -471,6 +472,9 @@ func (a *App) SetItem(id string, name string, scope core.Scope, goal core.Goal, 
 			if it.ID != id {
 				continue
 			}
+			if err := fewRules(scope); err != nil {
+				return err
+			}
 			scope = tidy(scope, it.Scope.Path)
 			scope.Path = it.Scope.Path
 			for _, own := range a.ownPart(scope.Path) { // 사람이 칸을 비워도 비밀이 사본에 들어가면 안 된다
@@ -514,6 +518,8 @@ func (a *App) MoveOffice(ctx context.Context, path string) (id string, err error
 }
 
 func (a *App) office(ctx context.Context, path string, move bool) (id string, err error) {
+	a.making.Lock() // 저장소 만들기는 오래 걸린다. 둘이 함께 만들면 나중 것이 먼저 것의 자료 암호를 덮는다
+	defer a.making.Unlock()
 	dst, err := real(path)
 	if err != nil {
 		return "", err
@@ -569,6 +575,11 @@ func (a *App) office(ctx context.Context, path string, move bool) (id string, er
 		return "", err
 	}
 	return s.ID, a.change(func(t *core.Target) error {
+		for _, it := range t.Items { // 만드는 사이에 지킬 폴더가 더해졌을 수 있다
+			if it.Scope.Path != "" && (inside(dst, it.Scope.Path) || inside(it.Scope.Path, dst)) {
+				return errors.New("지킬 폴더 안에는 보관할 수 없습니다. 다른 디스크나 외장 디스크를 고르세요")
+			}
+		}
 		t.Stores = append(slices.DeleteFunc(t.Stores, func(o core.Store) bool { return o.Place == core.PlaceOffice }), s)
 		t.PaperID = "" // 보관하는 곳이 바뀌면 종이를 다시 만들어야 한다
 		return nil

@@ -213,16 +213,20 @@ func (Linux) FreeBytes(path string) (int64, error) {
 	return int64(s.Bavail) * s.Bsize, nil
 }
 
-func (Linux) Forget(dir string) {
+func (Linux) Forget(ctx context.Context, dir string) {
 	if d, err := os.Open(dir); err == nil {
 		_ = unix.Syncfs(int(d.Fd())) // 아직 디스크에 안 간 것은 내보낼 수 없다
 		_ = d.Close()
 	}
 	_ = filepath.WalkDir(dir, func(p string, e fs.DirEntry, err error) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if err != nil || !e.Type().IsRegular() {
 			return nil
 		}
-		if f, err := os.Open(p); err == nil {
+		// 그사이 파이프나 링크로 바뀌었어도 멈추거나 따라가지 않는다
+		if f, err := os.OpenFile(p, os.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW, 0); err == nil {
 			_ = unix.Fadvise(int(f.Fd()), 0, 0, unix.FADV_DONTNEED)
 			_ = f.Close()
 		}
