@@ -235,3 +235,42 @@ func TestPaperAloneIsEnough(t *testing.T) {
 		})
 	})
 }
+
+// 옛 버전이 만든 사본을 지금 버전이 열고 되살린다.
+func TestOldSamples(t *testing.T) {
+	all, _ := filepath.Glob("../../contracts/samples/*/paper.txt")
+	if len(all) == 0 {
+		t.Skip("아직 표본이 없다")
+	}
+	k := build(t)
+	for _, p := range all {
+		d := filepath.Dir(p)
+		t.Run(filepath.Base(d), func(t *testing.T) {
+			repo, into := filepath.Join(t.TempDir(), "repo"), filepath.Join(t.TempDir(), "out")
+			if err := os.CopyFS(repo, os.DirFS(filepath.Join(d, "repo"))); err != nil {
+				t.Fatal(err)
+			}
+			pw, _ := os.ReadFile(p)
+			out, err := k.try(repo+"\n"+string(pw), "rescue", "--into", into)
+			if err != nil || !strings.Contains(out, "모두 같습니다") {
+				t.Fatalf("%v\n%s", err, out)
+			}
+			at, _ := filepath.Glob(filepath.Join(into, "표본 자료*"))
+			if len(at) != 1 {
+				t.Fatalf("%v", at)
+			}
+			want, _ := os.ReadFile(filepath.Join(d, "want.txt"))
+			got := tree(t, at[0])
+			n := 0
+			for _, l := range strings.Split(strings.TrimSpace(string(want)), "\n") {
+				h, name, _ := strings.Cut(l, "  ")
+				if n++; got[name] != h {
+					t.Errorf("다르다: %s", name)
+				}
+			}
+			if n < 5 {
+				t.Errorf("표본이 비었다: %d", n)
+			}
+		})
+	}
+}

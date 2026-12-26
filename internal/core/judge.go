@@ -625,7 +625,7 @@ func (b *book) rpo(it Item, s Store, backups []Run, newest *SnapRef) Axis {
 	var age time.Duration
 	if newest != nil {
 		age = b.now.Sub(newest.AsOf)
-		now = fmt.Sprintf("지금 사고가 나면 약 %s치를 잃습니다", Span(age))
+		now = fmt.Sprintf("지금 사고가 나면 약 %s 치를 잃습니다", Span(age))
 	}
 	if it.Goal.RPOMin <= 0 {
 		return Axis{"unset", "목표 미설정. " + now, "자료를 몇 시간 치까지 잃어도 되는지 정해 주세요"}
