@@ -234,3 +234,15 @@ func must(t *testing.T, err error) {
 		t.Fatal(err)
 	}
 }
+
+func TestDiskBytes(t *testing.T) {
+	d := t.TempDir()
+	free, err := Windows{}.FreeBytes(d)
+	total, err2 := Windows{}.DiskBytes(d)
+	if err != nil || err2 != nil || free <= 0 || total <= free {
+		t.Errorf("남은 자리 %d, 전체 %d: %v %v", free, total, err, err2)
+	}
+	if n, err := (Windows{}).DiskBytes(d + `\없음`); err == nil {
+		t.Errorf("없는 폴더의 디스크 크기를 %d라고 했다", n)
+	}
+}

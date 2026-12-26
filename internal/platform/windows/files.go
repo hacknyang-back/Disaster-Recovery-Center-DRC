@@ -98,16 +98,20 @@ func Final(p string) string {
 	return filepath.Clean(p)
 }
 
-func (Windows) FreeBytes(path string) (int64, error) {
+func (Windows) FreeBytes(path string) (int64, error) { free, _, err := space(path); return free, err }
+
+func (Windows) DiskBytes(path string) (int64, error) { _, total, err := space(path); return total, err }
+
+func space(path string) (free, total int64, err error) {
 	p, err := win.UTF16PtrFromString(path)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
-	var free, total, all uint64
-	if err := win.GetDiskFreeSpaceEx(p, &free, &total, &all); err != nil {
-		return 0, err
+	var f, t, all uint64
+	if err := win.GetDiskFreeSpaceEx(p, &f, &t, &all); err != nil {
+		return 0, 0, err
 	}
-	return int64(free), nil
+	return int64(f), int64(t), nil
 }
 
 // Forget 은 폴더의 파일을 디스크에 다 내려 쓰고, 메모리에 남은 것을 버리게 한다. 버퍼를 쓰지 않겠다고 파일을 열면 Windows가 그 파일의 메모리 사본을 비운다.

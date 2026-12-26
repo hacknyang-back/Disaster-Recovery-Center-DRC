@@ -213,6 +213,14 @@ func (Linux) FreeBytes(path string) (int64, error) {
 	return int64(s.Bavail) * s.Bsize, nil
 }
 
+func (Linux) DiskBytes(path string) (int64, error) {
+	var s syscall.Statfs_t
+	if err := syscall.Statfs(path, &s); err != nil {
+		return 0, err
+	}
+	return int64(s.Blocks) * s.Bsize, nil
+}
+
 func (Linux) Forget(ctx context.Context, dir string) {
 	if d, err := os.Open(dir); err == nil {
 		_ = unix.Syncfs(int(d.Fd())) // 아직 디스크에 안 간 것은 내보낼 수 없다
