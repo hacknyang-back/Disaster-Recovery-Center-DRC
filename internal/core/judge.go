@@ -3,7 +3,9 @@ package core
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"time"
+	"unicode"
 )
 
 // State 는 "되살아나는가"만 말한다. 목표를 지켰는지는 GoalAxis가 따로 말한다.
@@ -1075,6 +1077,15 @@ func (b *book) answer(v Verdict) Answer {
 
 // Label 은 화면에 보일 이름이다.
 func (it Item) Label() string {
+	return strings.Map(func(r rune) rune { // 이름에 줄바꿈을 넣어 결과 한 줄을 지어낼 수 있다
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, it.label())
+}
+
+func (it Item) label() string {
 	switch {
 	case it.Name != "":
 		return it.Name

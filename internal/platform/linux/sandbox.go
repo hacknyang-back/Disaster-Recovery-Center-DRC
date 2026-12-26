@@ -173,6 +173,20 @@ func (l Linux) Sandbox(ctx context.Context, s platform.SandboxSpec) (proc.Result
 			}
 		}
 	}
+	for _, r := range s.ReadOnly { // 다른 이름으로 붙이므로, 가려야 할 폴더를 품고 있어도 칸 안에서는 알아채지 못한다. 붙이기 전에 본다
+		at, err := filepath.EvalSymlinks(r.Host)
+		if err != nil {
+			return none, fmt.Errorf("%w: 칸에 붙일 것을 읽지 못했습니다(%v)", platform.ErrNoIsolation, err)
+		}
+		for _, h := range s.Probe.Hidden {
+			if q, err := filepath.EvalSymlinks(h); err == nil {
+				h = q
+			}
+			if inside(h, at) {
+				return none, fmt.Errorf("%w: 칸에 붙일 폴더 안에 가려야 할 폴더가 있습니다", platform.ErrNoIsolation)
+			}
+		}
+	}
 	root, err := os.MkdirTemp("", "drc-room-")
 	if err != nil {
 		return none, err

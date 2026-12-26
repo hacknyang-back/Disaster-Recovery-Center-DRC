@@ -9,7 +9,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/platform"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/platform/linux"
@@ -140,6 +142,20 @@ func TestC12Sandbox(t *testing.T) {
 			t.Fatalf("%v %+v", err, c.Proof)
 		}
 	})
+	t.Run("붙일 폴더 안에 가려야 할 폴더가 있으면 시작하지 않는다", func(t *testing.T) { // 다른 이름으로 붙이면 칸 안에서는 알아챌 수 없다
+		self, _ := os.Executable()
+		link := filepath.Join(t.TempDir(), "저장소인 척")
+		if err := os.Symlink(filepath.Dir(prod), link); err != nil {
+			t.Fatal(err)
+		}
+		for _, host := range []string{prod, filepath.Dir(prod), link} {
+			_, err := (linux.Linux{}).Sandbox(ctx, platform.SandboxSpec{Program: self, Args: []string{"drc-probe-child", "/drc/room"}, Stdin: []byte("{}"),
+				Writable: []platform.Bind{{Host: work, In: "/drc/room"}}, ReadOnly: []platform.Bind{{Host: host, In: "/drc/store"}}, Probe: p})
+			if !errors.Is(err, platform.ErrNoIsolation) {
+				t.Errorf("%s: %v", host, err)
+			}
+		}
+	})
 	t.Run("시험 폴더가 운영 폴더와 겹치면 시작하지 않는다", func(t *testing.T) {
 		for _, w := range []string{prod, filepath.Join(prod, "안쪽"), filepath.Dir(prod)} {
 			_ = os.MkdirAll(w, 0o700)
@@ -178,4 +194,39 @@ func TestSecretFiles(t *testing.T) {
 	if ps := l.CheckInstall(l.Secrets); len(ps) == 0 {
 		t.Error("남이 볼 수 있는 폴더를 못 알아챘다")
 	}
+}
+
+// 메모리에서 내보내는 일이 파이프에서 멈추면 그 뒤의 백업이 모두 멈춘다.
+func TestForgetNeverHangs(t *testing.T) {
+	d := t.TempDir()
+	p, q := filepath.Join(d, "a"), filepath.Join(d, "b")
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() { // 누가 파일과 파이프를 쉬지 않고 바꿔 놓는다
+		defer close(done)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			_ = os.WriteFile(q, []byte("x"), 0o600)
+			_ = os.Rename(q, p)
+			_ = syscall.Mkfifo(q, 0o600)
+			_ = os.Rename(q, p)
+		}
+	}()
+	end := make(chan struct{})
+	go func() {
+		for range 3000 {
+			linux.Linux{}.Forget(ctx, d)
+		}
+		close(end)
+	}()
+	select {
+	case <-end:
+	case <-time.After(2 * time.Minute):
+		t.Error("멈췄다")
+	}
+	close(stop)
+	<-done
 }
