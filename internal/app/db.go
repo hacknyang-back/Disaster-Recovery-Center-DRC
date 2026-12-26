@@ -19,10 +19,12 @@ import (
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/engine"
 )
 
+// markBudget 은 비교할 순간을 찾는 시간. 바쁜 DB에서는 여러 번 해 봐야 한다
+var markBudget = 2 * time.Minute
+
 const (
-	defaultLogMin = 5               // 변경 기록을 저장소에 담는 간격
-	markBudget    = 2 * time.Minute // 비교할 순간을 찾는 시간. 바쁜 DB에서는 여러 번 해 봐야 한다
-	logEvidence   = time.Hour       // 잘 담긴 변경 기록은 한 시간에 한 번만 기록장에 적는다. 5분마다 적으면 기록장이 한 해에 10만 줄이 된다
+	defaultLogMin = 5         // 변경 기록을 저장소에 담는 간격
+	logEvidence   = time.Hour // 잘 담긴 변경 기록은 한 시간에 한 번만 기록장에 적는다. 5분마다 적으면 기록장이 한 해에 10만 줄이 된다
 )
 
 // dbState 는 받아 둔 변경 기록이 어느 전체 사본부터 이어지는지다.

@@ -10,4 +10,6 @@
 | [jsonschema](https://github.com/santhosh-tekuri/jsonschema) v6 | 자료 약속 검사 | Apache-2.0 | 시험과 도구 |
 | golang.org/x/sys, x/term, x/text | 운영체제 부르기, 암호를 안 보이게 치기 | BSD-3-Clause | 실행 파일 안 |
 | [rsc.io/qr](https://pkg.go.dev/rsc.io/qr) | 복구 종이의 QR | BSD-3-Clause | 실행 파일 안 |
+| [pgx](https://github.com/jackc/pgx) 5.14.0 (접속하는 부분만), pgpassfile, pgservicefile | PostgreSQL에 말 걸기 | MIT | 실행 파일 안 |
+| PostgreSQL의 `pg_basebackup`, `pg_receivewal`, `pg_verifybackup`, `pg_waldump`, `pg_amcheck`와 서버 | DB를 뜨고 되살린다 | PostgreSQL License | **넣지 않는다.** 이 컴퓨터에 깔린 것을 쓴다. 서버와 주 버전이 같아야 한다 |
 | Go 1.27.5 | 언어와 기본 라이브러리 | BSD-3-Clause | 실행 파일 안 |

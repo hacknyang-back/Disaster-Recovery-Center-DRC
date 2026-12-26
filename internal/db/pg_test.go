@@ -70,7 +70,7 @@ func busy(t testing.TB, s *pgtest.Server, dbs []string, workers int) (stop func(
 func TestMarksOnABusyDB(t *testing.T) {
 	rounds := 12
 	if os.Getenv("DRC_LONG") != "" {
-		rounds = 100
+		rounds = 50 // DB 둘에 50번씩, 모두 100번
 	}
 	s := pgtest.New(t, "max_wal_size='4GB'\n")
 	s.SQL("postgres", `create database "가게" template template0;; create database b2`)
