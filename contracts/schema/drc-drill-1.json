@@ -206,11 +206,15 @@
     },
     "store": {
      "type": "string"
+    },
+    "where": {
+     "type": "string"
     }
    },
    "required": [
     "store",
     "place",
+    "where",
     "snapshot",
     "as_of",
     "office_hidden"

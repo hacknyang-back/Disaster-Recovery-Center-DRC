@@ -200,6 +200,7 @@ type State struct {
 	SameDisk map[string]string   `json:"same_disk"`
 	Free     map[string]int64    `json:"free"`
 	Home     string              `json:"home"`
+	Broken   bool                `json:"broken,omitempty"` // 기록장이 깨져 새로 시작해야 한다
 }
 
 func tail[T any](s []T, n int) []T { return slices.Clone(s[max(0, len(s)-n):]) }
@@ -208,6 +209,9 @@ func (a *App) State() State {
 	t := a.Target()
 	s := State{Version: Version, Now: a.now().UTC(), Target: t, Verdict: a.Verdict(), Jobs: []Job{}, Done: []Job{}, Runs: []core.Run{}, Drills: []core.Drill{}, Checks: []core.Check{},
 		Suggest: map[string][]string{}, Next: map[string]string{}, SameDisk: map[string]string{}, Free: map[string]int64{}}
+	a.mu.Lock()
+	s.Broken = a.broken()
+	a.mu.Unlock()
 	s.Home, _ = os.UserHomeDir()
 	by := map[string][]core.Run{}
 	for _, e := range a.Evidence() {
@@ -345,6 +349,18 @@ func (a *App) api() http.Handler {
 		}
 		id, err := a.AddOffice(r.Context(), q.Path)
 		return map[string]string{"id": id}, err
+	})
+	on("POST /api/office/move", func(r *http.Request) (any, error) {
+		var q struct{ Path string }
+		if err := body(r, &q); err != nil {
+			return nil, err
+		}
+		id, err := a.MoveOffice(r.Context(), q.Path)
+		return map[string]string{"id": id}, err
+	})
+	on("POST /api/records/reset", func(*http.Request) (any, error) {
+		at, err := a.ResetRecords()
+		return map[string]string{"moved": at}, err
 	})
 	on("POST /api/item", func(r *http.Request) (any, error) {
 		var q struct {

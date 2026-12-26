@@ -66,7 +66,7 @@ func TestVolatileButAbsent(t *testing.T) {
 	}
 	_ = os.Remove(filepath.Join(src, "logs/app.log")) // 백업 도중에 원본에서 사라진 것은 괜찮다
 	_ = tb.Settle(src, nil)
-	if c, _ := compare(t, tb, dst); c.Unreadable != 0 || c.Volatile != 1 {
+	if c, _ := compare(t, tb, dst); c.Unreadable != 0 || c.Volatile != 0 || c.Extra != 0 {
 		t.Errorf("%+v", c)
 	}
 }
@@ -155,5 +155,33 @@ func TestManifestLimits(t *testing.T) {
 	_ = f.Close()
 	if _, err := Read(p); err == nil || !strings.Contains(err.Error(), "깁니다") {
 		t.Errorf("%v", err)
+	}
+}
+
+// 로그 폴더를 "늘 바뀌는 것"으로 정해 두었으면, 백업하는 사이에 그 안에서 파일이 생기고 없어지는 것도 괜찮아야 한다.
+func TestVolatileFolderMayComeAndGo(t *testing.T) {
+	src := t.TempDir()
+	put(t, src, files)
+	put(t, src, map[string]string{"logs/old/1.log": "1"})
+	tb, _ := build(t, src, core.Scope{Volatile: []string{"logs"}}, Options{})
+	put(t, src, map[string]string{"logs/new/2.log": "2"})
+	dst := copyTree(t, src) // 엔진은 그사이의 모습을 담았다
+	_ = os.RemoveAll(filepath.Join(src, "logs/old"))
+	_ = tb.Settle(src, nil)
+	if c, _ := compare(t, tb, dst); c.Changing+c.Unreadable+c.Extra+c.Missing+c.Mismatch != 0 {
+		t.Errorf("%+v", c)
+	}
+	put(t, dst, map[string]string{"밖.txt": "x"})
+	if c, _ := compare(t, tb, dst); c.Extra != 1 {
+		t.Errorf("정해 두지 않은 것까지 넘겼다: %+v", c)
+	}
+}
+
+func TestCandidateNamesAreLiteral(t *testing.T) {
+	name := `로그[1]*?\.txt`
+	run := core.Run{Problems: []core.Problem{{Code: core.ProbChanging, Count: 1, Sample: []string{name}}}}
+	got := Candidates([]core.Run{run, run}, core.Scope{})
+	if len(got) != 1 || !Match(got, name) || Match(got, "로그1abc") {
+		t.Errorf("%q", got)
 	}
 }

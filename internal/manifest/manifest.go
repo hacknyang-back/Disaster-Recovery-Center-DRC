@@ -234,7 +234,9 @@ func Build(ctx context.Context, root string, head core.ManifestHead, o Options) 
 	prev := map[string]Entry{}
 	var racy int64
 	if o.Prev != nil {
-		racy = o.Prev.Head.AsOf.Add(-2 * time.Second).UnixNano() // 지난 백업과 거의 같은 때에 바뀐 파일은 그 뒤에 또 바뀌었어도 시각이 같을 수 있다
+		// 지난 백업과 비슷한 때에 바뀐 파일은 그 뒤에 또 바뀌었어도 시각이 같을 수 있다. 메모리에 붙여 쓰는(mmap) 프로그램은
+		// 디스크로 내려갈 때까지(보통 30초) 여러 번 써도 시각이 한 번만 바뀐다
+		racy = o.Prev.Head.AsOf.Add(-10 * time.Minute).UnixNano()
 		for _, e := range o.Prev.Entries {
 			prev[Name(e)] = e
 		}
@@ -366,10 +368,11 @@ func (t *Table) Settle(root string, live []string) error {
 			e.Chg = ctime(i)
 		}
 		if !ok { // 백업하는 사이에 생겼다. 사본에 들었는지 알 수 없다
+			if Match(t.Head.Scope.Volatile, rel) { // 늘 바뀌는 자리로 정해 둔 곳이다. 되살린 쪽에 있어도 세지 않는다
+				return
+			}
 			if e.Why == "" {
-				if e.Vol = Match(t.Head.Scope.Volatile, rel) && e.Type != "d"; !e.Vol {
-					e.Why = WhyChanging
-				}
+				e.Why = WhyChanging
 			}
 			t.Entries = append(t.Entries, e)
 			return
@@ -382,11 +385,17 @@ func (t *Table) Settle(root string, live []string) error {
 	if err != nil {
 		return err
 	}
-	for i := range seen {
-		if o := &t.Entries[i]; !seen[i] && o.Why == "" {
+	left := t.Entries[:0:0]
+	for i, o := range t.Entries {
+		if i < len(seen) && !seen[i] && (o.Why == "" || o.Why == WhyChanging) {
+			if Match(t.Head.Scope.Volatile, Name(o)) {
+				continue
+			}
 			o.Hash, o.Why = "", WhyChanging // 백업하는 사이에 없어졌다
 		}
+		left = append(left, o)
 	}
+	t.Entries = left
 	slices.SortFunc(t.Entries, func(a, b Entry) int { return strings.Compare(Name(a), Name(b)) })
 	t.Head.Entries, t.Head.Bytes = int64(len(t.Entries)), 0
 	for _, e := range t.Entries {
@@ -642,7 +651,7 @@ func (t *Table) Compare(ctx context.Context, dir string) (c core.FileCompare, mi
 		bytes += e.Size
 	})
 	for name, i := range have {
-		if i.IsDir() && excluded(t.Head.Scope.Exclude, name) {
+		if i.IsDir() && excluded(t.Head.Scope.Exclude, name) || Match(t.Head.Scope.Volatile, name) {
 			continue
 		}
 		c.Extra++
@@ -727,6 +736,9 @@ func Read(p string) (*Table, error) {
 	return t, nil
 }
 
+// escape 는 이름에 든 [ ] * ? 를 규칙이 아니라 글자로 읽게 한다.
+var escape = strings.NewReplacer(`\`, `\\`, `[`, `\[`, `]`, `\]`, `*`, `\*`, `?`, `\?`)
+
 // Candidates 는 늘 바뀌는 파일의 후보다. 알려 주기만 하고 저절로 정하지 않는다: 지난 백업들에서 두 번 넘게 "바뀌는 중"이었던 파일.
 func Candidates(runs []core.Run, scope core.Scope) (out []string) {
 	n := map[string]int{}
@@ -741,7 +753,7 @@ func Candidates(runs []core.Run, scope core.Scope) (out []string) {
 	}
 	for s, k := range n {
 		if k >= 2 && !Match(scope.Volatile, s) {
-			out = append(out, s)
+			out = append(out, escape.Replace(s))
 		}
 	}
 	slices.Sort(out)

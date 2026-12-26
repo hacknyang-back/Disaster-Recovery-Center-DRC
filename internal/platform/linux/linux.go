@@ -18,6 +18,8 @@ import (
 	"strings"
 	"syscall"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/platform"
 )
 
@@ -209,6 +211,23 @@ func (Linux) FreeBytes(path string) (int64, error) {
 		return 0, err
 	}
 	return int64(s.Bavail) * s.Bsize, nil
+}
+
+func (Linux) Forget(dir string) {
+	if d, err := os.Open(dir); err == nil {
+		_ = unix.Syncfs(int(d.Fd())) // 아직 디스크에 안 간 것은 내보낼 수 없다
+		_ = d.Close()
+	}
+	_ = filepath.WalkDir(dir, func(p string, e fs.DirEntry, err error) error {
+		if err != nil || !e.Type().IsRegular() {
+			return nil
+		}
+		if f, err := os.Open(p); err == nil {
+			_ = unix.Fadvise(int(f.Fd()), 0, 0, unix.FADV_DONTNEED)
+			_ = f.Close()
+		}
+		return nil
+	})
 }
 
 func (Linux) SameDisk(a, b string) string {

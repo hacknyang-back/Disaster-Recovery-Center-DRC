@@ -32,6 +32,12 @@ func (w *world) drillOf(snap string) core.Drill {
 	return d
 }
 
+// mayPrune 은 이 항목의 옛 사본이 정리될 수 있는지다. 문제가 있으면 모두 남아야 한다.
+func (w *world) mayPrune(r core.Run) bool {
+	k, ok := w.a.keep(r, []engine.Snapshot{{ID: "옛것", Tags: map[string]string{"kind": "folder", "item": r.Item}}})
+	return ok && !slices.Contains(k.Always, "옛것")
+}
+
 func (w *world) scope(f func(s *core.Scope)) {
 	w.t.Helper()
 	it, err := w.a.item(w.item)
@@ -125,12 +131,15 @@ func TestOldCopyCannotVouchForABrokenNewOne(t *testing.T) {
 	if d := w.drill(); d.Result == core.ResOK {
 		t.Fatal("깨진 사본이 되살아났다")
 	}
-	w.is(core.Fail, "")
+	w.is(core.Fail, "corrupt")
+	if !strings.Contains(w.cell().Reasons[0].Text, "보관할 곳을 새 폴더로") {
+		t.Error("깨진 저장소에서 빠져나올 길을 말하지 않는다")
+	}
 	if d := w.drillOf(first.Snapshot); d.Result != core.ResOK {
 		t.Fatalf("옛 사본은 멀쩡해야 한다: %+v", d)
 	}
 	w.is(core.Fail, "newer_failed")
-	if w.a.mayPrune(last) {
+	if w.mayPrune(last) {
 		t.Error("새 사본이 깨졌는데 옛 사본을 정리하려 한다")
 	}
 	// 한 바퀴를 읽으면 깨진 묶음이 꼭 나온다

@@ -107,6 +107,7 @@ function answer(v) {
   let act = null;
   if (n.code === 'drill' && it) act = button(n.text, () => drillNow(it, n.store), '.primary');
   else if (n.code === 'backup' && it) act = button(n.text, () => backupNow(it), '.primary');
+  else if (n.code === 'reset_records') act = h('p.drc-note', '아래에서 기록장을 새로 시작하세요');
   else if (ACT[n.code]) act = h('a.hn-btn.primary', { href: ACT[n.code] }, plain(n.text));
   else if (n.code === 'see') act = h('p.drc-note', '아래에서 까닭을 보세요');
   return h('section.hn-panel.drc-answer', h('div.drc-row', h('h2.grow', '사무실이 통째로 사라져도 살릴 수 있나?'), ask('place')),
@@ -127,11 +128,11 @@ function home(box) {
   const v = state.verdict;
   if (!state.target.items.length || !state.target.stores.length) return hello(box);
   const sudden = state.runs.filter(r => r.sudden_change && !state.checks.some(c => c.what === 'ack' && c.value.run === r.id));
-  box.append(h('div.drc', out, progress(), ...(v.alarms || []).map(a => h('section.hn-panel.drc-pad', badge('red', '경보'), ' ', plain(a.text))), answer(v),
+  box.append(h('div.drc', out, progress(), state.broken ? panel('기록장이 깨졌습니다', h('p', '무엇이 되살아났는지 알 수 없어 모두 "모름"입니다. 백업은 정한 시각에 계속합니다. 새로 시작하면 깨진 기록장은 옆에 옮겨 두고, 사본은 그대로 둡니다.'), h('div.drc-row', button('기록장을 새로 시작하기', () => post('/api/records/reset').then(refresh).then(() => { show(at); good('기록장', '새로 시작했습니다. 곧 다시 백업하고 되살려 봅니다'); }), '.primary'))) : null, ...(v.alarms || []).map(a => h('section.hn-panel.drc-pad', badge('red', '경보'), ' ', plain(a.text))), answer(v),
     ...sudden.slice(-1).map(r => { const why = input('', { placeholder: '예: 사진을 정리해서 옮겼음', 'aria-label': '무엇을 했는지' }); return panel('갑자기 많이 바뀌었습니다', h('p', `${label(itemOf(r.item))}: ${when(r.as_of)} 백업에서 파일 ${num(r.files)}개 가운데 ${num(r.changed)}개가 바뀌었습니다. 랜섬웨어일 수도 있고, 이사나 프로그램 업데이트일 수도 있습니다.`), h('div.drc-row', h('div.grow', why), button('내가 한 일이 맞음', () => post('/api/ack', { run: r.id, reason: why.value }).then(refresh).then(() => good('확인', '기록에 남겼습니다'))))); }),
     h('div.drc-cols', state.target.items.map(it => panel(label(it), ...v.cells.filter(c => c.item === it.id).map(c => cell(c)),
       h('div.drc-row', button('지금 백업', () => backupNow(it)), button('지금 되살려 보기', () => drillNow(it)), h('a.hn-btn.ghost', { href: '#/items' }, '고치기')),
-      h('p.drc-note', state.next[it.id] ? `다음 백업: ${when(state.next[it.id])}` : '백업할 시각을 정하지 않았습니다')))),
+      h('p.drc-note', state.next[it.id] ? `다음 백업: ${when(state.next[it.id])}` : it.schedule.full === 'manual' ? '사람이 누를 때만 백업합니다' : '곧 백업합니다')))),
     panel('복구 종이', h('div.drc-row', h('p.grow', plain(v.paper.text)), v.paper.state === 'ok' ? badge('green', '확인함') : h('a.hn-btn', { href: '#/paper' }, plain(v.paper.fix || '보기'))))));
 }
 
@@ -195,13 +196,14 @@ function items(box) {
 
 // ── 보관하는 곳
 function stores(box) {
-  const l = state.target.stores, add = folderInput('', '예: /media/me/외장디스크/노아');
+  const l = state.target.stores, add = folderInput('', '예: /media/me/외장디스크/노아'), to = folderInput('', '예: /media/me/새디스크/노아');
   box.append(h('div.drc', head('보관하는 곳', '사본이 어디에 있고, 믿을 수 있는지.', ask('place')), out, progressBox(), l.map(s => { const last = [...state.checks].reverse().filter(c => c.what === 'read_part' && c.store === s.id && !c.value.reason), bad = last.find((c, i) => c.value.bad > 0 && last.findIndex(d => (d.value.part || 0) === (c.value.part || 0)) === i);
     return panel(s.place === 'far' ? '다른 장소' : '가까운 곳', h('p.drc-path', plain(s.path || `${s.endpoint}/${s.bucket}/${s.prefix || ''}`)),
       h('dl.drc-axes', s.kind === 'folder' ? [h('dt', '남은 자리'), h('dd', state.free[s.id] != null ? size(state.free[s.id]) : '알 수 없음(뽑혀 있나요?)')] : null, state.verdict.locks[s.id] ? [h('dt', '잠금'), h('dd', plain(state.verdict.locks[s.id].text))] : null,
         s.place === 'office' ? [h('dt', '자료 읽어 보기'), h('dd', last.length ? `${when(last[0].at)}에 ${(last[0].value.part || 0) + 1}번째 묶음(모두 ${last[0].value.of}묶음)을 읽음. ${bad ? '깨진 것이 있습니다' : '깨진 것 없음'}` : '아직 하지 않았습니다. 날마다 1/30씩 읽습니다')] : null),
       state.same_disk[s.id] ? h('p', badge('yellow', '같은 디스크'), ' 원본과 같은 디스크에 있습니다. 디스크가 고장 나면 함께 사라집니다. 다른 디스크를 쓰세요.') : null,
-      s.place === 'office' ? h('div.drc-row', button('지금 한 묶음 읽어 보기', () => post('/api/read', { store: s.id }).then(j => follow(j, '자료 읽어 보기', r => good('자료 읽어 보기', `자료 조각 ${num(r.result.Checked)}개를 끝까지 읽었습니다`))))) : null); }),
+      s.place === 'office' ? h('div.drc-row', button('지금 한 묶음 읽어 보기', () => post('/api/read', { store: s.id }).then(j => follow(j, '자료 읽어 보기', r => good('자료 읽어 보기', `자료 조각 ${num(r.result.Checked)}개를 끝까지 읽었습니다`))))) : null,
+      s.place === 'office' ? h('details', h('summary', '보관할 곳 바꾸기'), h('div.drc-stack', h('p.drc-note', '디스크가 고장 났거나 새 디스크로 옮길 때 씁니다. 옛 폴더는 지우지 않고 그대로 둡니다. 새 곳에 처음부터 다시 백업하고, 복구 종이도 다시 만들어야 합니다.'), to.el, h('div.drc-row', button('새 곳으로 바꾸기', () => { if (!to.value) { to.focus(); throw new Error('새 폴더를 골라 주세요'); } return post('/api/office/move', { path: to.value }).then(refresh).then(() => { show(at); good('보관할 곳', '바꿨습니다. 백업하고 복구 종이를 다시 만드세요'); }); })))) : null); }),
     !office() ? panel('가까운 곳 정하기', add.el, h('div.drc-row', button('여기에 보관', () => post('/api/office', { path: add.value }).then(refresh).then(() => { show(at); good('보관할 곳', '만들었습니다'); }), '.primary'))) : null,
     !l.some(s => s.place === 'far') ? panel('다른 장소', h('p', '아직 다른 장소에 보관한 사본이 없습니다. 불이 나거나 컴퓨터를 통째로 잃으면 가까운 사본도 함께 사라집니다.'), h('p.drc-note', '인터넷 너머의 잠긴 저장소에 복사하는 기능은 0.4에서 나옵니다. 그때까지는 외장 디스크를 하나 더 두고 번갈아 다른 건물에 두는 것을 권합니다.')) : null));
 }
