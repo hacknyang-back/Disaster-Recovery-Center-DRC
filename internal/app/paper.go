@@ -29,6 +29,7 @@ var paperHTML string
 
 var paperPage = template.Must(template.New("paper").Funcs(template.FuncMap{
 	"stamp": core.Stamp,
+	"rfc":   func(t time.Time) string { return t.In(core.KST).Format(time.RFC3339) },
 	"four":  func(s string) string { return strings.Join(chunks(s, 4), " ") },
 	"add":   func(a, b int) int { return a + b },
 	"sh":    func(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }, // 종이의 명령을 그대로 쳐도 이름 속의 글자가 명령이 되지 않게
