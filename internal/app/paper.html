@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8"><title>복구 종이 · {{.P.Name}}</title>
+<style>
+@page { size: A4; margin: 12mm; }
+body { font: 10.5pt/1.5 "Pretendard", "Noto Sans KR", "Malgun Gothic", sans-serif; color: #111; background: #fff; margin: 0 auto; max-width: 186mm; padding: 6mm; }
+h1 { font-size: 19pt; margin: 0; } h2 { font-size: 12pt; margin: 5mm 0 1.5mm; border-bottom: 1.5pt solid #111; }
+p, ol { margin: 1.5mm 0; } ol { padding-left: 6mm; } li { margin: 1mm 0; }
+table { border-collapse: collapse; width: 100%; } td, th { border: .6pt solid #999; padding: 1.2mm 2mm; text-align: left; vertical-align: top; word-break: break-all; } th { width: 34mm; background: #f3f3f3; font-weight: 600; word-break: keep-all; }
+.pw { font: 700 15pt/1.7 "JetBrains Mono", Consolas, monospace; letter-spacing: .06em; } .pw b { border: 1pt solid #111; padding: 0 1.5mm; margin-left: 3mm; }
+code, pre { font: 9pt/1.5 "JetBrains Mono", Consolas, monospace; } pre { border: .6pt solid #999; padding: 2mm; margin: 1.5mm 0; white-space: pre-wrap; word-break: break-all; }
+.top { display: flex; justify-content: space-between; gap: 6mm; align-items: flex-start; } .top img { width: 40mm; height: 40mm; image-rendering: pixelated; }
+.warn { border: 1.2pt solid #111; padding: 2mm 3mm; margin: 3mm 0; } .small { font-size: 9pt; color: #333; } section { break-inside: avoid; }
+</style></head><body>
+<div class="top"><div>
+<h1>복구 종이</h1>
+<p><b>{{.P.Name}}</b> · {{stamp .P.Made}} (한국 시각)에 만듦<br><span class="small">종이 번호 {{.P.ID}}</span></p>
+<p class="warn"><b>이 종이를 가진 사람은 백업한 자료를 모두 읽을 수 있습니다.</b> 두 장을 만들어 한 장은 다른 건물에 두세요. 사진을 찍거나 클라우드에 올리지 마세요. 잃어버렸으면 노아에서 종이를 새로 만들고 열쇠를 바꾸세요.</p>
+</div><img alt="종이에 적힌 값을 모두 담은 QR" src="{{.QR}}"></div>
+
+<section><h2>1. 자료 암호</h2>
+{{range $i, $l := .Lines}}<div class="pw">{{add $i 1}}줄&nbsp; {{range front $l}}{{.}} {{end}}<b>{{last $l}}</b></div>
+{{end}}<p class="small">네모 안은 확인 글자입니다. 노아에 칠 때는 함께 칩니다. 노아 없이 할 때(4번)는 확인 글자와 빈칸을 빼고 두 줄을 이어서 32글자를 칩니다. 숫자 0과 1, 글자 i l o는 쓰지 않습니다.
+이 암호를 잃으면 노아를 만든 사람도 자료를 살리지 못합니다.</p></section>
+
+<section><h2>2. 사본이 있는 곳</h2><table>
+{{if eq .P.Store.Kind "folder"}}<tr><th>폴더</th><td>{{.P.Store.Path}}<br><span class="small">외장 디스크라면 새 컴퓨터에서는 앞부분이 다를 수 있습니다. <code>kopia.repository.f</code> 파일이 들어 있는 폴더를 고르세요.</span></td></tr>
+{{else}}<tr><th>주소</th><td>{{.P.Store.Endpoint}}{{if .P.Store.Insecure}} (암호화하지 않는 연결){{end}}</td></tr><tr><th>버킷</th><td>{{.P.Store.Bucket}}</td></tr><tr><th>앞에 붙는 이름</th><td>{{.P.Store.Prefix}}</td></tr><tr><th>지역</th><td>{{.P.Store.Region}}</td></tr>
+<tr><th>열쇠 이름</th><td><code>{{four .P.AccessKey}}</code></td></tr><tr><th>열쇠 비밀값</th><td><code>{{four .P.SecretKey}}</code><br><span class="small">대문자와 소문자를 가립니다. 빈칸은 읽기 쉬우라고 넣은 것이니 빼고 칩니다.</span></td></tr>
+{{end}}<tr><th>들어 있는 것</th><td>{{range .P.Items}}{{.Name}} <span class="small">({{.ID}}, {{if eq .Kind "folder"}}폴더{{else}}{{.Kind}}{{if .Version}} {{.Version}}{{end}}{{end}})</span><br>{{end}}</td></tr>
+</table></section>
+
+<section><h2>3. 노아로 되살리기</h2>
+<ol><li>새 컴퓨터(리눅스)에 노아를 받아 풉니다: <code>https://github.com/hacknyang-back/Disaster-Recovery-Center-DRC/releases</code> (이 종이는 {{.Version}}으로 만들었습니다)</li>
+<li><code>./drc rescue --into 되살릴_새_폴더</code> 를 치고, 묻는 대로 이 종이의 값을 넣습니다. QR을 휴대폰으로 읽어 나온 글을 파일로 옮겼으면 <code>--paper 그_파일</code>을 붙입니다.</li>
+<li>노아가 가장 새 사본을 새 폴더에 되살리고, 백업할 때 적어 둔 기록과 하나씩 견줘 결과를 말합니다. 원래 자리로 옮기는 일은 사람이 합니다.</li></ol></section>
+
+<section><h2>4. 노아 없이 되살리기 (리눅스 64비트)</h2>
+<p class="small">노아가 없어져도 엔진(Kopia)만으로 꺼낼 수 있습니다. 한 줄씩 칩니다.</p>
+<pre># 엔진을 받아 바뀌지 않았는지 확인합니다. "성공" 또는 "OK"가 나와야 합니다
+mkdir -p ~/noah && cd ~/noah
+curl -fLO {{.P.Engine.URL | sh}}
+echo '{{.P.Engine.Archive}}  '"$(basename {{.P.Engine.URL | sh}})" | sha256sum -c
+tar -xzf "$(basename {{.P.Engine.URL | sh}})" --strip-components=1
+
+# 암호는 화면에 보이지 않게 넣습니다
+read -rsp '자료 암호 32글자: ' KOPIA_PASSWORD; export KOPIA_PASSWORD; echo
+{{if eq .P.Store.Kind "folder"}}./kopia --config-file ~/noah/c repository connect filesystem --readonly --no-persist-credentials --path {{.P.Store.Path | sh}}
+{{else}}read -rp '열쇠 이름: ' AWS_ACCESS_KEY_ID; read -rsp '열쇠 비밀값: ' AWS_SECRET_ACCESS_KEY; export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY; echo
+./kopia --config-file ~/noah/c repository connect s3 --readonly --no-persist-credentials --endpoint {{.P.Store.Endpoint | sh}} --bucket {{.P.Store.Bucket | sh}} --prefix {{.P.Store.Prefix | sh}}{{if .P.Store.Region}} --region {{.P.Store.Region | sh}}{{end}}{{if .P.Store.Insecure}} --disable-tls{{end}}
+{{end}}
+# 사본 목록을 보고 되살릴 것의 번호(k로 시작)를 새 폴더에 풉니다. 아래의 "들어 있는 것" 번호로 찾습니다
+./kopia --config-file ~/noah/c snapshot list --all
+./kopia --config-file ~/noah/c snapshot restore 번호 ~/noah/restored
+
+# 끝나면 이 컴퓨터에 남은 열쇠를 지웁니다
+unset KOPIA_PASSWORD AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY; rm -f ~/noah/c*</pre></section>
+
+<section><h2>5. 연락할 사람</h2><table><tr><th>이름과 전화</th><td>&nbsp;<br>&nbsp;</td></tr><tr><th>종이를 둔 곳</th><td>&nbsp;</td></tr></table></section>
+</body></html>

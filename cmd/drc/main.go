@@ -1,0 +1,560 @@
+// drc 는 노아다. 백업하고, 되살려 보고, 되살린다.
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"golang.org/x/term"
+
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/app"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/core"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/engine/kopia"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/paper"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/platform/local"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/proc"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/rescue"
+)
+
+const help = `노아(DRC) %s — 되살려 보지 않은 백업은 초록이 아닙니다
+
+  drc ui                       화면을 엽니다 (처음이면 여기서 시작하세요)
+  drc status                   지금 살릴 수 있는지 한눈에 봅니다
+  drc add <폴더>               지킬 폴더를 더합니다
+  drc keep <폴더>              보관할 곳을 정합니다 (외장 디스크처럼 다른 디스크)
+  drc backup [항목]            지금 백업합니다
+  drc drill [항목]             지금 되살려 보고 원본 기록과 견줍니다
+  drc copies [항목]            사본 목록
+  drc restore <항목> <사본> [--sub 이름] [--to 윗폴더]
+                               새 폴더에 되살립니다. 있던 것을 덮지 않습니다
+  drc paper --out <파일>       복구 종이를 만듭니다 (암호가 들어 있습니다. 인쇄한 뒤 지우세요)
+  drc rescue --into <새 폴더>  새 컴퓨터에서 복구 종이만으로 되살립니다
+  drc agent                    일꾼을 켭니다 (정해 둔 시각에 백업합니다)
+  drc version
+
+상태 폴더: %s (DRC_HOME으로 바꿀 수 있습니다)
+`
+
+func main() {
+	local.Init()
+	proc.PrivateFiles()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	args := os.Args[1:]
+	if len(args) == 0 {
+		args = []string{"help"}
+	}
+	err := run(ctx, args[0], args[1:])
+	if err != nil {
+		text, detail, _ := strings.Cut(err.Error(), "\n")
+		fmt.Fprintln(os.Stderr, "안 됐습니다:", text)
+		if detail != "" {
+			fmt.Fprintln(os.Stderr, "자세히:", detail)
+		}
+		stop()
+		os.Exit(1)
+	}
+}
+
+func run(ctx context.Context, cmd string, args []string) error {
+	f := flag.NewFlagSet("drc "+cmd, flag.ContinueOnError)
+	switch cmd {
+	case "help", "-h", "--help":
+		fmt.Printf(help, app.Version, app.DefaultDir())
+		return nil
+	case "version", "--version":
+		fmt.Println(app.Version)
+		return nil
+	case "agent":
+		return agent(ctx)
+	case "ui":
+		return ui(ctx)
+	case "rescue":
+		return rescueCmd(ctx, f, args)
+	}
+	sub, to, out := f.String("sub", "", "사본 안의 폴더나 파일 하나"), f.String("to", "", "새 폴더를 만들 윗폴더"), f.String("out", "", "종이를 쓸 파일")
+	name, store := f.String("name", "", "보일 이름"), f.String("store", "", "보관하는 곳 번호")
+	pos, err := parse(f, args)
+	if err != nil {
+		return err
+	}
+	c, err := connect(ctx)
+	if err != nil {
+		return err
+	}
+	defer c.close()
+	arg := func(n int) string {
+		if n < len(pos) {
+			return pos[n]
+		}
+		return ""
+	}
+	abs := func(p string) string {
+		if p != "" {
+			p, _ = filepath.Abs(p)
+		}
+		return p
+	}
+	var id struct{ ID string }
+	switch cmd {
+	case "status":
+		return c.status(ctx)
+	case "add":
+		if err := c.post(ctx, "/api/folder", map[string]string{"path": abs(arg(0)), "name": *name}, &id); err != nil {
+			return err
+		}
+		fmt.Println("지킬 것에 넣었습니다:", id.ID)
+	case "keep":
+		if err := c.post(ctx, "/api/office", map[string]string{"path": abs(arg(0))}, &id); err != nil {
+			return err
+		}
+		fmt.Println("보관할 곳을 만들었습니다:", id.ID)
+	case "backup", "drill":
+		items, err := c.items(ctx, arg(0))
+		if err != nil {
+			return err
+		}
+		for _, it := range items {
+			if err := c.job(ctx, "/api/"+cmd, map[string]string{"item": it.ID, "store": *store, "snapshot": arg(1)}, it.Label()); err != nil {
+				return err
+			}
+		}
+		return c.status(ctx)
+	case "copies":
+		items, err := c.items(ctx, arg(0))
+		if err != nil {
+			return err
+		}
+		for _, it := range items {
+			var l []app.Copy
+			if err := c.get(ctx, "/api/copies?item="+url.QueryEscape(it.ID)+"&store="+url.QueryEscape(*store), &l); err != nil {
+				return err
+			}
+			fmt.Printf("%s (%s)\n", it.Label(), it.ID)
+			for _, s := range l {
+				note := "되살려 보지 않음"
+				if !s.Tested.IsZero() {
+					note = core.Day(s.Tested) + "에 되살려 봄: " + word(core.State(s.Result))
+				}
+				if s.Sudden {
+					note += " · 갑자기 많이 바뀐 날"
+				}
+				fmt.Printf("  %s  %s  파일 %d개  %s\n", s.ID, core.Stamp(s.AsOf), s.Files, note)
+			}
+		}
+	case "restore":
+		items, err := c.items(ctx, arg(0))
+		if err != nil {
+			return err
+		}
+		if len(items) != 1 || arg(1) == "" {
+			return errors.New("항목과 사본 번호를 적어 주세요. drc copies에 나옵니다")
+		}
+		return c.job(ctx, "/api/restore", map[string]string{"item": items[0].ID, "store": *store, "snapshot": arg(1), "sub": *sub, "parent": abs(*to)}, items[0].Label())
+	case "paper":
+		if *out == "" {
+			return errors.New("--out 뒤에 종이를 쓸 파일 이름을 적어 주세요(.html)")
+		}
+		w, err := os.OpenFile(*out, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if err != nil {
+			return fmt.Errorf("새 파일이어야 합니다: %w", err)
+		}
+		var p struct{ HTML, ID string }
+		if err = c.post(ctx, "/api/paper", nil, &p); err == nil {
+			_, err = w.WriteString(p.HTML)
+		}
+		if e := w.Close(); err == nil {
+			err = e
+		}
+		if err != nil {
+			_ = os.Remove(*out)
+			return err
+		}
+		fmt.Printf("복구 종이를 %s에 썼습니다. 암호가 들어 있습니다. 두 장 인쇄한 다음 이 파일을 지우세요.\n", *out)
+	default:
+		return fmt.Errorf("모르는 말입니다: %s. drc help를 치면 쓸 수 있는 말이 나옵니다", cmd)
+	}
+	return nil
+}
+
+// parse 는 옵션과 이름을 섞어 써도 읽는다.
+func parse(f *flag.FlagSet, args []string) (pos []string, err error) {
+	for {
+		if err = f.Parse(args); err != nil {
+			return
+		}
+		if f.NArg() == 0 {
+			return
+		}
+		pos, args = append(pos, f.Arg(0)), f.Args()[1:]
+	}
+}
+
+func agent(ctx context.Context) error {
+	a, err := app.Open(app.Options{})
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	done := make(chan struct{})
+	go func() { a.Run(ctx, true); close(done) }()
+	fmt.Println("노아가 켜졌습니다. 화면은 drc ui로 엽니다")
+	err = a.Serve(ctx, true)
+	cancel()
+	<-done
+	_ = a.Close()
+	if errors.Is(err, http.ErrServerClosed) || errors.Is(err, net.ErrClosed) {
+		return nil
+	}
+	return err
+}
+
+func ui(ctx context.Context) error {
+	c, err := dial(ctx)
+	if err != nil { // 일꾼이 꺼져 있으면 켠다
+		self, err := os.Executable()
+		if err != nil {
+			return err
+		}
+		log := filepath.Join(app.DefaultDir(), "agent.log")
+		if err := os.MkdirAll(app.DefaultDir(), 0o700); err != nil {
+			return err
+		}
+		if err := proc.Detach(self, []string{"agent"}, log); err != nil {
+			return err
+		}
+		for range 100 {
+			if c, err = dial(ctx); err == nil {
+				break
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		if c == nil {
+			b, _ := os.ReadFile(log)
+			return fmt.Errorf("노아를 켜지 못했습니다\n%s", b[max(0, len(b)-2000):])
+		}
+	}
+	var u struct{ URL string }
+	if err := c.post(ctx, "/api/own/ticket", nil, &u); err != nil {
+		return err
+	}
+	fmt.Println("브라우저에서 여세요(2분 안에 한 번만 쓸 수 있습니다):")
+	fmt.Println(" ", u.URL)
+	if p, err := url.Parse(u.URL); err == nil {
+		fmt.Printf("멀리 있는 서버라면 내 PC에서 먼저: ssh -L %s:127.0.0.1:%s 서버\n", p.Port(), p.Port())
+	}
+	return nil
+}
+
+type client struct {
+	h     *http.Client
+	close func()
+}
+
+// dial 은 켜져 있는 일꾼의 유닉스 소켓에 잇는다.
+func dial(ctx context.Context) (*client, error) {
+	dir := app.DefaultDir()
+	p := local.New("")
+	n, err := p.DialLocal(ctx, dir)
+	if err != nil {
+		return nil, err
+	}
+	_ = n.Close()
+	return &client{h: &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) { return p.DialLocal(ctx, dir) }}}, close: func() {}}, nil
+}
+
+// connect 는 일꾼이 켜져 있으면 그것에, 꺼져 있으면 이 명령이 도는 동안만 켠 일꾼에 부탁한다. 하는 일은 같다.
+func connect(ctx context.Context) (*client, error) {
+	if c, err := dial(ctx); err == nil {
+		return c, nil
+	}
+	a, err := app.Open(app.Options{})
+	if err != nil {
+		return nil, err
+	}
+	in, cancel := context.WithCancel(ctx)
+	done := make(chan struct{}, 2)
+	go func() { a.Run(in, false); done <- struct{}{} }()
+	go func() { _ = a.Serve(in, false); done <- struct{}{} }()
+	c, err := dial(ctx)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	c.close = func() { cancel(); <-done; <-done; _ = a.Close() }
+	return c, nil
+}
+
+func (c *client) do(ctx context.Context, method, path string, in, out any) error {
+	var body io.Reader
+	if in != nil {
+		b, err := json.Marshal(in)
+		if err != nil {
+			return err
+		}
+		body = bytes.NewReader(b)
+	}
+	q, err := http.NewRequestWithContext(ctx, method, "http://drc"+path, body)
+	if err != nil {
+		return err
+	}
+	r, err := c.h.Do(q)
+	if err != nil {
+		return err
+	}
+	defer r.Body.Close()
+	if r.StatusCode != http.StatusOK {
+		var e struct{ Error, Detail string }
+		_ = json.NewDecoder(r.Body).Decode(&e)
+		return errors.New(strings.TrimSpace(e.Error + "\n" + e.Detail))
+	}
+	return json.NewDecoder(r.Body).Decode(out)
+}
+
+func (c *client) get(ctx context.Context, path string, out any) error {
+	return c.do(ctx, http.MethodGet, path, nil, out)
+}
+func (c *client) post(ctx context.Context, path string, in, out any) error {
+	return c.do(ctx, http.MethodPost, path, in, out)
+}
+
+func (c *client) items(ctx context.Context, want string) ([]core.Item, error) {
+	var s app.State
+	if err := c.get(ctx, "/api/state", &s); err != nil {
+		return nil, err
+	}
+	var out []core.Item
+	for _, it := range s.Target.Items {
+		if want == "" || it.ID == want || it.Label() == want {
+			out = append(out, it)
+		}
+	}
+	if len(out) == 0 {
+		return nil, errors.New("그런 항목이 없습니다. drc status에 나옵니다")
+	}
+	return out, nil
+}
+
+func (c *client) job(ctx context.Context, path string, in any, label string) error {
+	var j struct{ Job string }
+	if err := c.post(ctx, path, in, &j); err != nil {
+		return err
+	}
+	step := ""
+	for {
+		var s app.Job
+		if err := c.get(ctx, "/api/wait?job="+url.QueryEscape(j.Job), &s); err != nil {
+			return err
+		}
+		if s.Step != step && s.End.IsZero() {
+			step = s.Step
+			fmt.Printf("%s: %s\n", label, step)
+		}
+		if s.End.IsZero() {
+			continue
+		}
+		if m, ok := s.Result.(map[string]any); ok && path == "/api/restore" {
+			fmt.Printf("%s: %v 에 되살렸습니다\n", label, m["path"])
+		}
+		if s.Error != "" {
+			return errors.New(s.Error + "\n" + s.Detail)
+		}
+		return nil
+	}
+}
+
+func word(s core.State) string {
+	switch s {
+	case core.Proven:
+		return "원본 기록과 같음"
+	case core.Fail:
+		return "실패"
+	case core.Partial:
+		return "일부만"
+	}
+	return "모름"
+}
+
+func (c *client) status(ctx context.Context) error {
+	var s app.State
+	if err := c.get(ctx, "/api/state", &s); err != nil {
+		return err
+	}
+	fmt.Println("\n사무실이 통째로 사라져도 살릴 수 있나?  →", s.Verdict.Answer.Word)
+	for _, r := range s.Verdict.Answer.Reasons {
+		fmt.Println("  ·", r)
+	}
+	if len(s.Target.Items) > 0 {
+		fmt.Println("  지금 할 일:", s.Verdict.Answer.Next.Text)
+	}
+	names := map[string]string{}
+	for _, it := range s.Target.Items {
+		names[it.ID] = it.Label()
+	}
+	for _, v := range s.Verdict.Cells {
+		place := "가까운 사본"
+		if v.Place == core.PlaceFar {
+			place = "다른 장소 사본"
+		}
+		fmt.Printf("\n%s (%s) · %s\n  %s\n", names[v.Item], v.Item, place, v.Word)
+		for _, r := range v.Reasons {
+			fmt.Println("   -", r.Text, strings.Join(r.Names[:min(len(r.Names), 5)], ", "))
+		}
+		for _, d := range v.Declared {
+			fmt.Println("   ·", d)
+		}
+		fmt.Println("  잃는 시간:", v.RPO.Text)
+		fmt.Println("  걸리는 시간:", v.RTO.Text)
+	}
+	fmt.Println("\n복구 종이:", s.Verdict.Paper.Text)
+	for _, r := range s.Verdict.Alarms {
+		fmt.Println("경보:", r.Text)
+	}
+	return nil
+}
+
+// ask 는 표준 입력에서 한 줄을 받는다. 비밀이면 화면에 보이지 않게 한다.
+func ask(in *bufio.Reader, what string, secret bool) (string, error) {
+	fmt.Fprint(os.Stderr, what+": ")
+	if fd := int(os.Stdin.Fd()); secret && term.IsTerminal(fd) {
+		b, err := term.ReadPassword(fd)
+		fmt.Fprintln(os.Stderr)
+		return strings.TrimSpace(string(b)), err
+	}
+	s, err := in.ReadString('\n')
+	if err == io.EOF && s != "" {
+		err = nil
+	}
+	return strings.TrimSpace(s), err
+}
+
+func rescueCmd(ctx context.Context, f *flag.FlagSet, args []string) error {
+	into, file := f.String("into", "", "되살릴 새 폴더"), f.String("paper", "", "QR에서 나온 글이 든 파일. -면 표준 입력")
+	item, before, eng := f.String("item", "", "항목 하나만"), f.String("before", "", "이 시각까지의 사본만. 예: 2026-12-25 03:00 (한국 시각)"), f.String("engine", app.FindEngine(), "엔진(kopia)의 자리")
+	report := f.String("report", "", "결과를 JSON으로 쓸 새 파일")
+	if _, err := parse(f, args); err != nil {
+		return err
+	}
+	if *into == "" {
+		return errors.New("--into 뒤에 되살릴 새 폴더를 적어 주세요")
+	}
+	dst, err := filepath.Abs(*into)
+	if err != nil {
+		return err
+	}
+	o := rescue.Options{Into: dst, Item: *item, Say: func(s string) { fmt.Println("·", s) }}
+	if *before != "" {
+		if o.Before, err = time.ParseInLocation("2006-01-02 15:04", *before, core.KST); err != nil {
+			return errors.New("시각은 2026-12-25 03:00처럼 적어 주세요")
+		}
+	}
+	if o.Paper, err = readPaper(*file); err != nil {
+		return err
+	}
+	tmp, err := os.MkdirTemp("", "drc-rescue-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp) // 열쇠가 든 임시 설정을 남기지 않는다
+	path, err := filepath.Abs(*eng)
+	if err != nil {
+		return err
+	}
+	o.Engine = kopia.Engine{Path: path, TempDir: tmp}
+	t0 := time.Now()
+	rs, err := rescue.Run(ctx, o)
+	if *report != "" && len(rs) > 0 {
+		b, _ := json.MarshalIndent(rs, "", " ")
+		w, werr := os.OpenFile(*report, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if werr != nil {
+			return werr
+		}
+		_, _ = w.Write(append(b, '\n'))
+		_ = w.Close()
+	}
+	bad := 0
+	for _, r := range rs {
+		mark := "같음"
+		if !r.OK {
+			mark, bad = "확인 필요", bad+1
+		}
+		fmt.Printf("\n[%s] %s · %s 사본\n  %s\n  되살린 곳: %s\n  받기와 되살리기 %s, 비교하기 %s\n", mark, r.Name, core.Stamp(r.AsOf), r.Text, r.Path,
+			core.Span(time.Duration(r.Fetch*float64(time.Second))), core.Span(time.Duration(r.Compare*float64(time.Second))))
+		for _, n := range r.Files.Names {
+			fmt.Println("   -", n)
+		}
+	}
+	if err != nil {
+		return err
+	}
+	fmt.Printf("\n처음부터 끝까지 %s 걸렸습니다. 원래 자리로 옮기는 일은 직접 하세요. 이 폴더에는 풀린 자료가 있으니 다 쓰면 지우세요.\n", core.Span(time.Since(t0)))
+	if bad > 0 {
+		return fmt.Errorf("%d개는 백업할 때의 기록과 같다고 말할 수 없습니다", bad)
+	}
+	return nil
+}
+
+func readPaper(file string) (p paper.Paper, err error) {
+	if file != "" {
+		var b []byte
+		if file == "-" {
+			b, err = io.ReadAll(io.LimitReader(os.Stdin, 64<<10))
+		} else {
+			b, err = os.ReadFile(file)
+		}
+		if err != nil {
+			return p, err
+		}
+		return paper.Parse(b)
+	}
+	in := bufio.NewReader(os.Stdin)
+	fmt.Fprintln(os.Stderr, "복구 종이를 보고 답해 주세요.")
+	var at string
+	if at, err = ask(in, "2번의 폴더, 또는 주소(host:port)", false); err != nil {
+		return
+	}
+	if strings.HasPrefix(at, "/") {
+		p.Store = paper.Place{Kind: "folder", Path: filepath.Clean(at)}
+	} else {
+		p.Store = paper.Place{Kind: "s3", Endpoint: strings.TrimPrefix(strings.TrimPrefix(at, "https://"), "http://")}
+		h, _, _ := net.SplitHostPort(p.Store.Endpoint)
+		p.Store.Insecure = h == "127.0.0.1" || h == "localhost" // 이 컴퓨터 안의 시험용 저장소에서만 암호화하지 않는다
+		for _, q := range []struct {
+			what   string
+			to     *string
+			secret bool
+		}{{"버킷", &p.Store.Bucket, false}, {"앞에 붙는 이름(없으면 그냥 엔터)", &p.Store.Prefix, false}, {"지역(없으면 그냥 엔터)", &p.Store.Region, false}, {"열쇠 이름", &p.AccessKey, false}, {"열쇠 비밀값", &p.SecretKey, true}} {
+			v, err := ask(in, q.what, q.secret)
+			if err != nil {
+				return p, err
+			}
+			*q.to = strings.Join(strings.Fields(v), "")
+		}
+	}
+	var lines []string
+	for n := 1; n <= 2; n++ {
+		l, err := ask(in, fmt.Sprintf("1번 자료 암호 %d줄(확인 글자까지)", n), true)
+		if err != nil {
+			return p, err
+		}
+		lines = append(lines, l)
+	}
+	p.Password, err = paper.Read(strings.Join(lines, " "))
+	return
+}

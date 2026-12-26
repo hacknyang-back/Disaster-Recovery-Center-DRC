@@ -171,6 +171,9 @@ func (x *session) List(context.Context) (out []engine.Snapshot, err error) {
 
 func (x *session) Restore(_ context.Context, id, sub string, into engine.EmptyDir, _ engine.Progress) (engine.RestoreStats, error) {
 	var st engine.RestoreStats
+	if sub != "" && !filepath.IsLocal(filepath.FromSlash(sub)) {
+		return st, errors.New("사본 밖을 가리키는 경로입니다")
+	}
 	if err := into.Recheck(); err != nil {
 		return st, err
 	}

@@ -146,22 +146,61 @@ func (Linux) LiveDBPaths(context.Context) (out []platform.DBPath) {
 	return
 }
 
-func sock(stateDir string) string { return filepath.Join(stateDir, "agent.sock") }
+// sock 은 소켓의 자리를 짧게 부른다. 유닉스 소켓의 경로는 107바이트를 넘을 수 없는데, 한글 폴더 이름은 금방 넘는다.
+func sock(stateDir string) (short string, done func(), err error) {
+	d, err := os.Open(stateDir)
+	if err != nil {
+		return "", nil, err
+	}
+	return fmt.Sprintf("/proc/self/fd/%d/agent.sock", d.Fd()), func() { _ = d.Close() }, nil
+}
 
+type locked struct {
+	net.Listener
+	lock *os.File
+}
+
+func (l locked) Close() error {
+	err := l.Listener.Close()
+	_ = l.lock.Close() // 잠금도 함께 풀린다
+	return err
+}
+
+// ListenLocal 은 이 상태 폴더를 쓰는 것이 우리 하나뿐임을 잠금으로 확인하고 소켓을 연다. 프로그램이 죽으면 잠금은 저절로 풀린다.
 func (Linux) ListenLocal(stateDir string) (net.Listener, error) {
-	p := sock(stateDir)
-	if c, err := net.Dial("unix", p); err == nil {
-		_ = c.Close()
+	f, err := os.OpenFile(filepath.Join(stateDir, "lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = f.Close()
 		return nil, errors.New("노아가 이미 켜져 있습니다")
 	}
+	p, done, err := sock(stateDir)
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	defer done()
 	_ = os.Remove(p)
 	old := syscall.Umask(0o177)
-	defer syscall.Umask(old)
-	return net.Listen("unix", p)
+	l, err := net.Listen("unix", p)
+	syscall.Umask(old)
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	l.(*net.UnixListener).SetUnlinkOnClose(false) // 짧은 이름은 곧 사라진다. 남은 소켓 파일은 다음에 켤 때 지운다
+	return locked{l, f}, nil
 }
 
 func (Linux) DialLocal(ctx context.Context, stateDir string) (net.Conn, error) {
-	return (&net.Dialer{}).DialContext(ctx, "unix", sock(stateDir))
+	p, done, err := sock(stateDir)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	return (&net.Dialer{}).DialContext(ctx, "unix", p)
 }
 
 func (Linux) FreeBytes(path string) (int64, error) {

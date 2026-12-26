@@ -1,0 +1,237 @@
+package main
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"html"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+)
+
+// 이 시험은 진짜 실행 파일을 사람이 쓰는 대로 켠다.
+
+type kit struct {
+	t         *testing.T
+	bin, home string
+}
+
+func build(t *testing.T) kit {
+	t.Helper()
+	if os.Getenv("DRC_TEST_KOPIA") == "" {
+		t.Skip("NOT RUN: DRC_TEST_KOPIA에 엔진의 경로를 적어야 한다")
+	}
+	k := kit{t, filepath.Join(t.TempDir(), "bin"), t.TempDir()}
+	for _, p := range []string{"drc", "drc-fetch", "drc-drill"} {
+		if out, err := exec.Command("go", "build", "-o", filepath.Join(k.bin, p), "../"+p).CombinedOutput(); err != nil {
+			t.Fatal(string(out))
+		}
+	}
+	if err := os.Mkdir(filepath.Join(k.bin, "engine"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(os.Getenv("DRC_TEST_KOPIA"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(k.bin, "engine", "kopia"), b, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return k
+}
+
+func (k kit) try(stdin string, args ...string) (string, error) {
+	x := exec.Command(filepath.Join(k.bin, "drc"), args...)
+	x.Env, x.Stdin = []string{"HOME=" + k.home, "PATH=/usr/bin:/bin"}, strings.NewReader(stdin)
+	out, err := x.CombinedOutput()
+	return string(out), err
+}
+
+func (k kit) run(args ...string) string {
+	k.t.Helper()
+	out, err := k.try("", args...)
+	if err != nil {
+		k.t.Fatalf("drc %v: %v\n%s", args, err, out)
+	}
+	return out
+}
+
+func tree(t *testing.T, root string) map[string]string {
+	t.Helper()
+	m := map[string]string{}
+	if err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(root, p)
+		if d.Type().IsRegular() {
+			b, err := os.ReadFile(p)
+			if err != nil {
+				return err
+			}
+			h := sha256.Sum256(b)
+			m[rel] = hex.EncodeToString(h[:])
+		} else {
+			m[rel] = d.Type().String()
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+func sameTree(t *testing.T, want, got map[string]string) {
+	t.Helper()
+	if len(want) != len(got) {
+		t.Errorf("수가 다르다: %d, %d", len(want), len(got))
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("다르다: %s", k)
+		}
+	}
+}
+
+var tags = regexp.MustCompile(`<[^>]*>`)
+
+// text 는 종이에 보이는 글자뿐이다. 사람이 보는 것과 같다.
+func text(page string) string { return html.UnescapeString(tags.ReplaceAllString(page, " ")) }
+
+func TestPaperAloneIsEnough(t *testing.T) {
+	k := build(t)
+	d := t.TempDir()
+	src, disk := filepath.Join(d, "가게 자료"), filepath.Join(d, "외장'디스크")
+	for n, v := range map[string]string{"주문/12월.csv": "1,사과\n2,배\n", "사진/a.jpg": strings.Repeat("jpg", 9999), "빈 파일": "", "-이상한 이름": "x"} {
+		p := filepath.Join(src, filepath.FromSlash(n))
+		_ = os.MkdirAll(filepath.Dir(p), 0o755)
+		if err := os.WriteFile(p, []byte(v), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(disk, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	want := tree(t, src)
+	k.run("add", src)
+	k.run("keep", filepath.Join(disk, "노아"))
+	if out := k.run("backup"); !strings.Contains(out, "아직 되살려 보지 않았습니다") {
+		t.Errorf("백업만 했는데 그 말이 없다:\n%s", out)
+	}
+	if out := k.run("drill"); !strings.Contains(out, "되살려 봤음") {
+		t.Errorf("%s", out)
+	}
+	sheet := filepath.Join(d, "종이.html")
+	k.run("paper", "--out", sheet)
+	page, err := os.ReadFile(sheet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := os.Stat(sheet); st.Mode().Perm() != 0o600 {
+		t.Error("종이 파일을 남이 볼 수 있다")
+	}
+	if _, err := k.try("", "paper", "--out", sheet); err == nil {
+		t.Error("있던 파일을 덮었다")
+	}
+
+	// 컴퓨터가 사라졌다: 원본, 노아의 설정과 기록, 암호 파일을 모두 없앤다. 남은 것은 외장 디스크와 종이뿐이다
+	if err := os.RemoveAll(src); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(k.home); err != nil {
+		t.Fatal(err)
+	}
+	k.home = t.TempDir()
+	words := text(string(page))
+	line := regexp.MustCompile(`[12]줄[\s\x{a0}]+((?:[2-9a-z]{4}\s+){4}[2-9a-z])\s`)
+	var pw []string
+	for _, m := range line.FindAllStringSubmatch(words, -1) {
+		pw = append(pw, m[1])
+	}
+	at := regexp.MustCompile(`폴더\s+(/[^\n]*?노아)\s`).FindStringSubmatch(words)
+	if len(pw) != 2 || at == nil {
+		t.Fatalf("종이에서 값을 읽지 못했다: %v %v", pw, at)
+	}
+
+	t.Run("종이를 보고 치면 되살아난다", func(t *testing.T) {
+		into := filepath.Join(t.TempDir(), "새 폴더")
+		out, err := k.try(at[1]+"\n"+pw[0]+"\n"+pw[1]+"\n", "rescue", "--into", into)
+		if err != nil || !strings.Contains(out, "모두 같습니다") {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		got, _ := filepath.Glob(filepath.Join(into, "가게 자료*"))
+		if len(got) != 1 {
+			t.Fatalf("%v", got)
+		}
+		sameTree(t, want, tree(t, got[0]))
+		if out, err := k.try(at[1]+"\n"+pw[0]+"\n"+pw[1]+"\n", "rescue", "--into", into); err == nil {
+			t.Errorf("차 있는 폴더에 되살렸다:\n%s", out)
+		}
+	})
+	t.Run("한 글자를 잘못 치면 어느 줄인지 말한다", func(t *testing.T) {
+		b := []byte(pw[1])
+		if b[0]++; b[0] > '9' && b[0] < 'a' || strings.ContainsRune("ilo{", rune(b[0])) {
+			b[0] = 'x'
+			if pw[1][0] == 'x' {
+				b[0] = 'y'
+			}
+		}
+		out, err := k.try(at[1]+"\n"+pw[0]+"\n"+string(b)+"\n", "rescue", "--into", filepath.Join(t.TempDir(), "n"))
+		if err == nil || !strings.Contains(out, "2번째 줄") {
+			t.Errorf("%v\n%s", err, out)
+		}
+	})
+	t.Run("노아 없이 종이의 명령만으로", func(t *testing.T) {
+		noah := filepath.Join(k.home, "noah")
+		_ = os.Mkdir(noah, 0o755)
+		b, _ := os.ReadFile(os.Getenv("DRC_TEST_KOPIA")) // 받는 줄은 인터넷이 있어야 해서 받아 둔 같은 파일로 대신한다
+		_ = os.WriteFile(filepath.Join(noah, "kopia"), b, 0o755)
+		_, cmds, _ := strings.Cut(words, "# 암호는 화면에 보이지 않게 넣습니다")
+		cmds, _, _ = strings.Cut(cmds, "5. 연락할 사람")
+		cmds = strings.Replace(cmds, "snapshot restore 번호", `snapshot restore "$(./kopia --config-file ~/noah/c snapshot list --all | grep -A1 /i_ | grep -o ' k[0-9a-f]\{32\}' | tail -1 | tr -d ' ')"`, 1)
+		cmds = strings.Replace(cmds, "# 끝나면", "cp -a ~/noah/restored ~/ok #", 1)
+		x := exec.Command("/bin/bash", "-euc", "cd ~/noah\n"+cmds)
+		x.Env = []string{"HOME=" + k.home, "PATH=/usr/bin:/bin"}
+		plain := ""
+		for _, l := range pw {
+			f := strings.Fields(l)
+			plain += strings.Join(f[:4], "")
+		}
+		x.Stdin = strings.NewReader(plain + "\n")
+		if out, err := x.CombinedOutput(); err != nil {
+			t.Fatalf("%v\n%s\n%s", err, cmds, out)
+		}
+		sameTree(t, want, tree(t, filepath.Join(k.home, "ok")))
+		if left, _ := filepath.Glob(filepath.Join(noah, "c*")); len(left) > 0 {
+			t.Errorf("열쇠가 든 파일이 남았다: %v", left)
+		}
+	})
+	t.Run("상태 폴더에 암호가 새지 않는다", func(t *testing.T) {
+		k := kit{t, k.bin, t.TempDir()}
+		src := filepath.Join(d, "둘째")
+		_ = os.Mkdir(src, 0o755)
+		_ = os.WriteFile(filepath.Join(src, "a"), []byte("a"), 0o644)
+		k.run("add", src)
+		k.run("keep", filepath.Join(disk, "둘째"))
+		k.run("backup")
+		k.run("drill")
+		state := filepath.Join(k.home, ".local/share/drc")
+		secret, err := os.ReadFile(filepath.Join(state, "secrets", "data.password"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = filepath.WalkDir(k.home, func(p string, e fs.DirEntry, err error) error {
+			if err == nil && e.Type().IsRegular() && !strings.HasSuffix(p, "secrets/data.password") {
+				if b, _ := os.ReadFile(p); bytes.Contains(b, secret) {
+					t.Errorf("암호가 있다: %s", p)
+				}
+			}
+			return nil
+		})
+	})
+}

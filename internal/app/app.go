@@ -48,7 +48,7 @@ type App struct {
 	done   []*Job
 	wake   chan struct{}
 	askTwo map[string][2]int // 종이 확인: 물어본 묶음
-
+	web    *webUI
 }
 
 // Job 은 사람이 시켰거나 일정이 시킨 일 하나다. 한 번에 하나씩만 돈다.
