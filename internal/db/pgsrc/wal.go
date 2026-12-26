@@ -219,7 +219,7 @@ func (f *finder) Write(p []byte) (int, error) {
 func (f *finder) all() bool { return len(f.want) == 0 }
 
 func push(ctx context.Context, c *pgsum.Conn) (time.Time, error) {
-	v, err := c.One(ctx, `select (extract(epoch from clock_timestamp())*1000)::bigint::text from (select pg_current_xact_id()) x`) // 번호를 받은 작업이 끝나면 그 앞의 기록이 모두 나간다
+	v, err := c.One(ctx, `select (extract(epoch from clock_timestamp())*1000)::bigint::text, pg_current_xact_id()::text`) // 번호를 받은 작업이 끝나면 그 앞의 기록이 모두 나간다. 번호를 답에 넣지 않으면 쓰지 않는 값이라며 받지 않고 넘어간다
 	if err != nil {
 		return time.Time{}, err
 	}
