@@ -39,7 +39,6 @@ func TestCopiedFromCommon(t *testing.T) {
 		"backup.go Backup":       "a895efaa4722ed24",
 		"backup.go backupFolder": "30c26556a3a77bdd",
 		"jobs.go Run":            "bb6827dc9ad07673",
-		"restore.go Restore":     "f7afa5f30a38409e",
 		"web.go Serve":           "b84acc1e5a406d56",
 	}
 	for k, w := range want {

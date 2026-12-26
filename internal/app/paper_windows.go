@@ -50,7 +50,7 @@ func (a *App) MakePaperWindows() (string, string, error) {
 }
 
 const sheet34 = `<section><h2>3. 노아로 되살리기</h2>
-<ol><li>새 컴퓨터(Windows 64비트)에서 <code>https://github.com/hacknyang-back/Disaster-Recovery-Center-DRC/releases</code> 의 <code>noah_…_windows_amd64.zip</code>을 받아 풉니다. 설치하지 않아도 됩니다. (이 종이는 {{.Version}}으로 만들었습니다)</li>
+<ol><li>새 컴퓨터(Windows 64비트)에서 <code>https://github.com/hacknyang-back/Disaster-Recovery-Center-DRC/releases</code> 의 <code>noah-…-windows-amd64.zip</code>을 받아 풉니다. 설치하지 않아도 됩니다. (이 종이는 {{.Version}}으로 만들었습니다)</li>
 <li>푼 폴더의 빈 곳을 Shift를 누른 채 오른쪽 단추로 눌러 PowerShell을 열고 <code>.\drc.exe rescue --into C:\되살린자료</code> 를 칩니다. 아직 없는 폴더 이름이어야 합니다. 묻는 대로 이 종이의 값을 넣습니다. QR을 휴대폰으로 읽어 나온 글을 파일로 옮겼으면 <code>--paper 그_파일</code>을 붙입니다.</li>
 <li>노아가 가장 새 사본을 새 폴더에 되살리고, 백업할 때 적어 둔 기록과 하나씩 견줘 결과를 말합니다. 원래 자리로 옮기는 일은 사람이 합니다.</li></ol></section>
 

@@ -1,0 +1,644 @@
+// e2e 는 설치부터 되살리기까지를 사람이 하는 순서로 한다. 사용자를 만들고, 서비스를 설치하고, 가상 디스크를 붙였다 뗀다.
+// 그래서 GitHub의 일회용 Windows가 아니면 아무것도 하지 않는다.
+//
+//	e2e here -setup noah-setup-….exe -out 폴더      설치하고, 백업하고, 깨 보고, 지우고, 다시 설치한다
+//	e2e elsewhere -zip noah-….zip -from 폴더        다른 PC: 사본과 종이만 가지고 연다
+package main
+
+import (
+	"bytes"
+	"encoding/binary"
+	"errors"
+	"flag"
+	"fmt"
+	"io/fs"
+	"math/rand/v2"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	win "golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/svc"
+	"golang.org/x/sys/windows/svc/mgr"
+
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/app"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/core"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/packaging/windows/answer"
+)
+
+var good, bad []string
+
+func check(ok bool, what string, more ...any) bool {
+	if ok {
+		good = append(good, what)
+		fmt.Println("  맞음 ", what)
+	} else {
+		bad = append(bad, what)
+		fmt.Println("  틀림 ", what, fmt.Sprint(more...))
+	}
+	return ok
+}
+
+// need 는 이것이 안 되면 다음을 볼 수 없을 때 쓴다.
+func need(err error, more ...any) {
+	if err != nil {
+		panic(fmt.Sprint(err, " ", fmt.Sprint(more...)))
+	}
+}
+
+func part(what string, f func()) {
+	fmt.Println("■", what)
+	t := time.Now()
+	defer func() {
+		if r := recover(); r != nil {
+			check(false, what+": 끝까지 가지 못함", fmt.Sprintf("%.1500v", r))
+		}
+		fmt.Printf("  %.1f초\n", time.Since(t).Seconds())
+	}()
+	f()
+}
+
+func run(name string, args ...string) (string, error) {
+	b, err := exec.Command(name, args...).CombinedOutput()
+	return string(b), err
+}
+
+func must(name string, args ...string) string {
+	s, err := run(name, args...)
+	need(err, name, args, s)
+	return s
+}
+
+func diskpart(lines ...string) error {
+	f := filepath.Join(os.TempDir(), "diskpart.txt")
+	if err := os.WriteFile(f, []byte(strings.Join(lines, "\r\n")+"\r\n"), 0o600); err != nil {
+		return err
+	}
+	s, err := run("diskpart", "/s", f)
+	if err != nil {
+		return fmt.Errorf("%w %s", err, s)
+	}
+	return nil
+}
+
+func vhd(letter string) string { return `C:\noah-disk\` + letter + ".vhdx" }
+
+func newDisk(letter, format string, mb int) {
+	need(os.MkdirAll(`C:\noah-disk`, 0o755))
+	need(diskpart(fmt.Sprintf("create vdisk file=%s maximum=%d type=expandable", vhd(letter), mb), "select vdisk file="+vhd(letter), "attach vdisk", "create partition primary", "format fs="+format+" label=노아 quick", "assign letter="+letter))
+}
+
+func pull(letter string) error { return diskpart("select vdisk file="+vhd(letter), "detach vdisk") }
+
+func plug(letter string) {
+	need(diskpart("select vdisk file="+vhd(letter), "attach vdisk"))
+	for range 50 {
+		if _, err := os.Stat(letter + `:\`); err == nil {
+			return
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	need(diskpart("select vdisk file="+vhd(letter), "select partition 1", "assign letter="+letter))
+}
+
+func service() (st svc.Status) {
+	m, err := mgr.Connect()
+	need(err)
+	defer m.Disconnect()
+	s, err := m.OpenService("Noah")
+	if err != nil {
+		return svc.Status{State: 0}
+	}
+	defer s.Close()
+	st, err = s.Query()
+	need(err)
+	return
+}
+
+func main() {
+	if os.Getenv("GITHUB_ACTIONS") != "true" || os.Getenv("RUNNER_ENVIRONMENT") != "github-hosted" {
+		fmt.Fprintln(os.Stderr, "이 시험은 사용자를 만들고 디스크를 붙입니다. GitHub의 일회용 Windows에서만 돕니다")
+		os.Exit(2)
+	}
+	fl := flag.NewFlagSet("e2e", flag.ExitOnError)
+	setup, zip := fl.String("setup", "", ""), fl.String("zip", "", "")
+	out, from := fl.String("out", "", ""), fl.String("from", "", "")
+	_ = fl.Parse(os.Args[2:])
+	switch os.Args[1] {
+	case "here":
+		here(*setup, *out)
+	case "elsewhere":
+		elsewhere(*zip, *from)
+	default:
+		os.Exit(2)
+	}
+	fmt.Printf("\n맞음 %d, 틀림 %d\n", len(good), len(bad))
+	for _, b := range bad {
+		fmt.Println("틀림:", b)
+	}
+	if f := os.Getenv("GITHUB_STEP_SUMMARY"); f != "" {
+		s := fmt.Sprintf("## 끝까지 시험(%s): 맞음 %d, 틀림 %d\n", os.Args[1], len(good), len(bad))
+		for _, b := range bad {
+			s += "- 틀림: " + b + "\n"
+		}
+		for _, g := range good {
+			s += "- 맞음: " + g + "\n"
+		}
+		_ = os.WriteFile(f, []byte(s), 0o600)
+	}
+	if len(bad) > 0 || len(good) == 0 {
+		os.Exit(1)
+	}
+}
+
+const (
+	docs  = `C:\noah-people\사무실 문서`
+	live  = `C:\noah-people\늘 바뀌는 것`
+	taken = `C:\noah-people\꺼낸 것`
+	prog  = `C:\Program Files\Noah`
+)
+
+func copies(s app.State, item string) (out []core.Run) {
+	for _, r := range s.Runs {
+		if r.Item == item && r.Snapshot != "" {
+			out = append(out, r)
+		}
+	}
+	return
+}
+
+func cell(s app.State, item, store string) core.Cell {
+	for _, c := range s.Verdict.Cells {
+		if c.Item == item && c.Store == store {
+			return c
+		}
+	}
+	return core.Cell{}
+}
+
+func here(setup, out string) {
+	need(os.MkdirAll(out, 0o755))
+	me, other := newPerson("noah-owner"), newPerson("noah-other")
+	key := answer.Make(99)
+	need(key.Save(filepath.Join(out, "key.json")))
+	part("자료를 정답지대로 넣기", func() {
+		need(os.MkdirAll(`C:\noah-people`, 0o755))
+		must("icacls", `C:\noah-people`, "/inheritance:r", "/grant", "*S-1-5-18:(OI)(CI)(F)", "/grant", "*S-1-5-32-544:(OI)(CI)(F)", "/grant", "*"+me.sid+":(OI)(CI)(F)")
+		need(key.Plant(docs))
+		need(os.MkdirAll(taken, 0o755))
+		need(os.MkdirAll(live, 0o755))
+		newDisk("U", "ntfs", 6000)
+	})
+
+	part("설치", func() {
+		// 받는 도중에 깨진 설치 파일은 아무것도 하지 않아야 한다
+		b, err := os.ReadFile(setup)
+		need(err)
+		b[len(b)-len(b)/4] ^= 1
+		torn := filepath.Join(os.TempDir(), "torn.exe")
+		need(os.WriteFile(torn, b, 0o755))
+		s, err := run(torn, "--quiet", "--owner", me.sid)
+		_, e2 := os.Stat(prog)
+		check(err != nil && errors.Is(e2, fs.ErrNotExist) && service().State == 0, "비트 하나가 깨진 설치 파일은 설치하지 않는다", s, err)
+		must(setup, "--quiet", "--owner", me.sid)
+		check(service().State == svc.Running, "서비스가 돈다")
+		need(me.enter(), "주인이 들어가기")
+		check(me.state().Version != "", "주인이 화면에 들어간다")
+	})
+
+	var item, liveItem, store, first string
+	part("폴더와 외장 디스크만 고르면 백업된다", func() {
+		h, err := answer.Lock(filepath.Join(docs, "장부", "열어 둔 장부.xlsx"))
+		need(err)
+		defer win.CloseHandle(h)
+		j := me.job("/api/setup", map[string]string{"folder": docs, "store": `U:\노아`})
+		r := as[core.Run](j.Result)
+		first = r.Snapshot
+		s := me.state()
+		item, store = s.Target.Items[0].ID, s.Target.Stores[0].ID
+		check(r.Result == core.ResPartial && r.Snapshot != "", "못 읽은 파일이 있으면 모두 백업했다고 하지 않는다", fmt.Sprintf("%s %s %+v", j.Error, j.Detail, r))
+		n := map[string]int{}
+		for _, p := range r.Problems {
+			n[p.Code] = p.Count
+		}
+		check(n[core.ProbUnreadable] == 1 && n[core.ProbBadName] == 5 && n[core.ProbSpecial] == 1 && len(n) == 3, "못 담은 것의 수가 정답과 같다(권한 없음 1, 위험한 이름 5, 정션 1). 잠긴 파일은 담았다", n)
+		c := cell(s, item, store)
+		check(c.State == core.Unknown && c.Color != "green", "되살려 보기 전에는 모름이다", c.State)
+	})
+	drill := func(what string, want core.State) core.Cell {
+		v := as[core.Drill](me.job("/api/drill", map[string]string{"item": item, "store": store}).Result)
+		c := cell(me.state(), item, store)
+		check(c.State == want && (c.Color == "green") == (want == core.Proven), what, fmt.Sprintf("%s(%s) %+v %+v", c.State, c.Color, v.Files, v.Problems))
+		return c
+	}
+	restore := func(who *person, snap, sub string) (app.Restored, app.Job) {
+		j := who.job("/api/restore", map[string]string{"item": item, "store": store, "snapshot": snap, "sub": sub, "parent": taken})
+		return as[app.Restored](j.Result), j
+	}
+	part("되살려 보고, 새 폴더에 되살린다", func() {
+		drill("못 읽은 것이 있어서 초록이 아니라 일부다", core.Partial)
+		v := me.state().Drills
+		check(len(v) == 1 && v[0].Isolation.Proved && v[0].Isolation.Network == "none" && v[0].Isolation.ProdWrite == "denied", "떼어 놓은 칸에서 네트워크 없이, 원본에 못 쓰는 채로 했다", fmt.Sprintf("%+v", v))
+		r, j := restore(me, first, "")
+		g := key.Mark(r.Path)
+		fmt.Println("  채점:", g)
+		check(j.Error == "" && g.Perfect(), "되살린 것이 정답지와 모두 같다", j.Error, j.Detail, g)
+		check(me.do(func() error { _, err := os.ReadFile(filepath.Join(r.Path, "거래처", "계약서.txt")); return err }) == nil, "주인이 되살린 파일을 읽는다")
+		check(me.do(func() error { return os.WriteFile(filepath.Join(r.Path, "거래처", "계약서.txt"), nil, 0o600) }) == nil, "주인이 되살린 파일을 고친다")
+		check(other.do(func() error { _, err := os.ReadDir(r.Path); return err }) != nil, "다른 사용자는 되살린 폴더를 보지 못한다")
+	})
+
+	part("일반 사용자는 서비스의 파일과 설정을 바꿀 수 없다", func() { denied(me, other) })
+
+	part("크기와 시각은 그대로인데 내용만 바뀐 파일, 날짜별 되살리기", func() {
+		p := filepath.Join(docs, "거래처", "송장 100.csv")
+		st, err := os.Stat(p)
+		need(err)
+		was, err := os.ReadFile(p)
+		need(err)
+		now := bytes.Repeat([]byte("X"), len(was))
+		need(os.WriteFile(p, now, 0o644))
+		need(os.Chtimes(p, st.ModTime(), st.ModTime()))
+		r := as[core.Run](me.job("/api/backup", map[string]string{"item": item}).Result)
+		a, _ := restore(me, first, "거래처/송장 100.csv")
+		b, _ := restore(me, r.Snapshot, "거래처/송장 100.csv")
+		x, e1 := os.ReadFile(filepath.Join(a.Path, "송장 100.csv"))
+		y, e2 := os.ReadFile(filepath.Join(b.Path, "송장 100.csv"))
+		check(e1 == nil && e2 == nil && bytes.Equal(x, was) && bytes.Equal(y, now), "고른 날짜의 내용이 나온다", e1, e2)
+		need(os.WriteFile(p, was, 0o644))
+		need(os.Chtimes(p, st.ModTime(), st.ModTime()))
+	})
+
+	part("백업 도중에 바뀌는 파일", func() {
+		need(me.web("POST", "/api/folder", map[string]string{"path": live}, nil))
+		for _, i := range me.state().Target.Items {
+			if i.ID != item {
+				liveItem = i.ID
+			}
+		}
+		stop, done := make(chan bool), make(chan int64)
+		go func() { // 0, 1, 2, …를 여덟 바이트씩 이어 쓴다. 어느 순간에 붙잡아도 앞에서부터 빠짐이 없어야 한다
+			f, err := os.Create(filepath.Join(live, "일지.bin"))
+			need(err)
+			var n int64
+			for b := make([]byte, 0, 8000); ; b = b[:0] {
+				for range 1000 {
+					b = binary.BigEndian.AppendUint64(b, uint64(n))
+					n++
+				}
+				_, err := f.Write(b)
+				need(err)
+				select {
+				case <-stop:
+					_ = f.Close()
+					done <- n
+					return
+				case <-time.After(time.Millisecond):
+				}
+			}
+		}()
+		time.Sleep(500 * time.Millisecond)
+		j := me.job("/api/backup", map[string]string{"item": liveItem})
+		time.Sleep(200 * time.Millisecond)
+		stop <- true
+		total := <-done
+		r := as[core.Run](j.Result)
+		check(r.Result == core.ResOK && r.Snapshot != "", "한 순간을 붙잡아서, 쓰는 도중인 파일도 담았다", fmt.Sprintf("%s %s %+v", j.Error, j.Detail, r))
+		keepItem := item
+		item = liveItem
+		drill("쓰는 도중에 담은 사본도 그 순간의 기록과 모두 같다", core.Proven)
+		x, _ := restore(me, r.Snapshot, "")
+		item = keepItem
+		b, err := os.ReadFile(filepath.Join(x.Path, "일지.bin"))
+		right := err == nil && len(b) >= 8000 && int64(len(b)) < total*8
+		for i := 0; right && i+8 <= len(b); i += 8 {
+			right = binary.BigEndian.Uint64(b[i:]) == uint64(i/8)
+		}
+		check(right, "되살린 파일이 앞에서부터 빠짐없이 그 순간까지다", len(b), " ", total*8, " ", err)
+	})
+
+	part("다른 PC에 넘길 것", func() {
+		me.job("/api/backup", map[string]string{"item": item}) // 가장 새 사본이 정답지와 같아지게 한 번 더
+		var p struct{ HTML string }
+		need(me.web("POST", "/api/paper", nil, &p))
+		need(os.WriteFile(filepath.Join(out, "paper.html"), []byte(p.HTML), 0o600))
+		need(os.CopyFS(filepath.Join(out, "store"), os.DirFS(`U:\노아`)))
+		check(true, "사본, 종이, 정답지만 넘긴다")
+	})
+
+	big := filepath.Join(docs, "새로 생긴 큰 파일.bin")
+	fill := func(p string, mb int) {
+		f, err := os.Create(p)
+		need(err)
+		r := rand.New(rand.NewPCG(uint64(time.Now().UnixNano()), 3))
+		b := make([]byte, 1<<20)
+		for range mb {
+			for i := 0; i < len(b); i += 8 {
+				binary.LittleEndian.PutUint64(b[i:], r.Uint64())
+			}
+			_, err = f.Write(b)
+			need(err)
+		}
+		need(f.Close())
+	}
+	busy := func(id string) bool { // 사본을 정말 쓰고 있을 때까지 기다린다
+		for range 600 {
+			var j app.Job
+			for _, x := range me.state().Jobs {
+				if x.ID == id {
+					j = x
+				}
+			}
+			if j.ID == "" {
+				return false
+			}
+			if j.Done > 40<<20 {
+				return true
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		return false
+	}
+
+	part("백업 도중에 서비스가 강제로 꺼진다", func() {
+		fill(big, 700)
+		before := len(copies(me.state(), item))
+		id := me.begin("/api/backup", map[string]string{"item": item})
+		mid := busy(id)
+		pid := service().ProcessId
+		must("taskkill", "/F", "/PID", fmt.Sprint(pid))
+		check(mid, "백업이 도는 도중에 껐다")
+		for range 200 {
+			if st := service(); st.State == svc.Running && st.ProcessId != pid {
+				break
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+		check(service().State == svc.Running && service().ProcessId != pid, "Windows가 다시 켰다")
+		need(me.enter())
+		s := me.state()
+		check(len(copies(s, item)) == before, "끝나지 않은 백업을 사본으로 세지 않는다", len(copies(s, item)), before)
+		c := cell(s, item, store)
+		check(c.Color != "green", "꺼졌다 켜져도 초록이 되지 않는다", c.State)
+		time.Sleep(3 * time.Second)
+		v, _ := run("vssadmin", "list", "shadows")
+		check(!strings.Contains(v, "HarddiskVolumeShadowCopy"), "붙잡아 둔 VSS 사본이 남지 않았다", v)
+		r := as[core.Run](me.job("/api/backup", map[string]string{"item": item}).Result)
+		check(r.Snapshot != "", "다시 켜진 다음에 백업된다", fmt.Sprintf("%+v", r))
+		drill("그 사본을 되살려 본다", core.Partial)
+	})
+
+	part("백업 도중에 외장 디스크가 뽑힌다", func() {
+		need(os.Remove(big))
+		fill(big, 701)
+		before := len(copies(me.state(), item))
+		id := me.begin("/api/backup", map[string]string{"item": item})
+		mid := busy(id)
+		err := pull("U")
+		check(mid && err == nil, "백업이 도는 도중에 뽑았다", mid, err)
+		j := me.wait(id)
+		r := as[core.Run](j.Result)
+		s := me.state()
+		check(j.Error != "" && r.Result != core.ResOK && r.Result != core.ResPartial && len(copies(s, item)) == before, "실패라고 말하고 사본으로 세지 않는다", fmt.Sprintf("%s %+v", j.Error, r))
+		fmt.Println("  화면의 말:", j.Error)
+		j = me.job("/api/backup", map[string]string{"item": item})
+		_, e2 := os.Stat(`U:\`)
+		check(j.Error != "" && e2 != nil, "뽑힌 채로 백업하면 실패라고 한다", j.Error)
+		fmt.Println("  화면의 말:", j.Error)
+		j = me.job("/api/drill", map[string]string{"item": item, "store": store})
+		c := cell(me.state(), item, store)
+		check(c.Color != "green" && as[core.Drill](j.Result).Result != core.ResOK, "뽑힌 채로 되살려 보면 초록이 아니다", c.State)
+		plug("U")
+		r = as[core.Run](me.job("/api/backup", map[string]string{"item": item}).Result)
+		check(r.Snapshot != "", "다시 꽂으면 백업된다", fmt.Sprintf("%+v", r))
+		drill("다시 꽂은 뒤의 사본을 되살려 본다", core.Partial)
+		need(os.Remove(big))
+	})
+
+	part("다시 설치, 옛 판, 지우기, 다시 설치", func() {
+		before := me.state()
+		busyFile, err := os.Open(filepath.Join(prog, "drc.exe")) // 켜져 있는 것처럼 붙들고 있어도 바뀌어야 한다
+		need(err)
+		must(setup, "--quiet")
+		_ = busyFile.Close()
+		need(me.enter())
+		s := me.state()
+		check(s.Target.ID == before.Target.ID && len(s.Runs) == len(before.Runs) && len(s.Drills) == len(before.Drills), "다시 설치해도 설정과 기록이 그대로다")
+		must("reg", "add", `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Noah`, "/v", "DisplayVersion", "/d", "99.0.0", "/f")
+		s2, err := run(setup, "--quiet")
+		check(err != nil && strings.Contains(s2, "더 새 노아"), "더 새 판 위에 옛 판을 설치하지 않는다", s2)
+		must("reg", "add", `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Noah`, "/v", "DisplayVersion", "/d", before.Version, "/f")
+		tree := func(d string) (n int) {
+			need(filepath.WalkDir(d, func(string, fs.DirEntry, error) error { n++; return nil }))
+			return
+		}
+		n := tree(`U:\노아`)
+		must(filepath.Join(prog, "noah-setup.exe"), "uninstall", "--quiet")
+		left, _ := filepath.Glob(prog + `\*`)
+		l2, _ := filepath.Glob(prog + `\engine\*`)
+		check(service().State == 0 && len(l2) == 0 && !slices.ContainsFunc(left, func(p string) bool { return !strings.Contains(p, "delete-me-") && !strings.Contains(p, ".old-") }), "지우면 서비스와 프로그램이 없어진다", left, l2)
+		_, e1 := os.Stat(`C:\ProgramData\Microsoft\Windows\Start Menu\Programs\노아.lnk`)
+		check(e1 != nil, "시작 메뉴에서도 없어진다")
+		_, e2 := os.Stat(filepath.Join(stateDir, "secrets"))
+		check(tree(`U:\노아`) == n && e2 == nil, "지워도 사본과 설정은 남는다", e2)
+		must(setup, "--quiet", "--owner", me.sid)
+		_, e1 = os.Stat(`C:\ProgramData\Microsoft\Windows\Start Menu\Programs\노아.lnk`)
+		check(e1 == nil, "시작 메뉴에 있다")
+		need(me.enter())
+		s = me.state()
+		check(s.Target.ID == before.Target.ID && len(s.Runs) == len(before.Runs), "지웠다가 다시 설치하면 이어서 쓴다")
+		r := as[core.Run](me.job("/api/backup", map[string]string{"item": item}).Result)
+		check(r.Snapshot != "", "다시 설치한 다음에 백업된다", fmt.Sprintf("%+v", r))
+		first = r.Snapshot
+		drill("다시 설치한 다음에 되살려 본다", core.Partial)
+	})
+
+	part("사본의 비트 하나를 뒤집는다", func() {
+		var pick string
+		var size int64
+		need(filepath.WalkDir(`U:\노아\p`, func(p string, d fs.DirEntry, err error) error {
+			if err == nil && !d.IsDir() {
+				if i, _ := d.Info(); i.Size() > size {
+					pick, size = p, i.Size()
+				}
+			}
+			return err
+		}))
+		b, err := os.ReadFile(pick)
+		need(err)
+		var turned int
+		need(filepath.WalkDir(`U:\노아\p`, func(p string, d fs.DirEntry, err error) error { // 어느 묶음에 새 사본의 자료가 있는지 모르니 묶음마다 하나씩 뒤집는다
+			if err != nil || d.IsDir() {
+				return err
+			}
+			if b, err = os.ReadFile(p); err != nil {
+				return err
+			}
+			b[len(b)/2] ^= 1
+			turned++
+			_ = os.Chmod(p, 0o600)
+			return os.WriteFile(p, b, 0o600)
+		}))
+		fmt.Println("  뒤집은 묶음:", turned)
+		c := drill("비트가 뒤집히면 빨강이다", core.Fail)
+		check(c.Color == "red", "색도 빨강이다", c.Color)
+		me.web("POST", "/api/office/move", map[string]string{"path": `U:\노아 둘째`}, nil)
+	})
+
+	part("exFAT 외장 디스크", func() {
+		newDisk("V", "exfat", 900)
+		need(me.web("POST", "/api/office/move", map[string]string{"path": `V:\노아`}, nil))
+		s := me.state()
+		store = s.Target.Stores[len(s.Target.Stores)-1].ID
+		r := as[core.Run](me.job("/api/backup", map[string]string{"item": item}).Result)
+		check(r.Snapshot != "", "권한이 없는 디스크에도 백업된다", fmt.Sprintf("%+v", r))
+		drill("exFAT의 사본을 되살려 본다", core.Partial)
+		x, j := restore(me, r.Snapshot, "")
+		g := key.Mark(x.Path)
+		check(j.Error == "" && g.Perfect(), "exFAT에서 되살린 것이 정답지와 같다", j.Error, g)
+	})
+
+	part("공유 폴더", func() {
+		nas := newPerson("noah-nas")
+		need(os.MkdirAll(`C:\noah-nas`, 0o755))
+		must("icacls", `C:\noah-nas`, "/inheritance:r", "/grant", "*S-1-5-32-544:(OI)(CI)(F)", "/grant", "*"+nas.sid+":(OI)(CI)(F)")
+		must("powershell", "-NoProfile", "-Command", "New-SmbShare -Name nas -Path C:\\noah-nas -FullAccess noah-nas | Out-Null")
+		err := me.web("POST", "/api/office/move", map[string]string{"path": `\\127.0.0.1\nas\노아`}, nil)
+		check(err != nil, "계정을 맡기기 전에는 공유 폴더를 고를 수 없다")
+		fmt.Println("  화면의 말:", err)
+		err = ask(me.pipe(), "", "POST", "http://drc/api/own/share", map[string]string{"share": `\\127.0.0.1\nas`, "user": "noah-nas", "password": "틀린 암호"}, nil)
+		check(err != nil, "틀린 암호는 받지 않는다")
+		need(ask(me.pipe(), "", "POST", "http://drc/api/own/share", map[string]string{"share": `\\127.0.0.1\nas`, "user": "noah-nas", "password": nas.pass}, nil), "계정 맡기기")
+		need(me.web("POST", "/api/office/move", map[string]string{"path": `\\127.0.0.1\nas\노아`}, nil), "공유 폴더로 옮기기")
+		s := me.state()
+		store = s.Target.Stores[len(s.Target.Stores)-1].ID
+		must("powershell", "-NoProfile", "-Command", "Restart-Service Noah") // 서비스가 다시 켜져도 스스로 들어가야 한다
+		need(me.enter())
+		r := as[core.Run](me.job("/api/backup", map[string]string{"item": item}).Result)
+		check(r.Snapshot != "", "공유 폴더에 백업된다", fmt.Sprintf("%+v", r))
+		drill("공유 폴더의 사본을 되살려 본다", core.Partial)
+		x, j := restore(me, r.Snapshot, "")
+		g := key.Mark(x.Path)
+		check(j.Error == "" && g.Perfect(), "공유 폴더에서 되살린 것이 정답지와 같다", j.Error, g)
+		var leak []string
+		_ = filepath.WalkDir(stateDir, func(p string, d fs.DirEntry, err error) error {
+			if err == nil && !d.IsDir() {
+				if b, _ := os.ReadFile(p); bytes.Contains(b, []byte(nas.pass)) {
+					leak = append(leak, p)
+				}
+			}
+			return nil
+		})
+		check(len(leak) == 0, "공유 폴더의 암호가 노아의 파일에 그대로 적혀 있지 않다", leak)
+	})
+
+	part("디스크가 가득 찬다", func() {
+		newDisk("W", "ntfs", 120)
+		need(me.web("POST", "/api/office/move", map[string]string{"path": `W:\노아`}, nil))
+		s := me.state()
+		store = s.Target.Stores[len(s.Target.Stores)-1].ID
+		fill(big, 400)
+		j := me.job("/api/backup", map[string]string{"item": item})
+		r := as[core.Run](j.Result)
+		c := cell(me.state(), item, store)
+		check(j.Error != "" && r.Snapshot == "" && c.Color != "green", "가득 차면 실패라고 말한다", fmt.Sprintf("%s %+v %s", j.Error, r, c.State))
+		check(slices.ContainsFunc(r.Problems, func(p core.Problem) bool { return p.Code == core.ProbNoSpace }), "까닭을 자리가 모자란다고 말한다", j.Error, " ", j.Detail)
+		fmt.Println("  화면의 말:", j.Error)
+	})
+
+	part("비밀이 새지 않았는지", func() {
+		b, _ := os.ReadFile(filepath.Join(stateDir, "service.log"))
+		check(!bytes.Contains(b, []byte(me.key)), "서비스 기록에 화면의 열쇠가 없다")
+		fmt.Printf("  service.log: %s\n", b)
+	})
+}
+
+// denied 는 일반 사용자(노아의 주인도 일반 사용자다)가 해 볼 만한 일을 하나하나 정말 해 본다. 모두 막혀야 한다.
+func denied(me, other *person) {
+	try := func(who *person, what string, f func() error) {
+		err := who.do(f)
+		check(err != nil, who.name+": "+what+" 막힘")
+	}
+	write := func(p string) func() error {
+		return func() error { return os.WriteFile(p, []byte("x"), 0o600) }
+	}
+	open := func(p string, access uint32) func() error {
+		return func() error {
+			n, _ := win.UTF16PtrFromString(p)
+			h, err := win.CreateFile(n, access, 7, nil, win.OPEN_EXISTING, win.FILE_FLAG_BACKUP_SEMANTICS, 0)
+			if err == nil {
+				_ = win.CloseHandle(h)
+			}
+			return err
+		}
+	}
+	var packs []string
+	_ = filepath.WalkDir(`U:\노아`, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			packs = append(packs, p)
+		}
+		return nil
+	})
+	for _, who := range []*person{me, other} {
+		for _, f := range []string{"drc.exe", "drc-fetch.exe", "drc-drill.exe", "noah-open.exe", "noah-setup.exe", `engine\kopia.exe`} {
+			p := filepath.Join(prog, f)
+			try(who, f+" 고치기", open(p, win.GENERIC_WRITE))
+			try(who, f+" 지우기", open(p, win.DELETE))
+			try(who, f+" 권한 바꾸기", open(p, win.WRITE_DAC))
+		}
+		try(who, "프로그램 폴더에 DLL 놓기", write(filepath.Join(prog, "version.dll")))
+		try(who, "엔진 폴더에 DLL 놓기", write(filepath.Join(prog, "engine", "version.dll")))
+		try(who, "프로그램 폴더 이름 바꾸기", func() error { return os.Rename(prog, prog+"2") })
+		try(who, "설정 폴더 보기", func() error { _, err := os.ReadDir(stateDir); return err })
+		try(who, "설정 폴더에 쓰기", write(filepath.Join(stateDir, "x")))
+		try(who, "설정 폴더 이름 바꾸기", func() error { return os.Rename(stateDir, stateDir+"2") })
+		try(who, "주인 바꾸기", write(filepath.Join(stateDir, "owner.sid")))
+		try(who, "비밀 읽기", func() error { _, err := os.ReadDir(filepath.Join(stateDir, "secrets")); return err })
+		for _, p := range []string{packs[0], packs[len(packs)-1]} {
+			try(who, "사본 고치기", open(p, win.GENERIC_WRITE))
+			try(who, "사본 지우기", func() error { return os.Remove(p) })
+		}
+		try(who, "사본 폴더에 쓰기", write(`U:\노아\x`))
+		try(who, "사본 폴더 이름 바꾸기", func() error { return os.Rename(`U:\노아`, `U:\훔침`) })
+		for what, access := range map[string]uint32{"서비스 설정 바꾸기": win.SERVICE_CHANGE_CONFIG, "서비스 끄기": win.SERVICE_STOP, "서비스 지우기": win.DELETE, "서비스 권한 바꾸기": win.WRITE_DAC} {
+			try(who, what, func() error {
+				m, err := win.OpenSCManager(nil, nil, win.SC_MANAGER_CONNECT)
+				if err != nil {
+					return nil // 서비스 관리자에는 들어갈 수 있어야 시험이 된다
+				}
+				defer win.CloseServiceHandle(m)
+				n, _ := win.UTF16PtrFromString("Noah")
+				h, err := win.OpenService(m, n, access)
+				if err == nil {
+					_ = win.CloseServiceHandle(h)
+				}
+				return err
+			})
+		}
+	}
+	check(errors.Is(ask(other.pipe(), "", "POST", "http://drc/api/own/ticket", nil, nil), win.ERROR_ACCESS_DENIED), "주인이 아닌 사용자는 통로에 들어가지 못한다")
+	var e *http.Client = http.DefaultClient
+	check(ask(e, "", "GET", me.page+"/api/state", nil, nil) != nil, "열쇠 없이는 화면의 답을 받지 못한다")
+	check(ask(e, me.key, "POST", me.page+"/api/own/ticket", nil, nil) != nil, "화면으로는 새 표를 받지 못한다")
+	secret := `C:\noah-secret`
+	need(os.MkdirAll(secret, 0o755))
+	must("icacls", secret, "/inheritance:r", "/grant", "*S-1-5-18:(OI)(CI)(F)", "/grant", "*S-1-5-32-544:(OI)(CI)(F)")
+	for _, p := range []string{secret, `C:\Windows\System32\config`, `C:\Windows`, `C:\Program Files`, `C:\ProgramData`, `C:\Users`, `C:\`, stateDir} {
+		check(me.web("POST", "/api/folder", map[string]string{"path": p}, nil) != nil, "주인이 읽을 수 없거나 Windows의 것인 폴더는 서비스에게 읽히지 못한다: "+p)
+		var j struct{ Job string }
+		s := me.state()
+		check(me.web("POST", "/api/restore", map[string]string{"item": s.Target.Items[0].ID, "store": s.Target.Stores[0].ID, "snapshot": s.Runs[0].Snapshot, "parent": p}, &j) != nil, "그런 폴더에 되살리게 하지 못한다: "+p)
+	}
+	// 정션으로 속이기: 내 폴더 안의 정션이 관리자 폴더를 가리킨다
+	j := `C:\noah-people\지름길`
+	must("cmd", "/c", "mklink", "/J", j, secret)
+	check(me.web("POST", "/api/folder", map[string]string{"path": j}, nil) != nil, "정션으로 속여 관리자 폴더를 백업시키지 못한다")
+	check(me.web("POST", "/api/office/move", map[string]string{"path": j + `\노아`}, nil) != nil, "정션으로 속여 관리자 폴더에 쓰게 하지 못한다")
+	need(os.Remove(j))
+	s, _ := run("icacls", prog+`\engine`)
+	check(!strings.Contains(s, "APPLICATION PACKAGES"), "앱 칸의 프로그램은 엔진을 읽지 못한다", s)
+}

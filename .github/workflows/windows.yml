@@ -5,6 +5,8 @@ on:
   push:
     branches: ["windows/**"]
   workflow_dispatch:
+    inputs:
+      tag: { description: "이 릴리스에 올라간 파일로 설치부터 되살리기까지 한다(예: v0.3.0). 비우면 새로 만든 것으로 한다", default: "" }
 permissions:
   contents: read
 concurrency:
@@ -59,6 +61,10 @@ jobs:
         with: { go-version: "1.27.5", cache: false }
       - name: 엔진 받기
         run: ./packaging/windows/engine.ps1 -Into "$env:RUNNER_TEMP\k"
+      - name: 임시 폴더를 긴 이름으로 # 실행기의 TEMP는 짧은 이름(RUNNER~1)이라, 노아가 "진짜 경로가 아니다"라고 거절한다
+        run: |
+          New-Item -ItemType Directory C:\noah-t | Out-Null
+          "TEMP=C:\noah-t", "TMP=C:\noah-t" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
       - run: go vet ./...
       - name: 시험
         env: { DRC_TEST_ADMIN: "1" }
@@ -83,3 +89,63 @@ jobs:
       - name: VSS를 자세히
         env: { DRC_TEST_ADMIN: "1", DRC_TEST_SLOW: "1" }
         run: go test -count=1 -timeout 35m -v -run "Shadow" ./internal/engine/kopia
+
+  install:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    defaults:
+      run: { shell: pwsh }
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: { go-version: "1.27.5", cache: false }
+      - name: 배포 파일 만들기
+        if: ${{ !inputs.tag }}
+        run: |
+          ./packaging/windows/engine.ps1 -Into "$env:RUNNER_TEMP\k"
+          go run ./packaging/windows/build -version 0.3.0 -engine "$env:RUNNER_TEMP\k" -out C:\noah-dist
+      - name: 공개된 파일 받기
+        if: ${{ inputs.tag }}
+        env: { TAG: "${{ inputs.tag }}", GH_TOKEN: "${{ github.token }}" }
+        run: gh release download $env:TAG --repo $env:GITHUB_REPOSITORY --pattern "*windows*" --pattern "noah-setup-*" --dir C:\noah-dist
+      - name: 체크섬 확인
+        run: |
+          Get-Content C:\noah-dist\SHA256SUMS-windows | ForEach-Object {
+            $h, $n = $_ -split '  '
+            if ((Get-FileHash "C:\noah-dist\$n" -Algorithm SHA256).Hash -ne $h) { throw "$n 의 SHA-256이 다릅니다" }
+            "$h  $n"
+          }
+      - run: go build -o C:\noah-e2e.exe ./packaging/windows/e2e
+      - name: 설치부터 되살리기까지
+        run: C:\noah-e2e.exe here -setup (Get-Item C:\noah-dist\noah-setup-*.exe).FullName -out C:\noah-out
+      - name: 서비스의 말
+        if: ${{ failure() }}
+        run: Get-Content C:\ProgramData\Noah\service.log -ErrorAction SilentlyContinue; Get-EventLog -LogName System -Newest 30 | Format-Table -Wrap TimeGenerated, Source, Message
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ always() }}
+        with: { name: carry, path: "C:\\noah-out", retention-days: 5 }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: dist, path: "C:\\noah-dist", retention-days: 5 }
+
+  elsewhere:
+    needs: install
+    if: ${{ !cancelled() }}
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run: { shell: pwsh }
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: { go-version: "1.27.5", cache: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: carry, path: "C:\\carry" }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: dist, path: "C:\\noah-dist" }
+      - run: go build -o C:\noah-e2e.exe ./packaging/windows/e2e
+      - name: 사본과 종이만으로 열기
+        run: C:\noah-e2e.exe elsewhere -zip (Get-Item C:\noah-dist\noah-*-windows-amd64.zip).FullName -from C:\carry

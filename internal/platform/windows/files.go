@@ -5,7 +5,9 @@ package windows
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"strings"
 	"unsafe"
@@ -153,4 +155,16 @@ func disksOf(guid string) (map[uint32]bool, error) {
 		out[b.Extents[i].Disk] = true
 	}
 	return out, nil
+}
+
+// Plain 은 이 자리가 링크나 정션이 아닌 진짜 폴더인지 본다.
+func Plain(dir string) error {
+	st, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if !st.IsDir() || st.Mode()&(fs.ModeSymlink|fs.ModeIrregular) != 0 {
+		return fmt.Errorf("%s 이(가) 진짜 폴더가 아닙니다", dir)
+	}
+	return nil
 }

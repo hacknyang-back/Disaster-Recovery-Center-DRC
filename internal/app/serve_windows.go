@@ -291,7 +291,7 @@ func (d *desk) serve(r *http.Request) (*kept, error) {
 			return nil, err
 		}
 		q.Parent = g.Path
-		j := d.a.RestoreWindows(q.Item, q.Store, q.Snapshot, q.Sub, q.Parent)
+		j := d.a.Restore(q.Item, q.Store, q.Snapshot, q.Sub, q.Parent)
 		go func() { // 되살리기가 끝날 때까지 윗폴더를 붙잡아 둔다. 그사이 다른 곳을 가리키는 링크로 바꿔칠 수 없다
 			defer g.Close()
 			_, _ = d.a.Wait(context.Background(), j.ID)

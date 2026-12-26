@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -84,63 +83,6 @@ func (a *App) doWindows(ctx context.Context, j *Job) (any, error) {
 		}
 	}
 	return res, err
-}
-
-// fileRestorer 는 파일 하나를 되살릴 줄 아는 엔진이다.
-type fileRestorer interface {
-	RestoreFile(ctx context.Context, id, sub string, into engine.EmptyDir, p engine.Progress) error
-}
-
-// RestoreWindows 는 공통의 Restore와 같다. 고른 것이 파일 하나면 엔진에게 그렇다고 말해 주는 것만 다르다.
-func (a *App) RestoreWindows(item, store, snap, sub, parent string) *Job {
-	sub = strings.Trim(filepath.ToSlash(sub), "/")
-	if sub == "" {
-		return a.Restore(item, store, snap, sub, parent)
-	}
-	return a.enqueue(&Job{Kind: "restore", Item: item, Store: store, do: func(ctx context.Context, j *Job) (any, error) {
-		it, err := a.item(item)
-		if err != nil {
-			return nil, err
-		}
-		t, err := a.table(ctx, item, store, snap)
-		if err != nil {
-			return nil, err
-		}
-		t, one, err := t.Under(sub)
-		if err != nil {
-			return nil, err
-		}
-		into, err := a.freshDir(parent, it.Label(), t.Head.AsOf)
-		if err != nil {
-			return nil, err
-		}
-		t0 := time.Now()
-		x, _, err := a.open(ctx, store)
-		if err != nil {
-			return nil, err
-		}
-		defer x.Close()
-		a.step(j, "새 폴더에 되살립니다")
-		if f, ok := x.(fileRestorer); ok && one {
-			err = f.RestoreFile(ctx, snap, sub, into, a.progress(j, t.Head.Bytes))
-		} else {
-			_, err = x.Restore(ctx, snap, sub, into, a.progress(j, t.Head.Bytes))
-		}
-		if err != nil {
-			return Restored{Path: into.Path()}, err
-		}
-		a.step(j, "원본 기록과 견줍니다")
-		c, miss, _, err := t.Compare(ctx, into.Path())
-		if err != nil {
-			return Restored{Path: into.Path()}, err
-		}
-		r := Restored{Path: into.Path(), Snapshot: snap, AsOf: t.Head.AsOf, Files: c, Missing: miss, Seconds: time.Since(t0).Seconds()}
-		r.OK, r.Text = core.FilesText(c, miss, t.Head.Scope)
-		if c.Missing+c.Mismatch > 0 || len(miss) > 0 {
-			return r, errors.New("되살렸지만 " + r.Text)
-		}
-		return r, nil
-	}})
 }
 
 // handOver 는 되살린 폴더를 노아의 주인에게 넘긴다. 되살린 것은 시스템, 관리자, 주인만 볼 수 있다. 원래 폴더의 권한은 사본에 들어 있지 않다.
