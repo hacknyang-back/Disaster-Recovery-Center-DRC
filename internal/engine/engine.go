@@ -19,6 +19,8 @@ var (
 	ErrFull          = code("full", "보관하는 곳이 가득 찼습니다")
 	ErrCorrupt       = code("corrupt", "보관한 자료가 깨졌습니다")
 	ErrConflict      = code("conflict", "두 저장소의 자료 조각이 서로 다릅니다")
+	ErrSource        = code("source_changed", "사무실 저장소의 자료 조각이 처음과 달라졌습니다")
+	ErrSourceMissing = code("source_missing", "사무실 저장소의 자료 조각이 사라졌습니다")
 	ErrRepoExists    = code("repo_exists", "이미 저장소가 있습니다")
 	ErrNoRepo        = code("no_repo", "저장소가 없습니다")
 	ErrTooNew        = code("too_new", "더 새 형식의 저장소입니다")
@@ -130,9 +132,16 @@ type Snapshot struct {
 
 type RestoreStats struct{ Files, Bytes int64 }
 type VerifyResult struct{ Checked, Bad int64 }
-type CopyStats struct{ Blobs, Bytes, Already int64 }
+type CopyStats struct {
+	Blobs, Bytes, Already int64
+	Heads                 map[string][]byte // 저장소의 머리 파일. 완료 표시 옆에 한 벌 더 둔다
+}
 type PruneStats struct{ Removed int64 }
-type Limits struct{ UploadBytesPerSec int64 }
+type Limits struct {
+	UploadBytesPerSec int64
+	Seen              string                // 지난 복사 때 본 조각의 이름, 크기, 시각을 적어 두는 파일. 자료 조각은 한 번 만들면 바뀌지 않아야 한다
+	Urgent            func() [][2]time.Time // 먼저 보낼 것(변경 기록)을 담던 때들. 복사하는 도중에 늘어나면 끼워 넣는다
+}
 type KeepRule struct {
 	Daily, Weekly, Monthly int
 	Always                 []string // 규칙과 상관없이 남길 사본. 되살려 본 사본이 여기에 든다

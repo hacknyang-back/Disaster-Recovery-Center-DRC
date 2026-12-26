@@ -17,7 +17,6 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -77,7 +76,7 @@ func mac(k []byte, s string) []byte {
 	return h.Sum(nil)
 }
 
-// escape 는 서명이 정한 대로 글자를 바꾼다. 표준 라이브러리의 것은 빈칸과 몇 글자가 다르다.
+// escape 는 서명이 정한 대로 글자를 바꾼다. 표준 라이브러리의 것은 빈칸과 몇 글자가 다르다
 func escape(s string, slash bool) string {
 	var b strings.Builder
 	for i := range len(s) {
@@ -98,6 +97,33 @@ type req struct {
 	body            io.Reader
 	size            int64
 	sum             string // 몸의 SHA-256
+}
+
+// Sign 은 요청에 서명(AWS Signature V4)을 붙인다. sum은 몸의 SHA-256이다. 주소는 이미 escape를 거친 것이어야 한다.
+func Sign(q *http.Request, region, access, secret, sum string, now time.Time) {
+	if region == "" {
+		region = "us-east-1"
+	}
+	day, at := now.Format("20060102"), now.Format("20060102T150405Z")
+	q.Header.Set("x-amz-content-sha256", sum)
+	q.Header.Set("x-amz-date", at)
+	h := map[string]string{"host": q.URL.Host}
+	for k := range q.Header {
+		h[strings.ToLower(k)] = q.Header.Get(k)
+	}
+	var names []string
+	for k := range h {
+		names = append(names, k)
+	}
+	slices.Sort(names)
+	var canon strings.Builder
+	for _, k := range names {
+		canon.WriteString(k + ":" + strings.TrimSpace(h[k]) + "\n")
+	}
+	signed, scope := strings.Join(names, ";"), day+"/"+region+"/s3/aws4_request"
+	text := "AWS4-HMAC-SHA256\n" + at + "\n" + scope + "\n" + hexsum([]byte(strings.Join([]string{q.Method, q.URL.EscapedPath(), q.URL.RawQuery, canon.String(), signed, sum}, "\n")))
+	key := mac(mac(mac(mac([]byte("AWS4"+secret), day), region), "s3"), "aws4_request")
+	q.Header.Set("Authorization", "AWS4-HMAC-SHA256 Credential="+access+"/"+scope+", SignedHeaders="+signed+", Signature="+hex.EncodeToString(mac(key, text)))
 }
 
 func (c *Client) do(ctx context.Context, r req) (*http.Response, error) {
@@ -128,32 +154,11 @@ func (c *Client) do(ctx context.Context, r req) (*http.Response, error) {
 	}
 	q.URL = u
 	q.ContentLength = r.size
-	now := time.Now().UTC()
-	day, at := now.Format("20060102"), now.Format("20060102T150405Z")
-	h := map[string]string{"host": u.Host, "x-amz-content-sha256": r.sum, "x-amz-date": at}
 	for k, v := range r.h {
-		h[strings.ToLower(k)] = v
+		q.Header.Set(k, v)
 	}
-	var names []string
-	for k, v := range h {
-		names = append(names, k)
-		if k != "host" {
-			q.Header.Set(k, v)
-		}
-	}
-	slices.Sort(names)
-	var canon strings.Builder
-	for _, k := range names {
-		canon.WriteString(k + ":" + strings.TrimSpace(h[k]) + "\n")
-	}
-	region := c.Repo.Region
-	if region == "" {
-		region = "us-east-1"
-	}
-	signed, scope := strings.Join(names, ";"), day+"/"+region+"/s3/aws4_request"
-	text := "AWS4-HMAC-SHA256\n" + at + "\n" + scope + "\n" + hexsum([]byte(strings.Join([]string{r.method, path, u.RawQuery, canon.String(), signed, r.sum}, "\n")))
-	key := mac(mac(mac(mac([]byte("AWS4"+c.Secret.Reveal()), day), region), "s3"), "aws4_request")
-	q.Header.Set("Authorization", "AWS4-HMAC-SHA256 Credential="+c.Access+"/"+scope+", SignedHeaders="+signed+", Signature="+hex.EncodeToString(mac(key, text)))
+	now := time.Now().UTC()
+	Sign(q, c.Repo.Region, c.Access, c.Secret.Reveal(), r.sum, now)
 	res, err := c.http.Do(q)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -215,7 +220,6 @@ func (c *Client) put(ctx context.Context, name string, body io.ReadSeeker, h map
 		return "", err
 	}
 	h["content-md5"] = base64.StdEncoding.EncodeToString(m.Sum(nil)) // 잠긴 저장소에 올릴 때 꼭 있어야 한다. 도중에 깨진 것도 저장소가 거절한다
-	h["content-length"] = strconv.FormatInt(n, 10)
 	res, err := c.do(ctx, req{op: "올리기", method: "PUT", key: c.Repo.Prefix + name, h: h, body: io.NopCloser(&slow{ctx: ctx, r: io.LimitReader(body, n), rate: c.Limit, t: time.Now()}), size: n, sum: hex.EncodeToString(s.Sum(nil))})
 	if err != nil {
 		return "", err
@@ -436,9 +440,9 @@ func (c *Client) Bucket(ctx context.Context) (b Bucket, err error) {
 	return
 }
 
-// Delete 는 적합성 검사의 시험 파일에만 쓴다. 다른 이름이면 하지 않는다. version이 비면 숨김 표시만 남는다.
+// Delete 는 적합성 검사의 시험 파일에만 쓴다. 검사 자리가 아니면 하지 않는다. version이 비면 숨김 표시만 남는다.
 func (c *Client) Delete(ctx context.Context, name, version string) error {
-	if !strings.HasPrefix(name, probe) {
+	if !strings.HasSuffix(c.Repo.Prefix, checkEnd) {
 		return errors.New("시험 파일이 아닌 것은 지우지 않습니다")
 	}
 	q := map[string]string{}
@@ -452,4 +456,4 @@ func (c *Client) Delete(ctx context.Context, name, version string) error {
 	return drain(res)
 }
 
-const probe = "noah-check/" // 적합성 검사의 시험 파일이 놓이는 자리
+const checkEnd = "-check/" // 적합성 검사의 시험 파일이 놓이는 자리의 끝

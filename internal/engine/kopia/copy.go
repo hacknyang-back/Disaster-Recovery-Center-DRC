@@ -1,12 +1,373 @@
 package kopia
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"slices"
+	"strings"
+	"sync"
+	"time"
 
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/engine"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/s3"
 )
 
-// CopyTo 는 0.4에서 만든다. 그 전에는 "못 한다"고 분명히 말한다.
-func (x *session) CopyTo(context.Context, engine.Repo, engine.Secrets, engine.Limits, engine.Progress) (engine.CopyStats, error) {
-	return engine.CopyStats{}, engine.Detail(engine.ErrUnknown, "다른 장소로 복사하는 기능은 0.4에 들어갑니다")
+// 저장소의 조각 이름은 첫 글자로 종류를 안다. p는 자료, q는 목록과 사본의 정보, x는 어느 조각에 무엇이 있는지의 색인이다.
+// 색인을 마지막에 올리므로, 도중에 끊겨도 다른 장소에는 "있다고 적혔는데 없는" 자료가 생기지 않는다.
+var heads = []string{"kopia.repository", "kopia.blobcfg"}
+
+const suffix = ".f"
+
+type blob struct {
+	name, path string
+	size       int64
+	mod        time.Time
+}
+
+func (b blob) index() bool { return b.name[0] == 'x' }
+
+// session 은 조각을 쓴 엔진 한 번의 번호다. 이름 끝에 적혀 있다. 없으면(색인을 합친 것) 비어 있다.
+func (b blob) session() string {
+	_, s, ok := strings.Cut(b.name, "-s")
+	if !ok {
+		return ""
+	}
+	s, _, _ = strings.Cut(s, "-")
+	return s
+}
+
+// scan 은 사무실 저장소의 자료 조각을 모두 본다. 색인을 먼저 본다: 뒤에 본 자료 조각에는 그 색인이 말하는 것이 모두 들어 있다.
+func scan(ctx context.Context, root *os.Root) (out []blob, err error) {
+	for _, top := range []string{"x", "p", "q"} {
+		err := fs.WalkDir(root.FS(), top, func(p string, d fs.DirEntry, err error) error {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if err != nil {
+				if errors.Is(err, fs.ErrNotExist) { // 비어 있거나, 보는 사이에 정리됐다
+					return nil
+				}
+				return err
+			}
+			name, ok := strings.CutSuffix(strings.ReplaceAll(p, "/", ""), suffix)
+			if d.IsDir() || !ok { // 쓰는 중인 임시 파일은 이름이 다르다
+				return nil
+			}
+			i, err := d.Info()
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			if !i.Mode().IsRegular() {
+				return fmt.Errorf("%w: 저장소 안에 보통 파일이 아닌 것이 있습니다(%s)", engine.ErrSource, name)
+			}
+			out = append(out, blob{name, p, i.Size(), i.ModTime()})
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	return
+}
+
+type stat struct {
+	Size int64 `json:"s"`
+	Mod  int64 `json:"m"`
+}
+
+// same 은 지난번에 본 조각이 그대로인지 본다. 랜섬웨어가 사무실 저장소를 망가뜨린 뒤 복사가 돌면 다른 장소까지 망가진다.
+// 파일이 없으면 처음이다. 읽을 수 없으면 처음인 척하지 않는다.
+func same(file string, now []blob) error {
+	b, err := os.ReadFile(file)
+	if errors.Is(err, fs.ErrNotExist) || file == "" {
+		return nil
+	}
+	old := map[string]stat{}
+	if err == nil {
+		err = json.Unmarshal(b, &old)
+	}
+	if err != nil {
+		return fmt.Errorf("지난 복사 때 본 조각의 목록을 읽지 못했습니다: %w", err)
+	}
+	var bad []string
+	for _, b := range now {
+		if o, ok := old[b.name]; ok && (o.Size != b.size || o.Mod != b.mod.UnixNano()) {
+			bad = append(bad, b.name)
+		}
+	}
+	if len(bad) > 0 {
+		return engine.Detail(engine.ErrSource, fmt.Sprintf("%d개: %s", len(bad), strings.Join(bad[:min(len(bad), 10)], ", ")))
+	}
+	return nil
+}
+
+func remember(file string, now []blob) error {
+	if file == "" {
+		return nil
+	}
+	m := map[string]stat{}
+	for _, b := range now {
+		m[b.name] = stat{b.size, b.mod.UnixNano()}
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(file+".new", b, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(file+".new", file)
+}
+
+const senders = 4
+
+// CopyTo 는 폴더 저장소의 조각을 다른 장소에 올린다. 있는 것은 덮지 않고, 아무것도 지우지 않는다. 끊기면 다음에 빠진 것부터 이어진다.
+func (x *session) CopyTo(ctx context.Context, dst engine.Repo, sec engine.Secrets, lim engine.Limits, p engine.Progress) (st engine.CopyStats, err error) {
+	if x.repo.S3() || !dst.S3() || dst.Prefix == "" || !strings.HasSuffix(dst.Prefix, "/") {
+		return st, errors.New("폴더 저장소에서 S3의 자리로만 복사합니다")
+	}
+	root, err := os.OpenRoot(x.repo.Path)
+	if err != nil {
+		return st, fmt.Errorf("%w: %v", engine.ErrSourceMissing, err)
+	}
+	defer root.Close()
+	c := s3.New(dst, sec)
+	defer c.Close()
+	c.Limit = lim.UploadBytesPerSec
+	if c.Limit > 0 {
+		c.Limit = max(c.Limit/senders, 1)
+	}
+
+	// 다른 장소에 있는 것. 우리만 올리므로 한 번 보고 외워 둔다
+	there := map[string]int64{}
+	if err = c.List(ctx, "", func(o s3.Object) error { there[o.Name] = o.Size; return nil }); err != nil {
+		return
+	}
+	st.Already = int64(len(there))
+	st.Heads = map[string][]byte{}
+	for _, h := range heads { // 다른 저장소의 조각과 섞이지 않게 머리부터 견준다
+		b, err := read(root, h+suffix)
+		if err != nil {
+			return st, fmt.Errorf("%w: %s: %v", engine.ErrSourceMissing, h, err)
+		}
+		st.Heads[h] = b
+		if _, ok := there[h]; !ok {
+			continue
+		}
+		far, err := c.Get(ctx, h, "", 1<<20)
+		if err != nil {
+			return st, err
+		}
+		if !bytes.Equal(b, far) {
+			return st, engine.Detail(engine.ErrConflict, h)
+		}
+	}
+
+	all, err := scan(ctx, root)
+	if err != nil {
+		return
+	}
+	if err = same(lim.Seen, all); err != nil {
+		return
+	}
+	urgent := func() [][2]time.Time {
+		if lim.Urgent == nil {
+			return nil
+		}
+		return lim.Urgent()
+	}
+	var mu sync.Mutex
+	var total int64
+	for _, b := range all {
+		if _, ok := there[b.name]; !ok {
+			total += b.size
+		}
+	}
+	// send 는 묶음 하나를 나란히 올린다. 그 묶음이 다 올라가야 다음으로 간다
+	send := func(l []blob, brk func() bool) (cut bool, err error) {
+		ctx, stop := context.WithCancelCause(ctx)
+		defer stop(nil)
+		work := make(chan blob)
+		var wg sync.WaitGroup
+		for range senders {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for b := range work {
+					if err := put(ctx, c, root, b); err != nil {
+						stop(fmt.Errorf("%s: %w", b.name, err))
+						return
+					}
+					mu.Lock()
+					there[b.name] = b.size
+					st.Blobs++
+					if st.Bytes += b.size; p != nil {
+						p(st.Bytes, max(total, st.Bytes))
+					}
+					mu.Unlock()
+				}
+			}()
+		}
+	feed:
+		for _, b := range l {
+			mu.Lock()
+			size, ok := there[b.name]
+			mu.Unlock()
+			if ok && size != b.size {
+				stop(engine.Detail(engine.ErrConflict, b.name))
+				break
+			}
+			if ok {
+				continue
+			}
+			if cut = brk != nil && brk(); cut {
+				break
+			}
+			select {
+			case work <- b:
+			case <-ctx.Done():
+				break feed
+			}
+		}
+		close(work)
+		wg.Wait()
+		return cut, context.Cause(ctx)
+	}
+	split := func(l []blob) (data, index []blob) {
+		for _, b := range l {
+			if b.index() {
+				index = append(index, b)
+			} else {
+				data = append(data, b)
+			}
+		}
+		return
+	}
+
+	for gone := 0; ; { // 변경 기록을 먼저, 그다음 나머지. 도중에 새 변경 기록이 생기면 다시 앞에서부터
+		n := urgent()
+		first, rest := pickFirst(all, n)
+		data, index := split(first)
+		if _, err = send(data, nil); err == nil {
+			_, err = send(index, nil)
+		}
+		cut := false
+		if err == nil {
+			data, index = split(rest)
+			more := func() bool { return len(urgent()) > len(n) }
+			if cut, err = send(data, more); err == nil && !cut {
+				cut, err = send(index, nil)
+			}
+		}
+		if errors.Is(err, fs.ErrNotExist) && gone < 3 && ctx.Err() == nil { // 올리는 사이에 정리되어 사라졌다. 지금 있는 것으로 다시 본다
+			gone++
+			err, cut = nil, true
+		}
+		if err != nil {
+			return
+		}
+		if !cut {
+			break
+		}
+		if all, err = scan(ctx, root); err != nil {
+			return
+		}
+		if err = same(lim.Seen, all); err != nil {
+			return
+		}
+	}
+	for _, h := range heads { // 머리는 맨 나중이다. 이것이 없으면 열리지 않으므로, 열린다면 처음 한 벌은 다 올라간 것이다
+		if _, ok := there[h]; !ok {
+			if err = c.Put(ctx, h, bytes.NewReader(st.Heads[h])); err != nil {
+				return
+			}
+			st.Blobs++
+		}
+	}
+	return st, remember(lim.Seen, all)
+}
+
+// pickFirst 는 정해 준 때 안에서 시작하고 끝난 엔진의 일을 골라낸다. 그때 함께 돌던 큰 백업은 앞뒤로 삐져나오므로 들어가지 않는다.
+func pickFirst(all []blob, times [][2]time.Time) (first, rest []blob) {
+	in := map[string]int{} // 세션마다: 몇 번째 때에 들어 있나. -1이면 아니다
+	at := func(t time.Time) int {
+		return slices.IndexFunc(times, func(w [2]time.Time) bool { return !t.Before(w[0].Add(-time.Second)) && !t.After(w[1].Add(time.Second)) })
+	}
+	for _, b := range all {
+		s := b.session()
+		if s == "" {
+			continue
+		}
+		k := at(b.mod)
+		if old, ok := in[s]; ok && old != k {
+			k = -1
+		}
+		in[s] = k
+	}
+	for _, b := range all {
+		if k, ok := in[b.session()]; ok && k >= 0 {
+			first = append(first, b)
+		} else {
+			rest = append(rest, b)
+		}
+	}
+	slices.SortStableFunc(first, func(a, b blob) int { return a.mod.Compare(b.mod) })
+	slices.SortStableFunc(rest, func(a, b blob) int { return a.mod.Compare(b.mod) })
+	return
+}
+
+func read(root *os.Root, name string) ([]byte, error) {
+	f, err := root.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, 1<<20))
+}
+
+// put 은 조각 하나를 올린다. 잠깐 끊긴 것은 세 번까지 다시 한다.
+func put(ctx context.Context, c *s3.Client, root *os.Root, b blob) error {
+	f, err := root.Open(b.path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if i, err := f.Stat(); err != nil || !i.Mode().IsRegular() || i.Size() != b.size {
+		return errors.Join(engine.ErrSource, err)
+	}
+	for try := 1; ; try++ {
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return err
+		}
+		err := c.Put(ctx, b.name, f)
+		switch {
+		case err == nil:
+			return nil
+		case errors.Is(err, s3.ErrExists): // 끊긴 줄 알았던 지난 시도가 사실은 올라갔거나, 남이 먼저 놓았다. 크기를 다시 본다
+			ok := false
+			if e := c.List(ctx, b.name, func(o s3.Object) error { ok = ok || o.Name == b.name && o.Size == b.size; return nil }); e != nil {
+				return e
+			}
+			if !ok {
+				return engine.ErrConflict
+			}
+			return nil
+		case !errors.Is(err, engine.ErrUnreachable) || try >= 3:
+			return err
+		}
+		select {
+		case <-time.After(time.Duration(try) * 2 * time.Second):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 }
