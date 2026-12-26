@@ -53,3 +53,8 @@
 :root[data-skin="dense"] :is(.drc, .drc-hello) { padding: 12px; gap: 12px; }
 .drc > div:empty { display: none; }
 .drc-cmd { margin: 0; padding: 8px 10px; border: 1px solid var(--hn-line, rgba(128, 128, 128, .3)); border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; }
+.drc-steps { margin: 0; padding: 0; list-style: none; counter-reset: s; display: grid; }
+.drc-steps li { counter-increment: s; display: grid; gap: 4px; padding: 12px 0 12px 34px; position: relative; border-top: 1px solid var(--hn-line, rgba(128, 128, 128, .3)); }
+.drc-steps li:first-child { border-top: 0; } .drc-steps li::before { content: counter(s); position: absolute; left: 0; top: 12px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.drc-steps li[aria-current="step"]::before { content: "▶"; }
+.drc h3 { margin: 0; font-size: 14px; } .drc-panel ul { margin: 0; } .drc .drc-short { max-width: 110px; }

@@ -53,7 +53,7 @@ func DefaultPlan(t Target) Plan {
 	items := slices.Clone(t.Items)
 	slices.SortStableFunc(items, func(a, b Item) int { return a.Rank - b.Rank })
 	for i, it := range items {
-		add(Step{ID: "restore_" + it.ID, Title: fmt.Sprintf("%d순위 %s을(를) 되살려 견준다", i+1, it.Label()), Who: "drc", Action: ActRestore, Item: it.ID})
+		add(Step{ID: "restore_" + it.ID, Title: fmt.Sprintf("%d순위 되살려 견주기: %s", i+1, it.Label()), Who: "drc", Action: ActRestore, Item: it.ID})
 	}
 	add(Step{ID: "forget", Title: "지워 달라고 한 사람의 목록을 다시 적용한다", Who: "person", Action: ActPerson, GoalMin: 10})
 	add(Step{ID: "look", Title: "업무 담당자가 눈으로 본다", Who: "person", Action: ActPerson, GoalMin: 10})
@@ -305,9 +305,9 @@ func (e Exercise) Headline() string {
 	if len(good) == 0 {
 		return fmt.Sprintf("%s, %s 사본으로 되살려 원본과 같다고 확인한 것이 없습니다.", day, from)
 	}
-	s := fmt.Sprintf("%s, %s %s 사본만으로 %s을(를) 되살렸고 원본 기록과 같았습니다. %s 걸렸습니다.", day, from, Stamp(as), strings.Join(good, ", "), Span(took))
+	s := fmt.Sprintf("%s, %s %s 사본만으로 되살렸고 원본 기록과 같았습니다(%s). %s 걸렸습니다.", day, from, Stamp(as), strings.Join(good, ", "), Span(took))
 	if len(bad) > 0 {
-		s += fmt.Sprintf(" %s은(는) 되살리지 못했거나 같은지 확인하지 못했습니다.", strings.Join(bad, ", "))
+		s += fmt.Sprintf(" 되살리지 못했거나 같은지 확인하지 못한 것: %s.", strings.Join(bad, ", "))
 	}
 	return s
 }

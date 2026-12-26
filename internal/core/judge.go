@@ -975,12 +975,18 @@ func (b *book) rto(it Item, s Store, full []Drill) Axis {
 		return Axis{"unknown", "되살려 본 적이 없어 걸리는 시간을 모릅니다", ""}
 	}
 	a := RTOAxis(it.Goal, time.Duration(d.Seconds.Total*float64(time.Second)))
-	if c := b.lastCheck("exercise", s.ID); c != nil && a.State == "met" { // 기계만 잰 시간은 목표 안이어도, 사람까지 한 훈련이 넘겼으면 넘긴 것이다. 다시 훈련해야 풀린다
-		for _, k := range c.Value.Took {
-			if e := RTOAxis(it.Goal, time.Duration(k.Seconds*float64(time.Second))); k.Item == it.ID && e.State == "over" {
+	// 기계만 잰 시간은 목표 안이어도, 사람까지 한 훈련이 넘겼으면 넘긴 것이다. 이 항목을 끝까지 되살린 훈련을 다시 해야 풀린다. 도중에 그만둔 훈련으로는 안 풀린다
+	for i := len(b.checks) - 1; i >= 0 && a.State == "met"; i-- {
+		c := &b.checks[i]
+		if c.What != "exercise" || c.Store != s.ID {
+			continue
+		}
+		if n := slices.IndexFunc(c.Value.Took, func(k Taken) bool { return k.Item == it.ID }); n >= 0 {
+			if e := RTOAxis(it.Goal, time.Duration(c.Value.Took[n].Seconds*float64(time.Second))); e.State == "over" {
 				e.Text = "지난 훈련에서 " + e.Text
 				return e
 			}
+			break
 		}
 	}
 	return a

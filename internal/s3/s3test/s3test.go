@@ -15,6 +15,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -213,4 +214,29 @@ func (s *Server) Attack(prefix string) (int, error) {
 		}
 	}
 	return len(names), nil
+}
+
+// Erase 는 관리자 열쇠까지 훔친 사람이 하는 일이다. 모든 판을 하나씩 완전히 지우려 든다. 지워진 수와 거절된 수를 돌려준다.
+func (s *Server) Erase(prefix string) (gone, refused int, err error) {
+	c := s3.New(s.Repo(prefix), s.Root.Secrets(""))
+	defer c.Close()
+	var all []s3.Object
+	if err = c.Versions(context.Background(), "", func(o s3.Object) error { all = append(all, o); return nil }); err != nil {
+		return
+	}
+	for _, o := range all {
+		if o.Hidden {
+			continue
+		}
+		code, _, e := s.Do(s.Root, "DELETE", "/"+s.Bucket+"/"+prefix+o.Name, "versionId="+url.QueryEscape(o.Version), map[string]string{"x-amz-bypass-governance-retention": "true"}, "")
+		if e != nil {
+			return gone, refused, e
+		}
+		if code/100 == 2 {
+			gone++
+		} else {
+			refused++
+		}
+	}
+	return
 }

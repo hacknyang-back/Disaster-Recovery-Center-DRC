@@ -63,7 +63,7 @@ function folderInput(value, placeholder) {
   return { el, get value() { return text.value.trim(); }, focus: () => text.focus() };
 }
 
-const JOB = { backup: '백업', drill: '되살려 보기', restore: '되살리기', read_part: '저장한 자료 읽어 보기', copy: '다른 장소로 보내기', lock: '잠금 늘리기', fit: '다른 장소 검사' };
+const JOB = { backup: '백업', drill: '되살려 보기', restore: '되살리기', read_part: '저장한 자료 읽어 보기', copy: '다른 장소로 보내기', lock: '잠금 늘리기', fit: '다른 장소 검사', exercise: '재해 훈련: 되살리기' };
 function progress() {
   const on = state.jobs.filter(j => j.start), rest = state.jobs.length - on.length; // 다른 장소로 보내는 일은 백업과 나란히 돈다
   if (!state.jobs.length) return null;
@@ -300,10 +300,82 @@ function paper(box) {
   if (made) confirmBox().catch(e => fail('복구 종이', e));
 }
 
+// ── 재해 훈련. 훈련과 진짜 재해가 같은 순서표를 쓴다
+const timeInput = (o = {}) => { const e = h('input.hn-input', { type: 'datetime-local', step: '1', ...o }); return e; };
+const fromInput = e => e.value ? new Date(e.value + (e.value.length < 17 ? ':00' : '') + '+09:00').toISOString() : undefined;
+const toInput = t => { const d = kst(t); return `${when(t).replace(' ', 'T')}:${two(d.getUTCSeconds())}`; };
+const exact = t => `${when(t)}:${two(kst(t).getUTCSeconds())}`;
+const STEP = { waiting: ['gray', '기다림'], doing: ['yellow', '지금 할 일'], done: ['green', '끝남'], failed: ['red', '실패'], skipped: ['gray', '건너뜀'] };
+function exercise(box) {
+  const e = state.exercise, body = h('div.drc-stack');
+  box.append(h('div.drc', head('재해 훈련', '서버와 사무실이 사라졌다고 치고, 복구 종이만으로 되살려 봅니다. 진짜 재해 때도 이 화면을 씁니다.', ask('exercise')), out, progressBox(), body));
+  if (e) return running(body, e);
+  const kind = choice('', [['', '훈련 (시험 칸에서 되살려 견주고 지웁니다)'], ['real', '진짜 재해 (새 폴더에 되살려 남깁니다)']]), since = timeInput();
+  body.append(panel('시작하기', field('훈련인가요, 진짜인가요', kind), field('재해가 난 때 (한국 시각)', since, '비우면 지금입니다. 잃은 시간과 걸린 시간을 이때부터 셉니다.'), h('p.drc-note', '복구 종이를 손에 들고 시작하세요. 이 컴퓨터에 저장된 암호는 쓰지 않습니다.'),
+    h('div.drc-row', button('시작', async () => { if (kind.value && !confirm('진짜 재해로 시작할까요? 기록에 진짜 재해로 남습니다.')) return; await post('/api/exercise/start', { real: !!kind.value, ...(since.value ? { since: fromInput(since) } : {}) }); await again(); }, '.primary'))));
+  const plan = h('div'), past = h('div'); body.append(plan, past);
+  drawPlan(plan).catch(x => fail('순서표', x)); drawPast(past).catch(x => fail('지난 훈련', x));
+}
+const again = async () => { await refresh(false); show(at); };
+function running(body, e) {
+  const steps = e.plan.steps, now = new Date(state.now), i = steps.findIndex((s, n) => e.steps[n].state === 'doing' && s.who === 'person'), cur = i >= 0 ? steps[i] : null;
+  const act = (step, o, note) => post('/api/exercise/step', { step, do: o, note }).then(again);
+  if (cur?.action === 'open' || (e.store && !state.opened)) body.append(openForm(e));
+  if (cur?.action === 'choose') body.append(chooseForm(e));
+  if (cur?.action === 'person') { const note = input('', { placeholder: '한 일이나 막힌 까닭' });
+    body.append(panel(plain(cur.title), field('적을 말', note, '건너뛰거나 막혔으면 까닭을 꼭 적습니다. 보고서에 남습니다.'), h('div.drc-row', button('끝냈음', () => act(cur.id, 'done', note.value), '.primary'), button('막힘', () => act(cur.id, 'stuck', note.value)), button('건너뛰기', () => act(cur.id, 'skip', note.value))))); }
+  body.append(panel(`${e.real ? '진짜 재해' : '훈련'} · ${span((now - new Date(e.start)) / 1000)} 지남`, h('p.drc-note', `재해가 난 때 ${exact(e.since)}${e.approved ? ` · ${plain(e.approved.by)}이(가) ${exact(e.approved.at)}에 승인` : ''}`),
+    h('ol.drc-steps', steps.map((s, n) => { const l = e.steps[n], sec = l.end ? (new Date(l.end) - new Date(l.start)) / 1000 : l.start ? (now - new Date(l.start)) / 1000 : null, over = s.goal_min && sec > s.goal_min * 60;
+      return h('li', { 'aria-current': l.state === 'doing' ? 'step' : null }, h('div.drc-row', h('strong.grow', plain(s.title)), badge(...(l.state === 'doing' && s.who === 'drc' ? ['gray', '하는 중'] : STEP[l.state]))), h('p.drc-note', `${s.who === 'drc' ? '노아' : '사람'}${sec == null || l.state === 'skipped' ? '' : ` · ${span(sec)}${l.end ? '' : '째'}`}${s.goal_min ? ` · 목표 ${s.goal_min}분${over ? ' 넘김' : ''}` : ''}`), l.note ? h('p', plain(l.note)) : null, (l.stuck || []).map(k => h('p.drc-tone-yellow', `막힘 ${exact(k.at)}: ${plain(k.why)}`)),
+        s.action === 'restore' && l.state === 'failed' ? h('div.drc-row', button('다시 하기', () => act(s.id, 'retry'))) : null); }))));
+  const why = input('', { placeholder: '예: 회의가 생김' });
+  body.append(h('details', h('summary', '도중에 그만두기'), h('div.drc-row', h('div.grow', why), button('그만두기', () => post('/api/exercise/stop', { note: why.value }).then(again)))));
+}
+function openForm(e) {
+  const id = input('', { maxlength: '4' }), pw = [input('', { type: 'password' }), input('', { type: 'password' })], far = state.target.stores.some(s => s.place === 'far'), acc = input(''), sec = input('', { type: 'password' });
+  return panel(e.store ? '노아가 다시 켜졌습니다. 종이의 값을 다시 넣으세요' : '복구 종이로 저장소를 엽니다', h('p.drc-note', '종이를 보고 칩니다. 이 값은 저장하지 않고, 훈련이 끝나면 잊습니다.'), field('종이 번호의 끝 네 글자', id), field('자료 암호 1줄 (확인 글자까지)', pw[0]), field('자료 암호 2줄 (확인 글자까지)', pw[1]), far ? [field('열쇠 이름', acc), field('열쇠 비밀값', sec)] : h('p.drc-note', '다른 장소가 없어 가까운 사본으로 합니다. 사무실이 사라진 경우의 훈련은 아닙니다.'),
+    h('div.drc-row', button('열기', () => post('/api/exercise/open', { id: id.value, password: pw.map(x => x.value).join(' '), access: acc.value, secret: sec.value }).then(again), '.primary')));
+}
+function chooseForm(e) {
+  const at = timeInput(), dbAt = timeInput(), into = input(e.choice.into || state.home, { class: 'drc-path' }), far = e.place === 'far', ok = h('div'); let first = '';
+  if (e.choice.at) at.value = toInput(e.choice.at);
+  if (e.choice.db_at) dbAt.value = toInput(e.choice.db_at);
+  for (const x of [at, dbAt, into]) x.addEventListener('input', () => ok.replaceChildren()); // 보인 것과 다른 것을 승인하지 못하게 한다
+  first = e.choice.at ? at.value : '';
+  const look = button('이대로 하면 어떻게 되나 보기', async () => {
+    const c = { ...(at.value ? { at: at.value === first && e.choice.at ? e.choice.at : fromInput(at) } : {}), ...(e.real ? { into: into.value.trim(), ...(dbAt.value ? { dbat: fromInput(dbAt) } : {}) } : {}) };
+    const r = await post('/api/exercise/choose', c); await refresh(false); const n = state.exercise;
+    ok.replaceChildren(h('div.drc-stack', h('h3', '승인할 내용'), h('ul', h('li', `${plain(n.where)}: ${n.choice.at ? exact(n.choice.at) + '의 모습으로' : '지금 모습으로'} 엽니다`), n.choice.db_at ? h('li', `DB는 ${exact(n.choice.db_at)}까지 되돌립니다`) : null, h('li', n.real ? `${plain(n.choice.into)} 안의 새 폴더에 되살려 남깁니다. 있던 것은 덮지 않습니다` : '시험 칸에 되살려 견준 다음 지웁니다'), n.plan.steps.filter(s => s.action === 'restore').map(s => h('li', plain(s.title)))),
+      h('p.drc-note', `승인은 이 내용에만 통합니다. 하나라도 바뀌면 다시 승인해야 합니다. (${r.hash.slice(0, 12)})`), h('div.drc-row', button('승인하고 되살리기', () => post('/api/exercise/approve', { hash: r.hash }).then(again), '.primary'))));
+  });
+  return panel('어느 때의 모습으로 되살릴까요?', (e.hints || []).map(x => h('div.drc-row', h('p.grow', `${exact(x.at)}: ${plain(x.why)}`), far ? button('이때로', () => { at.value = toInput(x.at); ok.replaceChildren(); }) : null)),
+    far ? field('저장소를 여는 때 (한국 시각)', at, '비우면 지금 모습입니다. 누가 저장소를 건드렸으면 그 앞의 때를 노아가 넣어 둡니다.') : null, e.real ? [field('되살릴 곳 (이 안에 새 폴더를 만듭니다)', into), field('DB를 되돌릴 때 (한국 시각)', dbAt, '비우면 받아 둔 끝까지입니다.')] : null, h('div.drc-row', look), ok);
+}
+async function drawPlan(el) {
+  const r = await get('/api/plan'), steps = r.plan.steps.map(s => ({ ...s })); let edit = false;
+  const save = async l => { await post('/api/plan', { steps: l }); await drawPlan(el); good('순서표', '저장했습니다. 다음 훈련부터 씁니다'); };
+  const draw = () => {
+    const rows = steps.map((s, n) => { const t = input(s.title), g = input(s.goal_min || '', { type: 'number', min: '0', class: 'drc-short' }); t.addEventListener('input', () => { s.title = t.value; }); g.addEventListener('input', () => { s.goal_min = Number(g.value) || 0; });
+      return h('tr', h('td', { 'data-label': '단계' }, edit ? t : plain(s.title)), h('td', { 'data-label': '누가' }, s.who === 'drc' ? '노아' : '사람'), h('td', { 'data-label': '목표(분)' }, edit ? g : s.goal_min || '-'), edit ? h('td', s.action === 'person' ? h('div.drc-row', button('위로', () => { if (steps[n - 1].action === 'choose') return; [steps[n - 1], steps[n]] = [steps[n], steps[n - 1]]; chain(); }), button('빼기', () => { steps.splice(n, 1); chain(); })) : null) : null); });
+    el.replaceChildren(panel('순서표', (r.lacks || []).length ? h('p.drc-tone-yellow', `순서표에 없는 항목이 ${r.lacks.length}개 있습니다: ${r.lacks.map(i => label(itemOf(i))).join(', ')}. 기본으로 되돌리면 들어갑니다.`) : null,
+      h('div.hn-table-wrap', h('table.hn-table.stack', h('thead', h('tr', ['단계', '누가', '목표(분)', ...(edit ? [''] : [])].map(t => h('th', t)))), h('tbody', rows))),
+      h('div.drc-row', edit ? [button('사람이 하는 단계 더하기', () => { steps.splice(steps.length - 1, 0, { id: 'p' + Date.now().toString(36), title: '새 단계', who: 'person', action: 'person', goal_min: 10 }); chain(); }), button('저장', () => save(steps), '.primary'), button('그만두기', () => drawPlan(el))] : [button('고치기', () => { edit = true; draw(); }), button('기본으로 되돌리기', () => save([]))])));
+  };
+  const chain = () => { steps.forEach((s, n) => { s.after = n ? [steps[n - 1].id] : undefined; }); draw(); };
+  draw();
+}
+async function drawPast(el) {
+  const l = await get('/api/exercises'), view = h('div.drc-stack'), res = { ok: ['green', '모두 같음'], partial: ['yellow', '일부만'], failed: ['red', '되살리지 못함'], interrupted: ['gray', '그만둠'] };
+  const openReport = async (x, csv) => { const r = await get('/api/exercise/report?' + q({ id: x.id }));
+    if (csv) { const u = URL.createObjectURL(new Blob([r.csv], { type: 'text/csv;charset=utf-8' })), a = h('a', { href: u, download: `노아-훈련-${when(x.start).slice(0, 10)}.csv` }); document.body.append(a); a.click(); a.remove(); return void setTimeout(() => URL.revokeObjectURL(u), 10000); }
+    const f = h('iframe.drc-paper', { title: '보고서', sandbox: 'allow-same-origin allow-modals', srcdoc: r.html }); view.replaceChildren(h('div.drc-row', button('인쇄', async () => { f.contentWindow.focus(); f.contentWindow.print(); }, '.primary')), f); view.scrollIntoView({ block: 'start' }); };
+  el.replaceChildren(panel('지난 훈련', l.length ? l.map(x => h('div.drc-cell', h('div.drc-row', h('strong.grow', `${when(x.start)} · ${x.real ? '진짜 재해' : '훈련'}`), badge(...(res[x.result] || ['gray', x.result]))), h('p', plain(x.headline)), x.sealed ? null : h('p.drc-tone-red', '끝난 뒤에 바뀐 기록입니다. 믿지 마세요.'), h('div.drc-row', button('보고서 보기', () => openReport(x)), button('표로 받기(.csv)', () => openReport(x, true))))) : h('p.drc-note', '아직 없습니다. 분기에 한 번은 해 보세요.')), view);
+}
+
 // ── 기록
 function history(box) {
   const jobs = { backup: '백업', log: '변경 기록 저장', copy: '다른 장소로 복사', extend_locks: '잠금 늘리기', prune: '정리' }, res = { ok: ['green', '됨'], partial: ['yellow', '일부만'], failed: ['red', '실패'], corrupt: ['red', '깨짐'], mismatch: ['red', '다름'], interrupted: ['gray', '멈춤'], not_run: ['gray', '못 함'] };
-  const whats = { read_part: '저장한 자료 읽어 보기', store_fit: '보관하는 곳 검사', lock_floor: '잠금 확인', paper: '복구 종이', clock: '시계', ack: '사람이 확인함', mark: '기준점', present: '사본이 그대로 있는지 봄', ledger: '빠진 기록' };
+  const whats = { read_part: '저장한 자료 읽어 보기', store_fit: '보관하는 곳 검사', lock_floor: '잠금 확인', paper: '복구 종이', clock: '시계', ack: '사람이 확인함', mark: '기준점', present: '사본이 그대로 있는지 봄', ledger: '빠진 기록', exercise: '재해 훈련' };
   const rows = [...state.runs.map(r => [r.start, jobs[r.job] || r.job, label(itemOf(r.item)), res[r.result], [r.job === 'copy' ? (r.files ? `새 조각 ${num(r.files)}개, ${size(r.bytes || 0)}` : '새로 보낼 것이 없음') : r.files ? `파일 ${num(r.files)}개, 바뀐 것 ${num(r.changed)}개` : '', ...(r.problems || []).map(p => `${p.code}${p.count ? ' ' + p.count + '개' : ''}${p.sample ? ': ' + p.sample.slice(0, 3).map(plain).join(', ') : ''}`)].filter(Boolean).join(' · ')]),
     ...state.drills.map(d => [d.start, '되살려 보기', label(itemOf(d.item)), res[d.result], `${PLACE[d.from.place]}, ${span(d.seconds.total)}`]), ...state.checks.map(c => [c.at, whats[c.what] || c.what, '', c.value.bad > 0 ? res.corrupt : c.what === 'store_fit' && c.value.lock === 'none' ? ['red', '안 잠김'] : c.what === 'lock_floor' && !c.value.ok ? res.failed : c.what === 'lock_floor' && (c.value.hidden || c.value.second) ? ['yellow', '누가 건드림'] : c.what !== 'ack' && c.value.reason ? res.failed : (c.value.gone || []).length ? ['yellow', '없어짐'] : res.ok, c.what === 'ack' ? plain(c.value.reason) : c.what === 'present' ? [(c.value.gone || []).length ? `없는 사본 ${num(c.value.gone.length)}개(정리한 것도 셈)` : '', (c.value.back || []).length ? `다시 보이는 사본 ${num(c.value.back.length)}개` : ''].filter(Boolean).join(', ') : c.what === 'ledger' ? '기록이 빠진 적이 있어 다시 되살려 봐야 합니다' : c.what === 'read_part' && c.value.reason ? '저장소를 읽지 못함: ' + plain(c.value.reason) : c.what === 'paper' ? (c.value.opened ? '종이로 열어 봄' : '글자를 확인함') : ''])].sort((a, b) => new Date(b[0]) - new Date(a[0])).slice(0, 200);
   box.append(h('div.drc', head('기록', '언제 무엇을 했나. 실패한 것도 지우지 않습니다.'), out, progressBox(), rows.length ? h('section.hn-panel', h('div.hn-table-wrap', h('table.hn-table.stack', h('thead', h('tr', ['때', '한 일', '무엇을', '결과', '자세히'].map(t => h('th', t)))), h('tbody', rows.map(([t, w, i, [c, r], d]) => h('tr', h('td', { 'data-label': '때' }, when(t)), h('td', { 'data-label': '한 일' }, w), h('td', { 'data-label': '무엇을' }, i === '없앤 항목' ? '' : i), h('td', { 'data-label': '결과' }, badge(c, r)), h('td', { 'data-label': '자세히' }, d))))))) : HN.block('empty', { title: '아직 기록이 없습니다' })));
@@ -317,22 +389,25 @@ function learn(box) {
 // ── 틀
 let bars = [];
 function progressBox() { const b = h('div'); b.append(progress() || ''); bars.push(b); return b; }
-const pages = { home, restore, drills, items, stores, paper, history, learn };
+const pages = { home, restore, drills, exercise, items, stores, paper, history, learn };
 const nav = [{ id: 'now', label: '지금', icon: 'home', items: [{ id: 'home', label: '첫 화면', icon: 'home', href: '#/home' }, { id: 'items', label: '지킬 것', icon: 'box', href: '#/items' }, { id: 'stores', label: '보관하는 곳', icon: 'data', href: '#/stores' }] },
-  { id: 'back', label: '되살리기', icon: 'refresh', items: [{ id: 'restore', label: '되살리기', icon: 'refresh', href: '#/restore' }, { id: 'drills', label: '되살려 보기', icon: 'check', href: '#/drills' }, { id: 'paper', label: '복구 종이', icon: 'ticket', href: '#/paper' }] },
+  { id: 'back', label: '되살리기', icon: 'refresh', items: [{ id: 'restore', label: '되살리기', icon: 'refresh', href: '#/restore' }, { id: 'drills', label: '되살려 보기', icon: 'check', href: '#/drills' }, { id: 'exercise', label: '재해 훈련', icon: 'list', href: '#/exercise' }, { id: 'paper', label: '복구 종이', icon: 'ticket', href: '#/paper' }] },
   { id: 'more', label: '기록과 설명', icon: 'list', items: [{ id: 'history', label: '기록', icon: 'list', href: '#/history' }, { id: 'learn', label: '배우기', icon: 'info', href: '#/learn' }] }];
 function show(item) {
   at = item; page = item ? item.id : (location.hash.match(/^#\/(\w+)/) || [])[1] || 'home'; bars = [];
   document.title = `${item ? item.label : '노아'} · 노아`; tell();
   view.show(box => (pages[page] || home)(box));
 }
-let seen = '';
+let seen = '', seenEx = '';
 async function refresh(draw = true) {
   if (dead) return;
   state = await get('/api/state');
   for (const b of bars) b.replaceChildren(progress() || '');
   const v = state.verdict, sum = JSON.stringify([v.answer, v.cells.map(c => [c.state, c.word, c.untested]), v.paper, state.jobs, state.runs.length, state.drills.length]);
   if (draw && sum !== seen && page === 'home' && !document.activeElement?.closest?.('.drc input, .drc textarea, .drc-hello')) { const keep = [...out.childNodes], y = scrollY; view.show(box => home(box)); out.replaceChildren(...keep); scrollTo(0, y); }
+  const ex = JSON.stringify([state.exercise, state.opened]);
+  if (draw && page === 'exercise' && ex !== seenEx && !document.activeElement?.closest?.('.drc input, .drc select')) { const y = scrollY; view.show(box => exercise(box)); scrollTo(0, y); }
+  seenEx = ex;
   seen = sum;
   shell?.setTarget({ name: plain(state.target.name) || '이 컴퓨터', icon: 'server' });
 }
