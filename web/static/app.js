@@ -80,8 +80,8 @@ async function follow(j, title, done) {
     return done ? done(r) : good(title, '끝났습니다');
   }
 }
-const backupNow = it => post('/api/backup', { item: it.id }).then(j => follow(j, '백업', r => good('백업', `${when(r.result.as_of)} 사본, 파일 ${num(r.result.files)}개. ${r.result.result === 'ok' ? '' : '비교하지 못할 파일이 있습니다. '}되살려 보기 전에는 "모름"입니다`)));
-const drillNow = (it, store, snapshot) => post('/api/drill', { item: it.id, store, snapshot }).then(j => follow(j, '되살려 보기', r => { const f = r.result.files || {}; good('되살려 보기', `파일 ${num(f.total)}개 가운데 ${num(f.hash_equal)}개의 내용이 원본 기록과 같음. ${span(r.result.seconds.total)} 걸림`); }));
+const backupNow = it => post('/api/backup', { item: it.id }).then(j => follow(j, '백업', r => good('백업', `${when(r.result.as_of)} 사본, ${it.kind === 'folder' ? `파일 ${num(r.result.files)}개` : size(r.result.bytes)}. ${r.result.result === 'ok' ? '' : '비교하지 못할 것이 있습니다. '}되살려 보기 전에는 "모름"입니다`)));
+const drillNow = (it, store, snapshot) => post('/api/drill', { item: it.id, store, snapshot }).then(j => follow(j, '되살려 보기', r => { const f = r.result.files, m = r.result.db || {}; good('되살려 보기', `${f ? `파일 ${num(f.total)}개 가운데 ${num(f.hash_equal)}개` : `표 ${num(m.tables)}개 가운데 ${num(m.content_equal)}개`}의 내용이 원본 기록과 같음. ${span(r.result.seconds.total)} 걸림`); }));
 
 // ── 처음 시작
 function hello(box) {
@@ -150,12 +150,22 @@ function restore(box) {
       r.more ? h('p.drc-note', `너무 많아 ${num(r.more)}개는 보이지 않습니다. 폴더째 되살리세요.`) : null));
     files.scrollIntoView({ block: 'start' });
   }
+  function rewind(l) { // DB: 정한 시각으로 되돌린다. 있던 DB는 건드리지 않는다
+    const to = input(state.home, { class: 'drc-path' }), at = h('input.hn-input', { type: 'datetime-local', step: '1' }), end = when(new Date());
+    at.value = end.replace(' ', 'T');
+    const go = body => post('/api/restore', { item: pick.value, store: store.value, parent: to.value.trim(), ...body }).then(j => follow(j, '되살리기', x => tell(HN.result({ status: 'success', title: '되살리기', observed: `${plain(x.result.path)} 에 두었습니다. ${plain(x.result.text)}` }),
+      h('p', '되살린 DB는 꺼 두었습니다. 켜려면 이 명령을 칩니다. 이 컴퓨터 안에서만 열립니다.'), h('pre.drc-cmd', plain(x.result.start)), (x.result.notes || []).map(n => h('p.drc-note', plain(n))))));
+    files.replaceChildren(panel('어느 때로 되돌릴까요?', h('p.drc-note', '실수로 지운 직전의 시각을 고르세요. 새 폴더에 되살리고, 지금 도는 DB는 건드리지 않습니다.'), field('되살릴 곳 (이 안에 새 폴더를 만듭니다)', to), field('시각 (한국 시각)', at),
+      h('div.drc-row', button('이 시각으로 되돌리기', () => { if (!at.value) { at.focus(); throw new Error('시각을 골라 주세요'); } return go({ at: new Date(at.value + (at.value.length < 17 ? ':00' : '') + '+09:00').toISOString() }); }, '.primary'), button('받아 둔 끝까지 되살리기', () => go({})))));
+  }
   async function load() {
     copies.replaceChildren(HN.block('loading')); files.replaceChildren();
+    const db = itemOf(pick.value).kind !== 'folder';
     try {
       const l = await get('/api/copies?' + q({ item: pick.value, store: store.value })), bad = l.findIndex(c => c.sudden);
-      copies.replaceChildren(l.length ? panel('날짜를 고르세요', bad >= 0 && l[bad + 1] ? h('p', `${when(l[bad].as_of)}에 갑자기 많이 바뀌었습니다. 그 앞의 ${when(l[bad + 1].as_of)} 사본을 권합니다.`) : null,
-        h('div.hn-table-wrap', h('table.hn-table', h('thead', h('tr', h('th', '사본의 때'), h('th.num', '파일'), h('th.num', '크기'), h('th', '되살려 봤나'), h('th', ''))), h('tbody', l.map(c => h('tr', h('td', when(c.as_of), c.sudden ? h('div', badge('yellow', '갑자기 많이 바뀐 날')) : null), h('td.num', num(c.files)), h('td.num', size(c.bytes)), h('td', c.tested ? badge({ proven: 'green', fail: 'red', partial: 'yellow' }[c.result] || 'gray', `${day(c.tested)} ${{ proven: '모두 같음', fail: '실패', partial: '일부만' }[c.result] || '모름'}`) : badge('gray', '해 보지 않음')), h('td', button('펼치기', () => browse(c))))))))) : HN.block('empty', { title: '아직 사본이 없습니다', detail: '백업이 끝나면 여기에 나옵니다' }));
+      copies.replaceChildren(l.length ? panel(db ? 'DB 전체 사본. 그 사이는 변경 기록이 잇습니다' : '날짜를 고르세요', bad >= 0 && l[bad + 1] ? h('p', `${when(l[bad].as_of)}에 갑자기 많이 바뀌었습니다. 그 앞의 ${when(l[bad + 1].as_of)} 사본을 권합니다.`) : null,
+        h('div.hn-table-wrap', h('table.hn-table', h('thead', h('tr', h('th', '사본의 때'), db ? null : h('th.num', '파일'), h('th.num', '크기'), h('th', '되살려 봤나'), db ? null : h('th', ''))), h('tbody', l.map(c => h('tr', h('td', when(c.as_of), c.sudden ? h('div', badge('yellow', '갑자기 많이 바뀐 날')) : null), db ? null : h('td.num', num(c.files)), h('td.num', size(c.bytes)), h('td', c.tested ? badge({ proven: 'green', fail: 'red', partial: 'yellow' }[c.result] || 'gray', `${day(c.tested)} ${{ proven: '모두 같음', fail: '실패', partial: '일부만' }[c.result] || '모름'}`) : badge('gray', '해 보지 않음')), db ? null : h('td', button('펼치기', () => browse(c))))))))) : HN.block('empty', { title: '아직 사본이 없습니다', detail: '백업이 끝나면 여기에 나옵니다' }));
+      if (db && l.length) rewind(l);
     } catch (e) { copies.replaceChildren(HN.block('error', { title: '사본 목록을 읽지 못했습니다', detail: plain(e.message) })); }
   }
   pick.addEventListener('change', load); store.addEventListener('change', load);
@@ -185,13 +195,26 @@ function items(box) {
     const nm = input(it.name), g = it.goal || {}, sc = it.scope, area = (v, p) => { const e = h('textarea.hn-input', { spellcheck: 'false', placeholder: p }); e.value = lines(v); return e; };
     const rpo = choice(g.rpo_min || 0, [[0, '정하지 않음'], [15, '15분 치'], [60, '1시간 치'], [240, '4시간 치'], [1440, '하루 치'], [1500, '하루 치와 여유 1시간'], [2880, '이틀 치'], [10080, '일주일 치']]), rto = choice(g.rto_min || 0, [[0, '정하지 않음'], [15, '15분 안'], [60, '1시간 안'], [240, '4시간 안'], [480, '8시간 안'], [1440, '하루 안'], [4320, '사흘 안']]);
     const full = choice(it.schedule.full, [['daily@02:00', '날마다 새벽 2시'], ['daily@13:00', '날마다 낮 1시'], ['daily@22:00', '날마다 밤 10시'], ['every@360', '6시간마다'], ['every@60', '1시간마다'], ['every@15', '15분마다'], ['manual', '내가 누를 때만']]);
-    const ex = area(sc.exclude, '한 줄에 하나. 예: 임시파일'), vo = area(sc.volatile, '한 줄에 하나. 예: logs/*.log'), mu = area(sc.must, '한 줄에 하나. 예: 계약서'), sug = state.suggest[it.id];
+    const db = it.kind !== 'folder', ex = area(sc.exclude, '한 줄에 하나. 예: 임시파일'), vo = area(sc.volatile, '한 줄에 하나. 예: ' + (db ? 'shop.public.sessions' : 'logs/*.log')), mu = area(sc.must, '한 줄에 하나. 예: ' + (db ? 'shop.public.orders' : '계약서')), sug = state.suggest[it.id];
     const save = () => post('/api/item', { id: it.id, name: nm.value, scope: { exclude: unlines(ex), volatile: unlines(vo), must: unlines(mu) }, goal: { rpo_min: +rpo.value, rto_min: +rto.value }, schedule: { ...it.schedule, full: full.value } }).then(refresh).then(() => { show(at); good('고치기', '저장했습니다. 범위는 다음 백업부터 쓰입니다'); });
-    return panel(label(it), h('p.drc-path', plain(sc.path || it.kind)), h('div.drc-cols', field('이름', nm), field('언제 백업할까요', full), field('자료를 얼마 치까지 잃어도 되나요', rpo, '사고가 나면 마지막 사본 뒤의 자료는 잃습니다'), field('얼마 안에 다시 열어야 하나요', rto, '되살려 본 시간과 견줍니다')),
+    return panel(label(it), h('p.drc-path', plain(db ? `PostgreSQL ${it.db.version || ''} · ${it.db.host} · 포트 ${it.db.port}` : sc.path)), db ? h('p.drc-note', '변경 기록은 5분마다 담습니다. 아래는 전체 사본을 뜨는 때입니다.') : null, h('div.drc-cols', field('이름', nm), field('언제 백업할까요', full), field('자료를 얼마 치까지 잃어도 되나요', rpo, '사고가 나면 마지막 사본 뒤의 자료는 잃습니다'), field('얼마 안에 다시 열어야 하나요', rto, '되살려 본 시간과 견줍니다')),
       sug ? h('p', '백업할 때마다 바뀌는 파일이 있습니다: ', h('span.drc-path', sug.map(plain).join(', ')), ' ', button('늘 바뀌는 파일 칸에 옮겨 적기', () => { vo.value = [...unlines(vo), ...sug].join('\n'); vo.closest('details').open = true; vo.focus(); })) : null,
-      h('details', h('summary', '자세히: 꼭 있어야 하는 것, 늘 바뀌는 파일, 뺄 것'), h('div.drc-cols', field('꼭 있어야 하는 것', mu, '하나라도 없거나 비면 빨강이 됩니다'), field('늘 바뀌는 파일', vo, '백업은 하고 비교하지 않습니다. 결과에 늘 보입니다'), field('백업에서 뺄 것', ex, '사본에 들어가지 않습니다')), h('p.drc-note', '정한 것은 다음 백업부터 쓰입니다. 이미 끝난 시험의 결과는 바뀌지 않습니다.')),
+      h('details', h('summary', db ? '자세히: 꼭 있어야 하는 표, 늘 바뀌는 표' : '자세히: 꼭 있어야 하는 것, 늘 바뀌는 파일, 뺄 것'), h('div.drc-cols', field(db ? '꼭 있어야 하는 표' : '꼭 있어야 하는 것', mu, '하나라도 없거나 비면 빨강이 됩니다'), field(db ? '늘 바뀌는 표' : '늘 바뀌는 파일', vo, '백업은 하고 비교하지 않습니다. 결과에 늘 보입니다'), db ? null : field('백업에서 뺄 것', ex, '사본에 들어가지 않습니다')), db ? h('p.drc-note', '표는 DB이름.스키마.표이름으로 적습니다.') : null, h('p.drc-note', '정한 것은 다음 백업부터 쓰입니다. 이미 끝난 시험의 결과는 바뀌지 않습니다.')),
       h('div.drc-row', button('저장', save, '.primary'), ask('scope'), button('더 지키지 않기', async () => { if (confirm('더는 백업하지 않습니다. 이미 만든 사본은 지우지 않습니다. 계속할까요?')) { await post('/api/item/remove', { id: it.id }); await refresh(); show(at); } }, '.ghost')));
-  }), panel('폴더 더하기', add.el, field('이름', name), h('div.drc-row', button('더하기', () => post('/api/folder', { path: add.value, name: name.value }).then(refresh).then(() => { show(at); good('폴더 더하기', '지킬 것에 넣었습니다'); }))))));
+  }), dbPanel(), panel('폴더 더하기', add.el, field('이름', name), h('div.drc-row', button('더하기', () => post('/api/folder', { path: add.value, name: name.value }).then(refresh).then(() => { show(at); good('폴더 더하기', '지킬 것에 넣었습니다'); }))))));
+}
+
+// PostgreSQL 더하기. 먼저 붙어 보고, 모자란 것은 고칠 명령과 함께 보인다
+function dbPanel() {
+  const host = input('/var/run/postgresql', { class: 'drc-path' }), port = input('5432', { inputmode: 'numeric' }), user = input('drc'), name = input('', { placeholder: '안 적으면 PostgreSQL' }), bin = input('', { class: 'drc-path', placeholder: '안 적으면 찾습니다' });
+  const pw = input('', { type: 'password', autocomplete: 'new-password' }), found = h('div.drc-stack', { 'aria-live': 'polite' });
+  const body = () => ({ host: host.value.trim(), port: +port.value || 0, user: user.value.trim(), password: pw.value, bin: bin.value.trim(), name: name.value });
+  const show1 = c => found.replaceChildren(h('p', c.ok ? badge('green', '백업할 수 있습니다') : badge('yellow', '먼저 고칠 것이 있습니다'), ` PostgreSQL ${plain(c.version)}, DB ${num((c.databases || []).length)}개, ${size(c.bytes || 0)}`),
+    c.findings.map(f => h('div', h('p', (f.stop ? '고쳐야 함: ' : '알아 둘 것: ') + plain(f.text)), f.fix ? h('pre.drc-cmd', plain(f.fix)) : null)));
+  return panel('PostgreSQL 더하기', h('p.drc-note', '연결해서 읽기만 합니다. 모자란 것이 있으면 DB 관리자가 칠 명령을 보여 줍니다.'), h('div.drc-cols', field('주소 또는 소켓 폴더', host), field('포트', port), field('백업용 계정', user), field('비밀번호', pw, '이 컴퓨터에만 저장합니다. 비밀번호 없이 붙는 계정이면 비워 두세요')),
+    h('details', h('summary', '자세히: 이름, 프로그램 폴더'), h('div.drc-cols', field('이름', name), field('PostgreSQL 프로그램 폴더', bin, 'pg_basebackup이 들어 있는 폴더. DB와 주 버전이 같아야 합니다'))), found,
+    h('div.drc-row', button('연결 확인', async () => { found.replaceChildren(h('p.drc-note', '붙어 봅니다')); try { show1(await post('/api/db/check', body())); } catch (e) { found.replaceChildren(); throw e; } }),
+      button('더하기', async () => { const c = await post('/api/db/check', body()); if (!c.ok) { show1(c); throw new Error('먼저 고칠 것이 있습니다. 아래의 명령을 DB 관리자에게 부탁하세요'); } await post('/api/db', body()); await refresh(); show(at); good('PostgreSQL 더하기', '지킬 것에 넣었습니다. 변경 기록을 받기 시작했습니다'); }, '.primary')));
 }
 
 // ── 보관하는 곳

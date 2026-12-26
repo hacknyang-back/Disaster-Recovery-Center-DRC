@@ -9,6 +9,7 @@ import (
 	"html/template"
 	"math/big"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -74,7 +75,11 @@ func (a *App) MakePaper(store string) (html string, p paper.Paper, err error) {
 		}
 	}
 	for _, it := range t.Items {
-		p.Items = append(p.Items, paper.Item{ID: it.ID, Name: it.Label(), Kind: it.Kind, Rank: it.Rank})
+		q := paper.Item{ID: it.ID, Name: it.Label(), Kind: it.Kind, Rank: it.Rank}
+		if it.DB != nil {
+			q.Version = it.DB.Version
+		}
+		p.Items = append(p.Items, q)
 	}
 	code, err := encode(p)
 	if err != nil {
@@ -82,7 +87,7 @@ func (a *App) MakePaper(store string) (html string, p paper.Paper, err error) {
 	}
 	var b strings.Builder
 	err = paperPage.Execute(&b, map[string]any{"P": p, "Lines": paper.Lines(p.Password), "QR": template.URL("data:image/png;base64," + base64.StdEncoding.EncodeToString(code.PNG())),
-		"Version": Version})
+		"Version": Version, "DB": slices.IndexFunc(p.Items, func(i paper.Item) bool { return i.Kind == "postgres" }) >= 0})
 	if err != nil {
 		return "", p, err
 	}

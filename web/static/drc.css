@@ -52,3 +52,4 @@
 .drc input.hn-input, .drc-hello input.hn-input { width: 100%; }
 :root[data-skin="dense"] :is(.drc, .drc-hello) { padding: 12px; gap: 12px; }
 .drc > div:empty { display: none; }
+.drc-cmd { margin: 0; padding: 8px 10px; border: 1px solid var(--hn-line, rgba(128, 128, 128, .3)); border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; }

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/core"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/dbrescue"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/drill"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/engine"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/manifest"
@@ -26,6 +27,9 @@ type Options struct {
 	Into   string            // 없는 폴더이거나 빈 폴더
 	Item   string            // 비우면 모두
 	Before time.Time         // 이 시각까지의 사본만. 공격을 받았으면 그 전으로
+	At     time.Time         // DB를 이 시각까지 되돌린다
+	Host   drill.Host        // DB를 켜 볼 칸. 비우면 DB는 받지 않는다
+	PG     string            // PostgreSQL 프로그램 폴더. 비우면 찾는다
 	Say    func(line string) // 지금 하는 일
 }
 
@@ -43,6 +47,11 @@ type Result struct {
 	Bytes    int64            `json:"bytes"`
 	OK       bool             `json:"ok"`
 	Text     string           `json:"text"`
+	DB       *core.DBCompare  `json:"db,omitempty"`
+	Rows     int64            `json:"rows,omitempty"`
+	Replay   float64          `json:"replay,omitempty"` // DB를 켜고 변경 기록을 다시 돌린 시간
+	Start    string           `json:"start,omitempty"`  // DB를 켜는 명령
+	Notes    []string         `json:"notes,omitempty"`
 }
 
 // Run 은 항목을 순위대로 하나씩 되살리고 견준다. 하나가 안 돼도 나머지를 계속한다.
@@ -66,12 +75,7 @@ func Run(ctx context.Context, o Options) (out []Result, err error) {
 	}
 	// 시계가 앞으로 갔을 때 뜬 사본은 언제나 가장 새 것처럼 보인다. 지금보다 뒤의 사본은 다른 것이 없을 때만 쓴다
 	limit := time.Now().Add(5 * time.Minute)
-	truth := map[string]string{}
-	for _, s := range all {
-		if f := s.Tags["for"]; f != "" {
-			truth[f] = s.ID
-		}
-	}
+	truth := drill.Truths(all)
 	last := map[string]engine.Snapshot{}
 	better := func(s, than engine.Snapshot) bool {
 		if than.ID == "" {
@@ -89,7 +93,7 @@ func Run(ctx context.Context, o Options) (out []Result, err error) {
 	var folders []engine.Snapshot
 	for _, s := range all {
 		id := s.Tags["item"]
-		if !core.ValidID(id) || s.Tags["kind"] != "folder" || o.Item != "" && o.Item != id || !o.Before.IsZero() && s.Start.After(o.Before) {
+		if !core.ValidID(id) || s.Tags["kind"] != "folder" && s.Tags["kind"] != "base" || s.Tags["kind"] == "base" && !o.At.IsZero() && !s.Start.Before(o.At) || o.Item != "" && o.Item != id || !o.Before.IsZero() && s.Start.After(o.Before) {
 			continue
 		}
 		if folders = append(folders, s); better(s, last[id]) {
@@ -105,6 +109,9 @@ func Run(ctx context.Context, o Options) (out []Result, err error) {
 			}
 			passed[id] = append(passed[id], fmt.Sprintf("더 새 사본(%s)은 %s 쓰지 않았습니다", core.Stamp(s.Start), why))
 		}
+	}
+	if len(last) == 0 && !o.At.IsZero() {
+		return nil, errors.New("그 시각보다 앞서 뜬 DB 전체 사본이 없습니다. 더 늦은 시각을 고르거나 --at을 빼 보세요")
 	}
 	if len(last) == 0 {
 		return nil, errors.New("되살릴 사본이 없습니다")
@@ -158,7 +165,12 @@ func Run(ctx context.Context, o Options) (out []Result, err error) {
 		if it, ok := info[id]; ok {
 			r.Name = it.Label()
 		}
-		if err := one(ctx, x, into.Path(), notes, lost[id], &r, o.Say); err != nil {
+		do := func() error { return one(ctx, x, into.Path(), notes, lost[id], &r, o.Say) }
+		if s := last[id]; s.Tags["kind"] == "base" {
+			r.Kind = "postgres"
+			do = func() error { return db(ctx, x, into.Path(), all, s, truth[s.ID], &r, o) }
+		}
+		if err := do(); err != nil {
 			if ctx.Err() != nil {
 				return out, ctx.Err()
 			}
@@ -233,6 +245,39 @@ func one(ctx context.Context, x engine.Session, into, notes string, lost error, 
 	}
 	r.Compare = time.Since(t1).Seconds()
 	r.OK, r.Text = core.FilesText(r.Files, r.Missing, t.Head.Scope)
+	return nil
+}
+
+// db 는 DB 하나를 받아 떼어 놓은 칸에서 켜 보고, 원본의 기록과 견준 다음 꺼 둔다.
+func db(ctx context.Context, x engine.Session, into string, all []engine.Snapshot, base engine.Snapshot, truth string, r *Result, o Options) error {
+	if !o.Before.IsZero() { // 그 뒤에 담긴 것은 쓰지 않는다
+		all = slices.DeleteFunc(slices.Clone(all), func(s engine.Snapshot) bool { return s.Start.After(o.Before) })
+	}
+	log, err := drill.PickLog(all, base, o.At)
+	if err != nil {
+		return err
+	}
+	r.Path = filepath.Join(into, folderName(r.Name, r.Item))
+	d, err := engine.NewEmptyDir(r.Path)
+	if err != nil {
+		return err
+	}
+	if truth == "" {
+		return errors.New("백업이 끝까지 되지 않은 사본뿐입니다")
+	}
+	o.Say(fmt.Sprintf("%s: %s 전체 사본과 %s까지의 변경 기록을 받습니다", r.Name, core.Stamp(base.Start), core.Stamp(log.Start)))
+	hidden := []string{}
+	if p := o.Paper.Store.Path; p != "" {
+		hidden = append(hidden, p)
+	}
+	q, err := dbrescue.Restore(ctx, x, dbrescue.Spec{Host: o.Host, Item: r.Item, Into: d, Truth: truth, Base: base, Log: log, At: o.At, Bin: o.PG, Hidden: hidden,
+		Say: func(t string) { o.Say(r.Name + ": " + t) }})
+	r.Fetch, r.Replay, r.Compare, r.Rows, r.Bytes, r.DB, r.Notes, r.Missing = q.Fetch, q.Start+q.Replay, q.Compare, q.Rows, base.Bytes, &q.DB, q.Notes, q.Missing
+	if err != nil {
+		return err
+	}
+	r.AsOf, r.Start = q.AsOf, q.HowToStart()
+	r.OK, r.Text = core.DBText(q.DB, q.Rows, q.AsOf, q.Missing, q.Scope)
 	return nil
 }
 

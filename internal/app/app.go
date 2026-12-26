@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/core"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/drill"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/engine"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/engine/kopia"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/paper"
@@ -103,6 +104,9 @@ func FindEngine() string {
 	}
 	return filepath.Join(programs(), "engine", "kopia")
 }
+
+// LocalHost 는 이 컴퓨터에 시험 칸을 여는 쪽이다. 일꾼 없이 되살릴 때 쓴다.
+func LocalHost() drill.Host { return drill.Host{Plat: local.New(""), Programs: programs()} }
 
 func programs() string {
 	self, err := os.Executable()

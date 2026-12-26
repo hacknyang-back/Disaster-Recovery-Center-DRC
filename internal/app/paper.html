@@ -32,7 +32,8 @@ code, pre { font: 9pt/1.5 "JetBrains Mono", Consolas, monospace; } pre { border:
 <section><h2>3. 노아로 되살리기</h2>
 <ol><li>새 컴퓨터(리눅스)에 노아를 받아 풉니다: <code>https://github.com/hacknyang-back/Disaster-Recovery-Center-DRC/releases</code> (이 종이는 {{.Version}}으로 만들었습니다)</li>
 <li><code>./drc rescue --into 되살릴_새_폴더</code> 를 치고, 묻는 대로 이 종이의 값을 넣습니다. QR을 휴대폰으로 읽어 나온 글을 파일로 옮겼으면 <code>--paper 그_파일</code>을 붙입니다.</li>
-<li>노아가 가장 새 사본을 새 폴더에 되살리고, 백업할 때 적어 둔 기록과 하나씩 견줘 결과를 말합니다. 원래 자리로 옮기는 일은 사람이 합니다.</li></ol></section>
+<li>노아가 가장 새 사본을 새 폴더에 되살리고, 백업할 때 적어 둔 기록과 하나씩 견줘 결과를 말합니다. 원래 자리로 옮기는 일은 사람이 합니다.</li>
+{{if .DB}}<li>DB가 들어 있습니다. 위에 적힌 것과 <b>주 버전이 같은 PostgreSQL</b>을 먼저 깔아 두세요. 정한 시각으로 되돌리려면 <code>--at "2026-12-25 02:59"</code>를 붙입니다(한국 시각). 노아는 되살린 DB를 꺼 두고, 켜는 명령을 알려 줍니다.</li>{{end}}</ol></section>
 
 <section><h2>4. 노아 없이 되살리기 (리눅스 64비트)</h2>
 <p class="small">노아가 없어져도 엔진(Kopia)만으로 꺼낼 수 있습니다. <b>새 컴퓨터나 새로 만든 계정에서 하세요.</b> 여기서는 노아가 하던 이름 확인과 비교를 하지 않습니다. 빈 줄로 나뉜 덩어리마다 한 번에 칩니다. 앞의 것이 안 되면 다음으로 넘어가지 마세요.</p>
@@ -53,6 +54,31 @@ read -rsp '자료 암호 32글자: ' KOPIA_PASSWORD; export KOPIA_PASSWORD; echo
 
 # 끝나면 이 컴퓨터에 남은 열쇠를 지웁니다
 unset KOPIA_PASSWORD AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY; rm -f ~/noah/c*</pre></section>
-
+{{if .DB}}
+<section><h2>노아 없이 PostgreSQL 켜기</h2>
+<p class="small">4번에서 목록에 <code>/항목번호</code>로 나온 것이 DB 전체이고 <code>/항목번호/log</code>로 나온 것이 변경 기록입니다. 둘 다 가장 새 것을 되살려 <code>~/noah/db</code>와 <code>~/noah/log</code>에 둔 다음 칩니다. 관리자(root)가 아닌 계정으로, 위에 적힌 주 버전의 PostgreSQL이 있어야 합니다.</p>
+<pre id="pg">cd ~/noah/db/data && chmod 700 . && D=$(cd ~/noah && pwd)
+# 원본의 설정은 옆에 치워 두고, 이 컴퓨터 안에서만 열리는 설정으로 켭니다
+for f in postgresql.conf postgresql.auto.conf pg_hba.conf; do [ -e $f ] && mv $f $f.origin; done; touch pg_ident.conf
+# 표 공간을 새 자리로 잇고, 다 차지 않은 마지막 조각의 .partial을 뗍니다
+for l in pg_tblspc/*; do [ -L "$l" ] && ln -sfn "../../ts/${l##*/}" "$l"; done
+for f in "$D"/log/wal/*.partial; do [ -e "$f" ] && mv -n "$f" "${f%.partial}"; done
+echo 'local all all trust' > pg_hba.conf && touch recovery.signal
+cat > postgresql.conf &lt;&lt;END
+listen_addresses = ''
+unix_socket_directories = '/tmp'
+port = 5433
+hot_standby = off
+restore_command = 'cp $D/log/wal/%f "%p"'
+recovery_target_action = 'promote'
+END
+# 정한 시각으로 되돌릴 때만 칩니다. 끝까지 되살리려면 건너뜁니다
+#   echo "recovery_target_time = '2026-12-25 02:59:00+09'" >> postgresql.conf
+V=$(cat PG_VERSION); PATH=/usr/lib/postgresql/$V/bin:/usr/pgsql-$V/bin:/usr/local/pgsql/bin:$PATH
+pg_ctl -D . -l ../db.log -t 86400 -w start
+# 변경 기록을 다시 돌리는 동안은 "rejecting"이라고 나옵니다. "accepting"이 나오면 끝난 것입니다
+while pg_isready -h /tmp -p 5433; [ $? = 1 ]; do sleep 2; done
+# 들어가 봅니다: psql -h /tmp -p 5433 -U postgres</pre></section>
+{{end}}
 <section><h2>5. 연락할 사람</h2><table><tr><th>이름과 전화</th><td>&nbsp;<br>&nbsp;</td></tr><tr><th>종이를 둔 곳</th><td>&nbsp;</td></tr></table></section>
 </body></html>

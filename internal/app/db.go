@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -133,7 +134,7 @@ func (a *App) AddDB(ctx context.Context, d core.DBConn, password, name string) (
 	if !c.OK {
 		return "", c, errors.New("먼저 고칠 것이 있습니다")
 	}
-	d.BinDir = c.BinDir
+	d.BinDir, d.Version = c.BinDir, strconv.Itoa(c.info.Server.Major)
 	if sameMachine(d.Host) {
 		d.DataDir = c.info.DataDir
 	}
