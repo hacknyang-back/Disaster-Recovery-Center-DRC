@@ -30,46 +30,55 @@ func (a *App) DrillAt(item, store, snap string, at time.Time) *Job {
 		if err != nil {
 			return nil, err
 		}
-		h := a.plat.Describe()
-		kind := "folder"
-		if it.Kind != "folder" {
-			kind = "db"
-		}
-		d := core.Drill{Target: a.Target().ID, Item: it.ID, Kind: kind, Scope: "full", Start: a.now(), By: "person", Goal: it.Goal,
-			From:      core.From{Store: s.ID, Place: s.Place, Snapshot: snap, OpenedAt: at},
-			Machine:   core.Machine{CPUs: h.CPUs, MemoryMB: h.MemoryMB, OS: h.OS, Link: link(s)},
-			Isolation: core.Isolation{Network: "open", ProdWrite: "unknown"}, Range: it.Scope}
-		d.From.Where = s.Where()
-		t0 := time.Now()
-		run, done := a.spare(ctx, a.path("work"))
-		err = done(a.drill(run, j, it, s, &d))
-		if d.Seconds.Total == 0 {
-			d.Seconds.Total = time.Since(t0).Seconds()
-		}
-		d.End = a.now()
+		sec, err := a.secrets(s)
 		if err != nil {
-			code := problemCode(err)
-			switch {
-			case ctx.Err() != nil:
-				d.Result = core.ResInterrupted
-			case code == core.ProbNoIsolation || code == core.ProbNoSpace || code == "engine_changed":
-				d.Result = core.ResNotRun
-			case code == "corrupt":
-				d.Result = core.ResCorrupt
-			default:
-				d.Result = core.ResFailed
-			}
-			if d.Result != core.ResInterrupted {
-				d.Problems = append([]core.Problem{{Code: code}}, d.Problems...)
-			}
-		} else {
-			d.Result = summary(d)
+			return nil, err
 		}
-		if werr := a.record(core.Evidence{Drill: &d}); err == nil {
-			err = werr
-		}
-		return d, err
+		return a.drillOnce(ctx, j, it, s, snap, at, "person", sec)
 	}})
+}
+
+// drillOnce 는 한 번 되살려 견주고, 어떻게 끝났든 기록장에 적는다.
+func (a *App) drillOnce(ctx context.Context, j *Job, it core.Item, s core.Store, snap string, at time.Time, by string, sec engine.Secrets) (core.Drill, error) {
+	h := a.plat.Describe()
+	kind := "folder"
+	if it.Kind != "folder" {
+		kind = "db"
+	}
+	d := core.Drill{Target: a.Target().ID, Item: it.ID, Kind: kind, Scope: "full", Start: a.now(), By: by, Goal: it.Goal,
+		From:      core.From{Store: s.ID, Place: s.Place, Snapshot: snap, OpenedAt: at},
+		Machine:   core.Machine{CPUs: h.CPUs, MemoryMB: h.MemoryMB, OS: h.OS, Link: link(s)},
+		Isolation: core.Isolation{Network: "open", ProdWrite: "unknown"}, Range: it.Scope}
+	d.From.Where = s.Where()
+	t0 := time.Now()
+	run, done := a.spare(ctx, a.path("work"))
+	err := done(a.drill(run, j, it, s, sec, &d))
+	if d.Seconds.Total == 0 {
+		d.Seconds.Total = time.Since(t0).Seconds()
+	}
+	d.End = a.now()
+	if err != nil {
+		code := problemCode(err)
+		switch {
+		case ctx.Err() != nil:
+			d.Result = core.ResInterrupted
+		case code == core.ProbNoIsolation || code == core.ProbNoSpace || code == "engine_changed":
+			d.Result = core.ResNotRun
+		case code == "corrupt":
+			d.Result = core.ResCorrupt
+		default:
+			d.Result = core.ResFailed
+		}
+		if d.Result != core.ResInterrupted {
+			d.Problems = append([]core.Problem{{Code: code}}, d.Problems...)
+		}
+	} else {
+		d.Result = summary(d)
+	}
+	if werr := a.record(core.Evidence{Drill: &d}); err == nil {
+		err = werr
+	}
+	return d, err
 }
 
 // summary 는 사람이 읽을 한 낱말이다. 판정은 이것이 아니라 수를 보고 다시 계산한다.
@@ -127,11 +136,7 @@ func (a *App) prod(keep string) (hidden, noWrite []string) {
 	return
 }
 
-func (a *App) drill(ctx context.Context, j *Job, it core.Item, s core.Store, d *core.Drill) error {
-	sec, err := a.secrets(s)
-	if err != nil {
-		return err
-	}
+func (a *App) drill(ctx context.Context, j *Job, it core.Item, s core.Store, sec engine.Secrets, d *core.Drill) error {
 	a.step(j, "시험할 사본을 고릅니다")
 	size, log, err := a.pick(ctx, it, s, sec, d)
 	if err != nil {

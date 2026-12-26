@@ -1,0 +1,186 @@
+//go:build linux
+
+package app
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/core"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/paper"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/s3/s3test"
+)
+
+func (w *world) words(p paper.Paper) (id, pw string) {
+	for _, l := range paper.Lines(p.Password) {
+		pw += strings.Join(l, " ") + "\n"
+	}
+	return p.ID[len(p.ID)-4:], pw
+}
+
+func (w *world) restored() core.Exercise {
+	w.t.Helper()
+	for end := time.Now().Add(3 * time.Minute); time.Now().Before(end); time.Sleep(200 * time.Millisecond) {
+		e, _ := w.a.Exercise()
+		if e == nil {
+			w.t.Fatal("훈련이 사라졌다")
+		}
+		if l := e.Steps[3]; l.State == "done" || l.State == "failed" {
+			return *e
+		}
+	}
+	w.t.Fatal("되살리기가 끝나지 않는다")
+	return core.Exercise{}
+}
+
+// 훈련 한 번: 종이의 값만으로 열고, 승인한 내용대로만 되살리고, 끝나면 고칠 수 없게 적는다.
+func TestExercise(t *testing.T) {
+	w := newWorld(t)
+	w.now = time.Now()
+	srv := s3test.New(t, 30, farPrefix)
+	w.ok(w.a.Backup(w.item))
+	far, _ := w.far(srv, true)
+	w.ok(w.a.Copy(far))
+	_, p, err := w.a.MakePaper("")
+	must(t, err)
+	id, pw := w.words(p)
+	must(t, w.a.change(func(q *core.Target) error { q.Items[0].Goal = core.Goal{RPOMin: 60, RTOMin: 30}; return nil }))
+
+	// 이 컴퓨터에 저장된 읽기 열쇠가 없어도 되어야 한다. 종이의 값만 쓴다
+	must(t, w.a.plat.DeleteSecret(far+keyRead+".access"))
+	must(t, w.a.plat.DeleteSecret(far+keyRead+".secret"))
+
+	since := time.Now().Add(-10 * time.Minute)
+	_, err = w.a.StartExercise(false, since)
+	must(t, err)
+	if _, err := w.a.StartExercise(false, since); err == nil {
+		t.Error("훈련을 겹쳐 시작한다")
+	}
+	if _, err := w.a.ChooseExercise(core.Choice{}); err == nil {
+		t.Error("열지 않고 고른다")
+	}
+	for name, v := range map[string][4]string{"종이 번호": {"zzzz", pw, p.AccessKey, p.SecretKey}, "암호": {id, strings.Repeat("a", 32), p.AccessKey, p.SecretKey}, "열쇠": {id, pw, p.AccessKey, "wrong"}} {
+		if w.a.OpenExercise(ctx, v[0], v[1], v[2], v[3]) == nil {
+			t.Errorf("틀린 %s로 열린다", name)
+		}
+	}
+	must(t, w.a.OpenExercise(ctx, id, pw, p.AccessKey, p.SecretKey))
+	e, _ := w.a.Exercise()
+	old := e.Hash()
+	if len(e.Hints) != 0 || !e.Choice.At.IsZero() {
+		t.Errorf("멀쩡한 저장소인데: %+v", e.Hints)
+	}
+	if _, err := w.a.ChooseExercise(core.Choice{Into: t.TempDir()}); err == nil {
+		t.Error("훈련인데 되살릴 자리를 받는다")
+	}
+	time.Sleep(1100 * time.Millisecond)
+	w.now = time.Now()
+	hash, err := w.a.ChooseExercise(core.Choice{At: time.Now().Add(-time.Second)})
+	must(t, err)
+	if hash == old || w.a.ApproveExercise(old) == nil {
+		t.Fatal("바뀌기 전의 것을 승인할 수 있다")
+	}
+	if e, _ := w.a.Exercise(); e.Steps[3].State != "waiting" {
+		t.Fatal("승인하기 전에 되살린다")
+	}
+	must(t, w.a.ApproveExercise(hash))
+	got := w.restored()
+	if l := got.Items; len(l) != 1 || !l[0].OK || l[0].Drill.By != "disaster" || l[0].Drill.From.Place != core.PlaceFar {
+		t.Fatalf("%+v", got.Items)
+	}
+	if b, _ := os.ReadFile(w.a.exercisePath(got.ID)); strings.Contains(string(b), p.SecretKey) || strings.Contains(string(b), p.Password) {
+		t.Fatal("종이의 값이 훈련 기록에 남는다")
+	}
+	if w.a.StepExercise("look", "done", "") == nil {
+		t.Error("앞 단계가 끝나기 전에 넘긴다")
+	}
+	if w.a.StepExercise("forget", "skip", " ") == nil {
+		t.Error("까닭 없이 건너뛴다")
+	}
+	must(t, w.a.StepExercise("forget", "stuck", "목록을 가진 사람이 없다"))
+	must(t, w.a.StepExercise("forget", "done", "0명"))
+	must(t, w.a.StepExercise("look", "done", "주문 화면을 봤다"))
+	if e, _ := w.a.Exercise(); e != nil {
+		t.Fatalf("끝나지 않았다: %+v", e.Steps)
+	}
+	past := w.a.Exercises()
+	if len(past) != 1 || past[0].Result != core.ResOK || !past[0].Sealed {
+		t.Fatalf("%+v", past)
+	}
+	html, csv, err := w.a.Report(got.ID)
+	must(t, err)
+	for _, want := range []string{"모두 되살아났고 모두 같음", "목록을 가진 사람이 없다", "잃은 시간", "다른 장소"} {
+		if !strings.Contains(html, want) || want == "잃은 시간" && !strings.Contains(csv, want) {
+			t.Errorf("보고서에 %q가 없다", want)
+		}
+	}
+	// 사람까지 넣은 시간이 목표를 넘었으면, 기계만 잰 시간이 짧아도 지킨 것이 아니다
+	if c := w.farCell(); c.RTO.State != "met" {
+		t.Errorf("%+v", c.RTO)
+	}
+	must(t, w.a.change(func(q *core.Target) error { q.Items[0].Goal.RTOMin = 5; return nil }))
+	if c := w.farCell(); c.RTO.State != "over" || !strings.Contains(c.RTO.Text, "지난 훈련") {
+		t.Errorf("%+v", c.RTO)
+	}
+	// 뒤에 고치면 드러난다
+	b, err := os.ReadFile(w.a.exercisePath(got.ID))
+	must(t, err)
+	must(t, os.WriteFile(w.a.exercisePath(got.ID), []byte(strings.Replace(string(b), "주문 화면을 봤다", "주문 화면을 봤음", 1)), 0o600))
+	if html, _, _ := w.a.Report(got.ID); !strings.Contains(html, "뒤에 바뀌었습니다") || w.a.Exercises()[0].Sealed {
+		t.Error("고친 기록을 그대로 믿는다")
+	}
+}
+
+// 누가 저장소를 건드렸으면 그 바로 앞을 권하고, 그대로 하면 되살아난다. 도중에 노아가 꺼지면 종이의 값을 다시 물어야 한다.
+func TestExerciseAfterAnAttack(t *testing.T) {
+	w := newWorld(t)
+	w.now = time.Now()
+	srv := s3test.New(t, 30, farPrefix)
+	w.ok(w.a.Backup(w.item))
+	far, _ := w.far(srv, true)
+	w.ok(w.a.Copy(far))
+	_, p, err := w.a.MakePaper("")
+	must(t, err)
+	id, pw := w.words(p)
+	time.Sleep(2100 * time.Millisecond)
+	srv.Wreck(farPrefix)
+	w.now = time.Now()
+	_, err = w.a.StartExercise(true, time.Time{})
+	must(t, err)
+	must(t, w.a.OpenExercise(ctx, id, pw, p.AccessKey, p.SecretKey))
+	e, _ := w.a.Exercise()
+	if len(e.Hints) != 1 || e.Choice.At.IsZero() || !strings.Contains(e.Hints[0].Why, "건드렸습니다") {
+		t.Fatalf("건드린 것을 말하지 않는다: %+v", e.Hints)
+	}
+	if err := w.a.ApproveExercise(e.Hash()); err == nil {
+		t.Fatal("되살릴 자리를 정하지 않았는데 승인된다")
+	}
+	w.stop()
+	w.open()
+	e, open := w.a.Exercise()
+	if e == nil || open {
+		t.Fatal("이어서 할 수 없거나, 종이의 값이 어딘가 남아 있다")
+	}
+	into := t.TempDir()
+	hash, err := w.a.ChooseExercise(core.Choice{At: e.Choice.At, Into: into})
+	must(t, err)
+	must(t, w.a.ApproveExercise(hash))
+	if e, _ := w.a.Exercise(); e.Steps[3].State != "waiting" {
+		t.Fatal("종이의 값이 없는데 시작한다")
+	}
+	must(t, w.a.OpenExercise(ctx, id, pw, p.AccessKey, p.SecretKey))
+	got := w.restored()
+	if l := got.Items[0]; !l.OK || l.Path == "" || !strings.HasPrefix(l.Path, into) {
+		t.Fatalf("%+v", l)
+	}
+	if n, _ := filepath.Glob(filepath.Join(got.Items[0].Path, "*")); len(n) == 0 {
+		t.Error("되살린 폴더가 비었다")
+	}
+	must(t, w.a.StopExercise("여기까지만 한다"))
+	if l := w.a.Exercises(); len(l) != 1 || l[0].Result != core.ResInterrupted || !l[0].Sealed {
+		t.Fatalf("%+v", l)
+	}
+}

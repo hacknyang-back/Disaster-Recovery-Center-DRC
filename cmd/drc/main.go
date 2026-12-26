@@ -57,9 +57,19 @@ const help = `노아(DRC) %s — 되살려 보지 않은 백업은 초록이 아
                                새 폴더에 되살립니다. 있던 것을 덮지 않습니다
   drc restore <DB 항목> [--at "2026-12-25 02:59"] [--to 윗폴더]
                                DB를 그 시각으로 되돌려 새 폴더에 둡니다. 안 적으면 받아 둔 끝까지입니다
+  drc exercise                 재해 훈련의 지금 단계를 봅니다. 순서대로:
+    start [--since "2026-12-25 02:59"] [--real]
+                               시작합니다. --since는 재해가 난 때, --real은 훈련이 아니라 진짜일 때
+    open                       복구 종이의 값을 넣어 저장소를 엽니다
+    choose [--at "…"] [--to 윗폴더] [--db-at "…"]
+                               되살릴 때를 고르고 승인합니다. --to와 --db-at은 진짜일 때만
+    done|skip|stuck|retry <단계> [적을 말]
+    stop <까닭>                도중에 그만둡니다. 기록에 남습니다
+    report [번호] --out <파일> 한 장 보고서(.html)나 표(.csv)를 새 파일에 씁니다
   drc paper --out <파일>       복구 종이를 만듭니다 (암호가 들어 있습니다. 인쇄한 뒤 지우세요)
   drc reset-records            깨져서 읽을 수 없는 기록장을 옆으로 옮기고 새로 시작합니다. 사본은 그대로입니다
-  drc rescue --into <새 폴더>  새 컴퓨터에서 복구 종이만으로 되살립니다
+  drc rescue --into <새 폴더> [--report 보고서.html] [--since "2026-12-25 02:59"]
+                               새 컴퓨터에서 복구 종이만으로 되살립니다
   drc agent                    일꾼을 켭니다 (정해 둔 시각에 백업합니다)
   drc stop                     켜져 있는 일꾼을 끕니다. 하던 백업은 멈춥니다
   drc version
@@ -124,6 +134,7 @@ func run(ctx context.Context, cmd string, args []string) error {
 	sub, to, out := f.String("sub", "", "사본 안의 폴더나 파일 하나"), f.String("to", "", "새 폴더를 만들 윗폴더"), f.String("out", "", "종이를 쓸 파일")
 	at, pg := f.String("at", "", "DB를 되돌릴 시각. 예: 2026-12-25 02:59 (한국 시각)"), f.String("pg", "", "PostgreSQL 프로그램 폴더")
 	far := f.Bool("far", false, "다른 장소의 사본")
+	since, dbAt, realOne, yes := f.String("since", "", "재해가 난 때"), f.String("db-at", "", "진짜 재해: DB를 이 시각까지"), f.Bool("real", false, "훈련이 아니라 진짜 재해"), f.Bool("yes", false, "묻지 않고 승인")
 	name, store := f.String("name", "", "보일 이름"), f.String("store", "", "보관하는 곳 번호")
 	pos, err := parse(f, args)
 	if err != nil {
@@ -281,6 +292,9 @@ func run(ctx context.Context, cmd string, args []string) error {
 			return errors.New("--at은 DB에만 씁니다. 폴더는 사본 번호로 고르세요")
 		}
 		return c.job(ctx, "/api/restore", map[string]any{"item": items[0].ID, "store": *store, "snapshot": arg(1), "sub": *sub, "parent": abs(*to), "at": when}, items[0].Label())
+	case "exercise":
+		q := exerciseArgs{at: *at, since: *since, dbAt: *dbAt, into: abs(*to), real: *realOne, yes: *yes, out: *out}
+		return c.exercise(ctx, pos, q)
 	case "paper":
 		if *out == "" {
 			return errors.New("--out 뒤에 종이를 쓸 파일 이름을 적어 주세요(.html)")
@@ -685,7 +699,7 @@ func moment(s string) (time.Time, error) {
 func rescueCmd(ctx context.Context, f *flag.FlagSet, args []string) error {
 	into, file := f.String("into", "", "되살릴 새 폴더"), f.String("paper", "", "QR에서 나온 글이 든 파일. -면 표준 입력")
 	item, before, eng := f.String("item", "", "항목 하나만"), f.String("before", "", "이 시각까지의 사본만. 예: 2026-12-25 03:00 (한국 시각)"), f.String("engine", app.FindEngine(), "엔진(kopia)의 자리")
-	report := f.String("report", "", "결과를 JSON으로 쓸 새 파일")
+	report, since := f.String("report", "", "결과를 쓸 새 파일. .html이면 한 장 보고서, .csv면 표, 나머지는 JSON"), f.String("since", "", "재해가 난 때. 잃은 시간을 여기서부터 셉니다")
 	at, pg := f.String("at", "", "DB를 이 시각까지 되돌립니다. 예: 2026-12-25 02:59 (한국 시각)"), f.String("pg", "", "PostgreSQL 프로그램 폴더. 안 적으면 찾습니다")
 	if _, err := parse(f, args); err != nil {
 		return err
@@ -706,6 +720,10 @@ func rescueCmd(ctx context.Context, f *flag.FlagSet, args []string) error {
 	if o.At, err = moment(*at); err != nil {
 		return err
 	}
+	broke, err := moment(*since)
+	if err != nil {
+		return err
+	}
 	o.PG = *pg
 	o.Host = app.LocalHost()
 	if o.Paper, err = readPaper(*file); err != nil {
@@ -724,13 +742,19 @@ func rescueCmd(ctx context.Context, f *flag.FlagSet, args []string) error {
 	t0 := time.Now()
 	rs, err := rescue.Run(ctx, o)
 	if *report != "" && len(rs) > 0 {
-		b, _ := json.MarshalIndent(rs, "", " ")
+		b, rerr := rescueReport(*report, o, rs, t0, broke)
+		if rerr != nil {
+			return rerr
+		}
 		w, werr := os.OpenFile(*report, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 		if werr != nil {
 			return werr
 		}
-		_, _ = w.Write(append(b, '\n'))
-		_ = w.Close()
+		_, werr = w.Write(b)
+		if werr = errors.Join(werr, w.Close()); werr != nil {
+			return werr
+		}
+		fmt.Fprintln(out1, "보고서:", *report)
 	}
 	bad := 0
 	for _, r := range rs {

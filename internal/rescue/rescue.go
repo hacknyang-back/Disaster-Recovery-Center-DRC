@@ -53,6 +53,39 @@ type Result struct {
 	Replay   float64          `json:"replay,omitempty"` // DB를 켜고 변경 기록을 다시 돌린 시간
 	Start    string           `json:"start,omitempty"`  // DB를 켜는 명령
 	Notes    []string         `json:"notes,omitempty"`
+	Goal     core.Goal        `json:"goal"`            // 백업할 때 정해 둔 목표. 저장소 안의 기록에서 읽는다
+	Total    float64          `json:"total,omitempty"` // 이 항목을 시작해서 끝낼 때까지
+	Done     time.Time        `json:"done,omitzero"`
+}
+
+// Log 는 결과를 훈련 기록의 한 줄로 바꾼다. 보고서는 이것만 본다.
+func (r Result) Log(from core.From, m core.Machine) core.ItemLog {
+	l := core.ItemLog{Item: r.Item, Name: r.Name, Goal: r.Goal, OK: r.OK, Text: r.Text, Path: r.Path, Run: r.Start, Notes: r.Notes}
+	if r.Snapshot == "" {
+		return l
+	}
+	from.Snapshot, from.AsOf = r.Snapshot, r.AsOf
+	d := core.Drill{Format: core.FormatDrill, Item: r.Item, Kind: "folder", Scope: "full", From: from, Start: r.Done.Add(-time.Duration(r.Total * float64(time.Second))), End: r.Done, By: "disaster", Goal: r.Goal, Machine: m,
+		Isolation: core.Isolation{Network: "open", ProdWrite: "unknown"}, Data: core.DataSize{Files: r.Files.Total, Bytes: r.Bytes, Rows: r.Rows}, Missing: r.Missing,
+		Seconds: core.Seconds{Fetch: r.Fetch, Replay: r.Replay, Compare: r.Compare, Total: r.Total}, Result: core.ResPartial}
+	bad := len(r.Missing) > 0
+	if r.DB != nil {
+		d.Kind, d.DB, d.Data.Files = "db", r.DB, 0
+		bad = bad || r.DB.Mismatch > 0
+	} else {
+		d.Files = &r.Files
+		bad = bad || r.Files.Mismatch+r.Files.Missing > 0
+	}
+	if bad {
+		d.Result = core.ResMismatch
+	} else if r.OK {
+		d.Result = core.ResOK
+	}
+	if r.Fetch > 0 && d.Result != core.ResMismatch { // 받지도 못했으면 쓸 수 있는 것이 아니다. 다르게 나온 것도 그렇다
+		l.Ready = r.Done
+	}
+	l.Drill = &d
+	return l
 }
 
 // Run 은 항목을 순위대로 하나씩 되살리고 견준다. 하나가 안 돼도 나머지를 계속한다.
@@ -173,14 +206,17 @@ func Run(ctx context.Context, o Options) (out []Result, err error) {
 	for _, id := range ids {
 		r := Result{Item: id, Name: id, Kind: "folder", Snapshot: last[id].ID, AsOf: last[id].Start}
 		if it, ok := info[id]; ok {
-			r.Name = it.Label()
+			r.Name, r.Goal = it.Label(), it.Goal
 		}
 		do := func() error { return one(ctx, x, into.Path(), notes, lost[id], &r, o.Say) }
 		if s := last[id]; s.Tags["kind"] == "base" {
 			r.Kind = "postgres"
 			do = func() error { return db(ctx, x, into.Path(), all, s, truth[s.ID], &r, o) }
 		}
-		if err := do(); err != nil {
+		t0 := time.Now()
+		err := do()
+		r.Total, r.Done = time.Since(t0).Seconds(), time.Now().UTC()
+		if err != nil {
 			if ctx.Err() != nil {
 				return out, ctx.Err()
 			}

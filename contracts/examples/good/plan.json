@@ -1,0 +1,72 @@
+{
+ "format": "drc-plan/1",
+ "steps": [
+  {
+   "id": "tell",
+   "title": "재해를 알리고 훈련인지 진짜인지 고른다",
+   "who": "person",
+   "action": "tell",
+   "goal_min": 5
+  },
+  {
+   "id": "open",
+   "title": "복구 종이로 저장소를 연다",
+   "who": "person",
+   "action": "open",
+   "after": [
+    "tell"
+   ],
+   "goal_min": 5
+  },
+  {
+   "id": "choose",
+   "title": "되살릴 때를 고르고 승인한다",
+   "who": "person",
+   "action": "choose",
+   "after": [
+    "open"
+   ],
+   "goal_min": 5
+  },
+  {
+   "id": "restore_i_db",
+   "title": "1순위 주문 DB을(를) 되살려 견준다",
+   "who": "drc",
+   "action": "restore",
+   "item": "i_db",
+   "after": [
+    "choose"
+   ]
+  },
+  {
+   "id": "forget",
+   "title": "지워 달라고 한 사람의 목록을 다시 적용한다",
+   "who": "person",
+   "action": "person",
+   "after": [
+    "restore_i_db"
+   ],
+   "goal_min": 10
+  },
+  {
+   "id": "look",
+   "title": "업무 담당자가 눈으로 본다",
+   "who": "person",
+   "action": "person",
+   "after": [
+    "forget"
+   ],
+   "goal_min": 10
+  },
+  {
+   "id": "report",
+   "title": "보고서를 만든다",
+   "who": "drc",
+   "action": "report",
+   "after": [
+    "look"
+   ],
+   "goal_min": 1
+  }
+ ]
+}

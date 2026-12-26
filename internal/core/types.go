@@ -16,8 +16,9 @@ const (
 	FormatPlan     = "drc-plan/1"
 	FormatPaper    = "drc-paper/1"
 	FormatMarks    = "drc-marks/1"
-	FormatLog      = "drc-log/1"  // 변경 기록 사본의 첫 장
-	FormatDone     = "drc-done/1" // 다른 장소에 남기는 완료 표시
+	FormatLog      = "drc-log/1"      // 변경 기록 사본의 첫 장
+	FormatDone     = "drc-done/1"     // 다른 장소에 남기는 완료 표시
+	FormatExercise = "drc-exercise/1" // 훈련이나 진짜 재해 한 번의 기록
 )
 
 // Target 은 지킬 컴퓨터 한 대다. 비밀은 들어 있지 않다.
@@ -321,7 +322,7 @@ type Check struct {
 	ID     string     `json:"id"`
 	Target string     `json:"target"`
 	Store  string     `json:"store,omitempty"`
-	What   string     `json:"what" enum:"read_part,store_fit,lock_floor,paper,clock,heartbeat,ack,notify,mark,present,ledger"` // 확인한 것의 이름
+	What   string     `json:"what" enum:"read_part,store_fit,lock_floor,paper,clock,heartbeat,ack,notify,mark,present,ledger,exercise"` // 확인한 것의 이름
 	At     time.Time  `json:"at"`
 	Value  CheckValue `json:"value"`
 	Seq    int64      `json:"seq"`
@@ -357,9 +358,17 @@ type CheckValue struct {
 
 	SkewSec int64 `json:"skew_sec,omitempty"` // clock
 
+	Digest string  `json:"digest,omitempty"` // exercise: 훈련 기록 파일의 SHA-256. Run에 그 번호가 있다
+	Took   []Taken `json:"took,omitempty"`   // exercise: 항목마다 재해부터 다시 쓸 수 있을 때까지. 사람이 한 일의 시간도 들어 있다
+
 	Run    string `json:"run,omitempty"`    // ack
 	Reason string `json:"reason,omitempty"` // ack: 사람이 적은 까닭. read_part: 읽지 못한 오류의 이름. ledger: 기록이 빠진 까닭
 	By     string `json:"by,omitempty"`
+}
+
+type Taken struct {
+	Item    string  `json:"item"`
+	Seconds float64 `json:"seconds"`
 }
 
 type FitLine struct {

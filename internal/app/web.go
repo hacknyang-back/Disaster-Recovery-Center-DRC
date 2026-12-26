@@ -202,7 +202,10 @@ type State struct {
 	SameDisk map[string]string   `json:"same_disk"`
 	Free     map[string]int64    `json:"free"`
 	Home     string              `json:"home"`
-	Broken   bool                `json:"broken,omitempty"` // 기록장이 깨져 새로 시작해야 한다
+	Broken   bool                `json:"broken,omitempty"`   // 기록장이 깨져 새로 시작해야 한다
+	Exercise *core.Exercise      `json:"exercise,omitempty"` // 하고 있는 훈련
+	Opened   bool                `json:"opened,omitempty"`   // 종이의 값을 아직 갖고 있다. 노아가 꺼졌다 켜지면 다시 쳐야 한다
+	Approve  string              `json:"approve,omitempty"`  // 승인하면 묶일 해시
 }
 
 func tail[T any](s []T, n int) []T { return slices.Clone(s[max(0, len(s)-n):]) }
@@ -211,6 +214,9 @@ func (a *App) State() State {
 	t := a.Target()
 	s := State{Version: Version, Now: a.now().UTC(), Target: t, Verdict: a.Verdict(), Jobs: []Job{}, Done: []Job{}, Runs: []core.Run{}, Drills: []core.Drill{}, Checks: []core.Check{},
 		Suggest: map[string][]string{}, Next: map[string]string{}, SameDisk: map[string]string{}, Free: map[string]int64{}}
+	if s.Exercise, s.Opened = a.Exercise(); s.Exercise != nil {
+		s.Approve = s.Exercise.Hash()
+	}
 	a.mu.Lock()
 	s.Broken = a.broken()
 	a.mu.Unlock()
@@ -558,6 +564,72 @@ func (a *App) api() http.Handler {
 		}
 		n, err := a.OpenByPaper(r.Context(), q.ID, q.Password, q.Access, q.Secret)
 		return map[string]int{"copies": n}, err
+	})
+	on("GET /api/plan", func(*http.Request) (any, error) {
+		p, lacks := a.Plan()
+		return map[string]any{"plan": p, "lacks": lacks, "basic": core.DefaultPlan(a.Target())}, nil
+	})
+	on("POST /api/plan", func(r *http.Request) (any, error) {
+		var q struct{ Steps []core.Step }
+		if err := body(r, &q); err != nil {
+			return nil, err
+		}
+		return ok, a.SetPlan(core.Plan{Steps: q.Steps})
+	})
+	on("GET /api/exercises", func(*http.Request) (any, error) { return a.Exercises(), nil })
+	on("GET /api/exercise/report", func(r *http.Request) (any, error) {
+		html, csv, err := a.Report(r.URL.Query().Get("id"))
+		return map[string]string{"html": html, "csv": csv}, err
+	})
+	on("POST /api/exercise/start", func(r *http.Request) (any, error) {
+		var q struct {
+			Real  bool
+			Since time.Time
+		}
+		if err := body(r, &q); err != nil {
+			return nil, err
+		}
+		e, err := a.StartExercise(q.Real, q.Since)
+		return map[string]string{"id": e.ID}, err
+	})
+	on("POST /api/exercise/open", func(r *http.Request) (any, error) {
+		var q struct{ ID, Password, Access, Secret string }
+		if err := body(r, &q); err != nil {
+			return nil, err
+		}
+		return ok, a.OpenExercise(r.Context(), q.ID, q.Password, q.Access, q.Secret)
+	})
+	on("POST /api/exercise/choose", func(r *http.Request) (any, error) {
+		var q struct {
+			At, DBAt time.Time
+			Into     string
+		}
+		if err := body(r, &q); err != nil {
+			return nil, err
+		}
+		h, err := a.ChooseExercise(core.Choice{At: q.At, DBAt: q.DBAt, Into: q.Into})
+		return map[string]string{"hash": h}, err
+	})
+	on("POST /api/exercise/approve", func(r *http.Request) (any, error) {
+		var q struct{ Hash string }
+		if err := body(r, &q); err != nil {
+			return nil, err
+		}
+		return ok, a.ApproveExercise(q.Hash)
+	})
+	on("POST /api/exercise/step", func(r *http.Request) (any, error) {
+		var q struct{ Step, Do, Note string }
+		if err := body(r, &q); err != nil {
+			return nil, err
+		}
+		return ok, a.StepExercise(q.Step, q.Do, q.Note)
+	})
+	on("POST /api/exercise/stop", func(r *http.Request) (any, error) {
+		var q struct{ Note string }
+		if err := body(r, &q); err != nil {
+			return nil, err
+		}
+		return ok, a.StopExercise(q.Note)
 	})
 	on("POST /api/own/ticket", func(*http.Request) (any, error) { // 유닉스 소켓으로만 된다
 		a.mu.Lock()

@@ -1,0 +1,72 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "additionalProperties": false,
+ "properties": {
+  "format": {
+   "const": "drc-plan/1"
+  },
+  "steps": {
+   "items": {
+    "additionalProperties": false,
+    "properties": {
+     "action": {
+      "enum": [
+       "tell",
+       "open",
+       "choose",
+       "restore",
+       "person",
+       "report"
+      ],
+      "type": "string"
+     },
+     "after": {
+      "items": {
+       "type": "string"
+      },
+      "type": [
+       "array",
+       "null"
+      ]
+     },
+     "goal_min": {
+      "type": "integer"
+     },
+     "id": {
+      "type": "string"
+     },
+     "item": {
+      "type": "string"
+     },
+     "title": {
+      "type": "string"
+     },
+     "who": {
+      "enum": [
+       "person",
+       "drc"
+      ],
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "title",
+     "who",
+     "action"
+    ],
+    "type": "object"
+   },
+   "type": [
+    "array",
+    "null"
+   ]
+  }
+ },
+ "required": [
+  "format",
+  "steps"
+ ],
+ "title": "drc-plan/1",
+ "type": "object"
+}

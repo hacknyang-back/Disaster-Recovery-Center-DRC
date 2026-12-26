@@ -377,7 +377,7 @@ func (b *book) cell(it Item, s Store) Cell {
 		add(Reason{Due, "late", c.OnTime.Text, nil})
 	}
 	c.RPO = b.rpo(it, s, backups, c.Newest)
-	c.RTO = b.rto(it, full)
+	c.RTO = b.rto(it, s, full)
 
 	for i := range c.Reasons { // 같은 내용은 한 번만 저장하므로, 깨진 저장소에 다시 백업해도 깨진 조각을 그대로 쓴다
 		if r := &c.Reasons[i]; r.Code == "corrupt" && r.State == Fail && s.Place == PlaceOffice {
@@ -798,6 +798,24 @@ func FilesText(f FileCompare, missing []string, scope Scope) (ok bool, text stri
 	return
 }
 
+// DrillText 는 되살려 본 결과를 한 줄로 말한다.
+func DrillText(d Drill) string {
+	switch {
+	case d.Result != ResOK && d.Result != ResPartial && d.Result != ResMismatch:
+		if d.Result == ResInterrupted {
+			return "도중에 끊겼습니다"
+		}
+		return "되살리지 못했습니다: " + drillFailText(d)
+	case d.Files != nil:
+		_, s := FilesText(*d.Files, d.Missing, d.Range)
+		return s
+	case d.DB != nil:
+		_, s := DBText(*d.DB, d.Data.Rows, d.From.AsOf, d.Missing, d.Range)
+		return s
+	}
+	return "견준 기록이 없습니다"
+}
+
 // DBText 는 되살린 DB의 결과를 한 줄로 말한다. 모든 표의 내용이 같을 때만 ok다.
 func DBText(m DBCompare, rows int64, asOf time.Time, missing []string, scope Scope) (ok bool, text string) {
 	var rs []Reason
@@ -942,7 +960,7 @@ func fixInterval(room time.Duration, it Item) string {
 	return "백업과 복사에 걸리는 시간이 목표보다 깁니다. 지킬 것을 나누거나 목표를 다시 정하세요"
 }
 
-func (b *book) rto(it Item, full []Drill) Axis {
+func (b *book) rto(it Item, s Store, full []Drill) Axis {
 	var d *Drill
 	for i := len(full) - 1; i >= 0; i-- {
 		if full[i].Result == ResOK || full[i].Result == ResPartial {
@@ -956,8 +974,16 @@ func (b *book) rto(it Item, full []Drill) Axis {
 		}
 		return Axis{"unknown", "되살려 본 적이 없어 걸리는 시간을 모릅니다", ""}
 	}
-	took := time.Duration(d.Seconds.Total * float64(time.Second))
-	return RTOAxis(it.Goal, took)
+	a := RTOAxis(it.Goal, time.Duration(d.Seconds.Total*float64(time.Second)))
+	if c := b.lastCheck("exercise", s.ID); c != nil && a.State == "met" { // 기계만 잰 시간은 목표 안이어도, 사람까지 한 훈련이 넘겼으면 넘긴 것이다. 다시 훈련해야 풀린다
+		for _, k := range c.Value.Took {
+			if e := RTOAxis(it.Goal, time.Duration(k.Seconds*float64(time.Second))); k.Item == it.ID && e.State == "over" {
+				e.Text = "지난 훈련에서 " + e.Text
+				return e
+			}
+		}
+	}
+	return a
 }
 
 // RTOAxis 는 걸린 시간을 목표와 견준다. 보고서도 이것을 쓴다.

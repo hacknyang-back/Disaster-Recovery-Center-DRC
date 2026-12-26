@@ -45,6 +45,9 @@
     "confirmed": {
      "type": "boolean"
     },
+    "digest": {
+     "type": "string"
+    },
     "engine_only": {
      "type": "boolean"
     },
@@ -142,6 +145,28 @@
     "skew_sec": {
      "type": "integer"
     },
+    "took": {
+     "items": {
+      "additionalProperties": false,
+      "properties": {
+       "item": {
+        "type": "string"
+       },
+       "seconds": {
+        "type": "number"
+       }
+      },
+      "required": [
+       "item",
+       "seconds"
+      ],
+      "type": "object"
+     },
+     "type": [
+      "array",
+      "null"
+     ]
+    },
     "unextended": {
      "type": "integer"
     },
@@ -168,7 +193,8 @@
     "notify",
     "mark",
     "present",
-    "ledger"
+    "ledger",
+    "exercise"
    ],
    "type": "string"
   }

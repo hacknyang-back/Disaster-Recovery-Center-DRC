@@ -18,4 +18,6 @@ var Types = map[string]any{
 	core.FormatCheck:    core.Check{},
 	core.FormatManifest: core.ManifestHead{},
 	core.FormatDone:     core.Done{},
+	core.FormatPlan:     core.Plan{},
+	core.FormatExercise: core.Exercise{},
 }
