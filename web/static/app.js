@@ -208,11 +208,12 @@ function stores(box) {
 
 // ── 복구 종이
 function paper(box) {
-  const p = state.verdict.paper, made = !!state.target.paper_id, sheet = h('div.drc-stack'), test = h('div.drc-stack');
+  const now = h('div.drc-row'), tellNow = () => { const p = state.verdict.paper; now.replaceChildren(h('p.grow', plain(p.text)), badge(AXIS[p.state] || 'gray', { ok: '확인함', late: '다시 볼 때', none: '없음' }[p.state] || '확인 전')); };
+  const made = !!state.target.paper_id, sheet = h('div.drc-stack'), test = h('div.drc-stack');
   const make = button(made ? '새 종이 만들기' : '복구 종이 만들기', async () => {
     if (made && !confirm('새 종이를 만들면 전의 종이를 확인한 기록은 효력이 없어집니다. 계속할까요?')) return;
     const r = await post('/api/paper'), f = h('iframe.drc-paper', { title: '복구 종이', sandbox: 'allow-same-origin allow-modals', srcdoc: r.html });
-    sheet.replaceChildren(h('div.drc-row', button('인쇄', async () => { f.contentWindow.focus(); f.contentWindow.print(); }, '.primary'), h('span.drc-note', '암호가 보입니다. 두 장 인쇄한 다음 이 화면을 떠나면 사라집니다.')), f); await refresh(false);
+    sheet.replaceChildren(h('div.drc-row', button('인쇄', async () => { f.contentWindow.focus(); f.contentWindow.print(); }, '.primary'), h('span.drc-note', '암호가 보입니다. 두 장 인쇄한 다음 이 화면을 떠나면 사라집니다.')), f); await refresh(false); tellNow();
     confirmBox();
   }, made ? '' : '.primary');
   async function confirmBox() {
@@ -221,8 +222,9 @@ function paper(box) {
     test.replaceChildren(h('div.drc-cols', panel('1. 인쇄가 제대로 됐나요', h('p.drc-note', '종이를 보고 네 글자씩 쳐 주세요.'), field(nth(x[0]), a), field(nth(x[1]), b), h('div.drc-row', button('확인', () => post('/api/paper/confirm', { first: a.value, second: b.value }).then(refresh).then(() => good('종이 확인', '글자가 맞습니다. 이제 종이로 열어 보세요'), e => confirmBox().then(() => { throw e; }))))),
       panel('2. 종이만 보고 정말 열리나요', h('p.drc-note', '이 컴퓨터에 저장된 암호를 쓰지 않고, 지금 친 글자만으로 열어 봅니다.'), field('자료 암호 1줄 (확인 글자까지)', pw[0]), field('자료 암호 2줄 (확인 글자까지)', pw[1]), far ? [field('열쇠 이름', acc), field('열쇠 비밀값', sec)] : null, h('div.drc-row', button('종이로 열어 보기', () => post('/api/paper/open', { password: pw.map(e => e.value).join(' '), access: acc.value, secret: sec.value }).then(async r => { await refresh(); show(at); good('종이로 열어 보기', `열렸습니다. 사본 ${num(r.copies)}개가 보입니다`); }), '.primary')))));
   }
+  tellNow();
   box.append(h('div.drc', head('복구 종이', '컴퓨터가 사라져도 이 종이와 사본만 있으면 되살립니다.', ask('paper')), out,
-    panel('', h('div.drc-row', h('p.grow', plain(p.text)), badge(AXIS[p.state] || 'gray', { ok: '확인함', late: '다시 볼 때', none: '없음' }[p.state] || '확인 전')), h('p', '이 종이의 암호를 잃으면 노아를 만든 사람도 자료를 살리지 못합니다.'), h('div.drc-row', make)), sheet, test));
+    panel('', now, h('p', '이 종이의 암호를 잃으면 노아를 만든 사람도 자료를 살리지 못합니다.'), h('div.drc-row', make)), sheet, test));
   if (made) confirmBox().catch(e => fail('복구 종이', e));
 }
 
