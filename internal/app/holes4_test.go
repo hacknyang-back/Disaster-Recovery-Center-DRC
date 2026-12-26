@@ -261,3 +261,51 @@ func (s futureSes) List(c context.Context) ([]engine.Snapshot, error) {
 	slices.SortStableFunc(all, func(a, b engine.Snapshot) int { return a.Start.Compare(b.Start) })
 	return all, err
 }
+
+// S1 읽힘(특수 파일 때문에 일부만), S2 읽힘 → 시험에서 깨짐, S3부터 파일 하나를 못 읽음
+func TestLastGoodWhenNewestReadableBroke(t *testing.T) {
+	w := newWorld(t)
+	must(t, syscall.Mkfifo(filepath.Join(w.src, "pipe"), 0o644))
+	s1 := w.backup()
+	w.drill()
+	put(t, w.src, map[string]string{"b.txt": "둘째"})
+	s2 := w.backup()
+	bad := w.drill()
+	f := *bad.Files
+	f.HashEqual--
+	f.Mismatch++
+	bad.ID, bad.Seq, bad.Result, bad.Files, bad.Start, bad.End = "", 0, core.ResMismatch, &f, w.now, w.now
+	must(t, w.a.record(core.Evidence{Drill: &bad}))
+	must(t, os.Chmod(filepath.Join(w.src, "계약서.txt"), 0))
+	w.backup()
+	w.drill()
+	r := w.backup()
+	w.check("다 읽은 가장 새 사본이 깨짐", r, s1.Snapshot, w.fake(map[int]string{0: s1.Snapshot, 1: s2.Snapshot}))
+}
+
+func TestNewerFailureIsNotForgotten(t *testing.T) {
+	w := newWorld(t)
+	w.backup()
+	ok1 := w.drill()
+	put(t, w.src, map[string]string{"b.txt": "둘째"})
+	w.backup()
+	bad := w.drill()
+	add := func(d core.Drill, res string, zero bool) {
+		d.ID, d.Seq, d.Result, d.Start, d.End = "", 0, res, w.now, w.now
+		if zero {
+			d.From.Snapshot, d.From.AsOf, d.Files = "", time.Time{}, nil
+			d.Problems = []core.Problem{{Code: core.ProbUnreachable}}
+		}
+		must(t, w.a.record(core.Evidence{Drill: &d}))
+	}
+	add(bad, core.ResMismatch, false)
+	add(ok1, core.ResOK, false)
+	if !w.a.lastFailed(w.item, w.office()) {
+		t.Fatal("더 옛 사본의 성공이 실패를 지웠다")
+	}
+	add(bad, core.ResFailed, true) // 디스크에 닿지 않아 실패
+	add(ok1, core.ResOK, false)
+	if !w.a.lastFailed(w.item, w.office()) {
+		t.Error("더 새 사본의 실패를 잊었다")
+	}
+}

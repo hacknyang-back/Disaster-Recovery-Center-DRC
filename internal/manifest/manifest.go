@@ -245,6 +245,10 @@ func Build(ctx context.Context, root string, head core.ManifestHead, o Options) 
 	was := map[int]string{} // 크기와 시각이 그대로인데 다시 읽는 파일의 지난 해시
 	err = walk(root, head.Scope, o.LiveDBs, func(rel, abs string, i fs.FileInfo, err error) {
 		if err != nil {
+			if n := len(t.Entries); n > 0 && t.Entries[n-1].Type == "d" && Name(t.Entries[n-1]) == rel { // 폴더는 보이는데 안을 읽지 못한다. 한 번만 센다
+				t.Entries[n-1].Why = WhyUnreadable
+				return
+			}
 			t.Entries = append(t.Entries, Entry{Path: strings.ToValidUTF8(rel, "?"), Type: "f", Why: WhyUnreadable})
 			return
 		}

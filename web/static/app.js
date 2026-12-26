@@ -43,7 +43,8 @@ const out = h('div', { 'aria-live': 'polite' });
 const tell = (...n) => { out.replaceChildren(...n); if (n.length) out.scrollIntoView({ block: 'nearest' }); };
 const fail = (title, e) => tell(HN.result({ status: 'failed', title, reason: plain(e.message + (e.detail ? ` (자세히: ${String(e.detail).slice(0, 600)})` : '')) }));
 /** 확인된 것만 초록으로 알린다. 일부만 되었거나 원본과 다르면 노랑이다 */
-const told = (ok, title, text) => tell(HN.result(ok ? { status: 'success', title, observed: text } : { status: 'unverified', title, reason: text }));
+/** 모두 같을 때만 초록, 다르면 빨강, 나머지는 노랑 */
+const told = (res, title, text) => tell(HN.result(res === 'ok' ? { status: 'success', title, observed: text } : { status: res === 'mismatch' ? 'failed' : 'unverified', title, reason: text }));
 const good = (title, observed) => tell(HN.result({ status: 'success', title, observed }));
 const field = (name, input, note) => h('label.drc-label', name, input, note ? h('span.drc-note', note) : null);
 const input = (value = '', o = {}) => { const e = h('input.hn-input', { type: 'text', autocomplete: 'off', spellcheck: 'false', ...o }); e.value = value; return e; };
@@ -82,8 +83,8 @@ async function follow(j, title, done) {
     return done ? done(r) : good(title, '끝났습니다');
   }
 }
-const backupNow = it => post('/api/backup', { item: it.id }).then(j => follow(j, '백업', r => told(r.result.result === 'ok', '백업', `${when(r.result.as_of)} 사본, 파일 ${num(r.result.files)}개. ${r.result.result === 'ok' ? '' : '비교하지 못할 파일이 있습니다. '}되살려 보기 전에는 "모름"입니다`)));
-const drillNow = (it, store, snapshot) => post('/api/drill', { item: it.id, store, snapshot }).then(j => follow(j, '되살려 보기', r => { const f = r.result.files || {}; told(r.result.result === 'ok', '되살려 보기', `파일 ${num(f.total)}개 가운데 ${num(f.hash_equal)}개의 내용이 원본 기록과 같음. ${span(r.result.seconds.total)} 걸림`); }));
+const backupNow = it => post('/api/backup', { item: it.id }).then(j => follow(j, '백업', r => told(r.result.result, '백업', `${when(r.result.as_of)} 사본, 파일 ${num(r.result.files)}개. ${r.result.result === 'ok' ? '' : '비교하지 못할 파일이 있습니다. '}되살려 보기 전에는 "모름"입니다`)));
+const drillNow = (it, store, snapshot) => post('/api/drill', { item: it.id, store, snapshot }).then(j => follow(j, '되살려 보기', r => { const f = r.result.files || {}; told(r.result.result, '되살려 보기', `파일 ${num(f.total)}개 가운데 ${num(f.hash_equal)}개의 내용이 원본 기록과 같음. ${span(r.result.seconds.total)} 걸림`); }));
 
 // ── 처음 시작
 function hello(box) {
@@ -93,7 +94,7 @@ function hello(box) {
     if (!where.value) { where.focus(); throw new Error('보관할 곳을 골라 주세요'); }
     const j = await post('/api/setup', { folder: what.value, store: where.value });
     await refresh(); location.hash = '#/home'; show(at);
-    await follow(j, '첫 백업', r => told(r.result.result === 'ok', '첫 백업', r.result.result === 'ok' ? '끝났습니다. 이제 되살려 보고 원본과 견줍니다' : '끝났지만 담지 못했거나 도중에 바뀐 파일이 있습니다. 이제 되살려 보고 원본과 견줍니다'));
+    await follow(j, '첫 백업', r => told(r.result.result, '첫 백업', r.result.result === 'ok' ? '끝났습니다. 이제 되살려 보고 원본과 견줍니다' : '끝났지만 담지 못했거나 도중에 바뀐 파일이 있습니다. 이제 되살려 보고 원본과 견줍니다'));
   }, '.primary');
   box.append(h('div.drc-hello', h('div.top', h('img.face', { src: '/img/noah.webp', alt: '노아: 선장 모자를 쓰고 방주를 든 고양이', width: '120', height: '120' }), h('div', h('h1.hn-h1', '안녕하세요, 노아입니다'), h('p.hn-lead', '자료를 백업하고, 정말 되살아나는지 되살려 봅니다. 둘만 고르면 시작합니다.'))), out,
     h('section.hn-panel', h('div.hn-panel-body', h('div.drc-stack', h('h2', { class: 'drc-row' }, h('span', h('span.drc-num', '1'), '무엇을 지킬까요?')), what.el))),
@@ -145,7 +146,7 @@ function restore(box) {
   if (!state.target.items.length) return box.append(h('div.drc', head('되살리기'), HN.block('empty', { title: '아직 지키는 것이 없습니다' })));
   async function browse(snap, dir = '') {
     const r = await get('/api/files?' + q({ item: pick.value, store: store.value, snapshot: snap.id, dir })), to = input(state.home, { class: 'drc-path' });
-    const go = sub => post('/api/restore', { item: pick.value, store: store.value, snapshot: snap.id, sub, parent: to.value.trim() }).then(j => follow(j, '되살리기', x => told(x.result.ok, '되살리기', `${plain(x.result.path)} 에 두었습니다. ${plain(x.result.text)}`)));
+    const go = sub => post('/api/restore', { item: pick.value, store: store.value, snapshot: snap.id, sub, parent: to.value.trim() }).then(j => follow(j, '되살리기', x => told(x.result.ok ? 'ok' : x.result.files?.mismatch || x.result.files?.missing ? 'mismatch' : '', '되살리기', `${plain(x.result.path)} 에 두었습니다. ${plain(x.result.text)}`)));
     files.replaceChildren(panel(`${when(snap.as_of)} 사본 ${dir ? '· ' + plain(dir) : ''}`, field('되살릴 곳 (이 안에 새 폴더를 만듭니다. 있던 파일은 덮지 않습니다)', to),
       h('div.drc-row', button(dir ? '이 폴더 되살리기' : '전부 되살리기', () => go(dir), '.primary'), dir ? button('윗폴더로', () => browse(snap, dir.includes('/') ? dir.slice(0, dir.lastIndexOf('/')) : '')) : null),
       h('div.hn-table-wrap', h('table.hn-table', h('thead', h('tr', h('th', '이름'), h('th.num', '크기'), h('th', '바뀐 때'), h('th', ''))), h('tbody', r.files.map(f => { const path = dir ? dir + '/' + f.name : f.name; return h('tr', h('td', f.dir ? h('button.hn-btn.ghost', { type: 'button', onclick: () => browse(snap, path).catch(e => fail('폴더 열기', e)) }, icon('box'), ' ' + plain(f.name)) : plain(f.name)), h('td.num', f.dir ? '' : size(f.size)), h('td', f.dir ? '' : when(f.mod)), h('td', button('되살리기', () => go(path)))); })))),
@@ -204,7 +205,7 @@ function stores(box) {
       h('dl.drc-axes', s.kind === 'folder' ? [h('dt', '남은 자리'), h('dd', state.free[s.id] != null ? size(state.free[s.id]) : '알 수 없음(뽑혀 있나요?)')] : null, state.verdict.locks[s.id] ? [h('dt', '잠금'), h('dd', plain(state.verdict.locks[s.id].text))] : null,
         s.place === 'office' ? [h('dt', '자료 읽어 보기'), h('dd', last.length ? `${when(last[0].at)}에 ${(last[0].value.part || 0) + 1}번째 묶음(모두 ${last[0].value.of}묶음)을 읽음. ${bad ? '깨진 것이 있습니다' : '깨진 것 없음'}` : '아직 하지 않았습니다. 날마다 1/30씩 읽습니다')] : null),
       state.same_disk[s.id] ? h('p', badge('yellow', '같은 디스크'), ' 원본과 같은 디스크에 있습니다. 디스크가 고장 나면 함께 사라집니다. 다른 디스크를 쓰세요.') : null,
-      s.place === 'office' ? h('div.drc-row', button('지금 한 묶음 읽어 보기', () => post('/api/read', { store: s.id }).then(j => follow(j, '자료 읽어 보기', r => good('자료 읽어 보기', `자료 조각 ${num(r.result.Checked)}개를 끝까지 읽었습니다`))))) : null,
+      s.place === 'office' ? h('div.drc-row', button('지금 한 묶음 읽어 보기', () => post('/api/read', { store: s.id }).then(j => follow(j, '자료 읽어 보기', r => told(r.result.Bad ? 'mismatch' : 'ok', '자료 읽어 보기', r.result.Bad ? `자료 조각 ${num(r.result.Checked)}개 가운데 ${num(r.result.Bad)}개가 깨졌습니다` : `자료 조각 ${num(r.result.Checked)}개를 끝까지 읽었습니다`))))) : null,
       s.place === 'office' ? h('details', h('summary', '보관할 곳 바꾸기'), h('div.drc-stack', h('p.drc-note', '디스크가 고장 났거나 새 디스크로 옮길 때 씁니다. 옛 폴더는 지우지 않고 그대로 둡니다. 새 곳에 처음부터 다시 백업하고, 복구 종이도 다시 만들어야 합니다.'), to.el, h('div.drc-row', button('새 곳으로 바꾸기', () => { if (!to.value) { to.focus(); throw new Error('새 폴더를 골라 주세요'); } return post('/api/office/move', { path: to.value }).then(refresh).then(() => { show(at); good('보관할 곳', '바꿨습니다. 백업하고 복구 종이를 다시 만드세요'); }); })))) : null); }),
     !office() ? panel('가까운 곳 정하기', add.el, h('div.drc-row', button('여기에 보관', () => post('/api/office', { path: add.value }).then(refresh).then(() => { show(at); good('보관할 곳', '만들었습니다'); }), '.primary'))) : null,
     !l.some(s => s.place === 'far') ? panel('다른 장소', h('p', '아직 다른 장소에 보관한 사본이 없습니다. 불이 나거나 컴퓨터를 통째로 잃으면 가까운 사본도 함께 사라집니다.'), h('p.drc-note', '인터넷 너머의 잠긴 저장소에 복사하는 기능은 0.4에서 나옵니다. 그때까지는 외장 디스크를 하나 더 두고 번갈아 다른 건물에 두는 것을 권합니다.')) : null));

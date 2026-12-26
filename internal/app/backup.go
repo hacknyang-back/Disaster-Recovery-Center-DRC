@@ -254,7 +254,9 @@ func (a *App) lastFailed(item, store string) bool {
 		if d := e.Drill; d != nil && d.Item == item && d.From.Store == store {
 			switch t := core.Truth(*d); {
 			case len(t) > 0 && t[0].State == core.Fail:
-				failed = d
+				if failed == nil || !d.From.AsOf.Before(failed.From.AsOf) {
+					failed = d
+				}
 			case len(t) > 0 && t[0].State == core.Unknown, failed != nil && d.From.AsOf.Before(failed.From.AsOf):
 			default:
 				failed = nil
@@ -267,13 +269,14 @@ func (a *App) lastFailed(item, store string) bool {
 // tested 는 정리할 때 언제나 남길 사본이다: 지금 초록의 근거와, 항목마다 끝까지 되살려 봐서 모두 같았던 것 가운데 가장 새 것.
 // 뒤의 것은 마지막 시험이 "일부만"이어도 남긴다. 읽지 못하게 된 파일은 그 사본에만 들어 있을 수 있다.
 // 못 읽은 파일 없이 뜬 가장 새 사본과, 우리 기록에 없는 온전한 사본도 남긴다. 기록장을 새로 시작한 뒤에는 무엇이 귀한지 모른다.
+// 다 읽은 가장 새 사본이 되살려 보니 깨져 있었으면, 깨졌다고 드러나지 않은 가장 새 것도 함께 남긴다.
 // 지금 저장소에 있는 것(all)만 본다. 다른 디스크에 있는 사본을 믿고 이 디스크의 것을 지우면 안 된다.
 func (a *App) tested(all []engine.Snapshot) (out []string) {
 	there, known := map[string]bool{}, map[string]bool{}
 	for _, q := range all {
 		there[q.ID] = true
 	}
-	last, read := map[string]core.Drill{}, map[string]string{}
+	last, read := map[string]core.Drill{}, map[string][]string{}
 	for _, e := range a.Evidence() {
 		if d := e.Drill; d != nil && d.Scope == "full" {
 			if t := core.Truth(*d); len(t) == 0 || t[0].State != core.Unknown { // 끊긴 시험은 앞의 결과를 지우지 않는다
@@ -283,7 +286,7 @@ func (a *App) tested(all []engine.Snapshot) (out []string) {
 		if r := e.Run; r != nil && r.Job == "backup" && r.Snapshot != "" {
 			known[r.Snapshot] = true
 			if there[r.Snapshot] && !slices.ContainsFunc(r.Problems, func(p core.Problem) bool { return p.Code == core.ProbUnreadable || p.Code == core.ProbMustMissing }) {
-				read[r.Item] = r.Snapshot
+				read[r.Item] = append(read[r.Item], r.Snapshot)
 			}
 		}
 	}
@@ -296,8 +299,14 @@ func (a *App) tested(all []engine.Snapshot) (out []string) {
 	for _, f := range best {
 		out = append(out, f.Snapshot)
 	}
-	for _, id := range read {
-		out = append(out, id)
+	for _, ids := range read {
+		out = append(out, ids[len(ids)-1])
+		for i := len(ids) - 1; i >= 0; i-- {
+			if t := core.Truth(last[ids[i]]); last[ids[i]].ID == "" || len(t) == 0 || t[0].State != core.Fail {
+				out = append(out, ids[i])
+				break
+			}
+		}
 	}
 	for _, q := range whole(all, "") {
 		if !known[q.ID] {
