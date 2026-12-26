@@ -1,0 +1,73 @@
+# Windows 자리의 시험. VSS, 서비스, 권한, 가상 디스크, 설치는 모두 여기(일회용 Windows)에서만 한다.
+# 리눅스 시험도 함께 돌려, 공통에서 고친 것이 리눅스를 깨지 않았는지 본다.
+name: windows
+on:
+  push:
+    branches: ["windows/**"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  GOTOOLCHAIN: local
+  GOFLAGS: -mod=readonly
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 0, persist-credentials: false }
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: { go-version: "1.27.5", cache: false }
+      - name: 고친 폴더 확인
+        run: |
+          git checkout -q -B "$GITHUB_REF_NAME"
+          go run ./tools/check_paths
+      - name: 엔진 받기
+        run: |
+          python3 - <<'P' > e.txt
+          import json
+          e = json.load(open("third_party/engine.json"))["linux/amd64"]
+          print(e["url"], e["archive_sha256"], e["member"], e["sha256"])
+          P
+          read -r url a member s < e.txt; rm e.txt
+          mkdir -p "$RUNNER_TEMP/k"; curl -fsSL "$url" -o "$RUNNER_TEMP/k.tgz"
+          echo "$a  $RUNNER_TEMP/k.tgz" | sha256sum -c
+          tar -xzf "$RUNNER_TEMP/k.tgz" -C "$RUNNER_TEMP/k"
+          echo "$s  $RUNNER_TEMP/k/$member" | sha256sum -c
+          echo "DRC_TEST_KOPIA=$RUNNER_TEMP/k/$member" >> "$GITHUB_ENV"
+      - name: 시험 칸을 쓸 수 있게
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: go vet ./...
+      - run: GOOS=windows go vet ./...
+      - run: go test -timeout 30m ./...
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    defaults:
+      run: { shell: pwsh }
+    steps:
+      - name: 줄 끝을 바꾸지 않게
+        run: git config --global core.autocrlf false; git config --global core.longpaths true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: { go-version: "1.27.5", cache: false }
+      - name: 엔진 받기
+        run: ./packaging/windows/engine.ps1 -Into "$env:RUNNER_TEMP\k"
+      - run: go vet ./...
+      - name: 시험
+        env: { DRC_TEST_ADMIN: "1" }
+        run: |
+          go test -count=1 -timeout 40m -json ./... > "$env:RUNNER_TEMP\test.json"
+          $code = $LASTEXITCODE
+          go run ./packaging/windows/report "$env:RUNNER_TEMP\test.json"
+          exit $code
+      - name: VSS와 엔진을 자세히
+        if: always()
+        env: { DRC_TEST_ADMIN: "1" }
+        run: go test -count=1 -v -run "Shadow" ./internal/engine/kopia
