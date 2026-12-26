@@ -1,0 +1,16 @@
+# 빌드와 시험이 저절로 만드는 것
+/bin/
+/dist/
+/build/
+/testdata-tmp/
+*.test
+*.prof
+*.out
+__pycache__/
+.pytest_cache/
+node_modules/
+# 비밀이나 이 컴퓨터의 것이 섞여 들어오지 않게
+.env
+*.key
+*.pem
+/.drc/
