@@ -16,6 +16,7 @@ const (
 	FormatPlan     = "drc-plan/1"
 	FormatPaper    = "drc-paper/1"
 	FormatMarks    = "drc-marks/1"
+	FormatLog      = "drc-log/1"  // 변경 기록 사본의 첫 장
 	FormatDone     = "drc-done/1" // 다른 장소에 남기는 완료 표시
 )
 

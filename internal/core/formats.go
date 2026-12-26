@@ -40,3 +40,67 @@ type Done struct {
 	Holds  []SnapRef `json:"holds"`
 	Engine EngineRef `json:"engine"`
 }
+
+// Marks 는 DB의 원본 기록표다. 전체를 뜬 뒤에 찍은 비교 기준점들과, 그 순간 표마다의 건수와 내용 합이 들어 있다.
+type Marks struct {
+	Format string    `json:"format"`
+	Item   string    `json:"item"`
+	Base   string    `json:"base,omitempty"` // 이 기준점이 딸린 전체 사본
+	AsOf   time.Time `json:"as_of"`          // 전체 뜨기를 시작한 시각
+	Scope  Scope     `json:"scope"`
+	Server DBServer  `json:"server"`
+	Try    MarkTry   `json:"try"`
+	Marks  []Mark    `json:"marks"`             // 앞선 것부터. 하나가 모든 DB를 볼 수도, DB마다 하나일 수도 있다
+	NoMark []string  `json:"no_mark,omitempty"` // 비교할 수 있는 기준점을 얻지 못한 DB
+	Notes  []string  `json:"notes,omitempty"`
+}
+
+// DBServer 는 되살릴 때 맞춰야 하는 것들이다.
+type DBServer struct {
+	Kind     string            `json:"kind" enum:"postgres,mariadb,mysql"`
+	Version  string            `json:"version"`
+	Major    int               `json:"major"`
+	System   string            `json:"system"` // 이 DB의 고유 번호. 다른 DB의 변경 기록과 섞이지 않게 한다
+	Admin    string            `json:"admin"`  // 맨 처음 만든 관리자 계정의 이름. 되살린 DB에 이 이름으로 들어간다
+	Libc     string            `json:"libc"`
+	Settings map[string]string `json:"settings,omitempty"` // 되살린 DB를 켤 때 적어도 이만큼이어야 하는 것
+	Spaces   []string          `json:"spaces,omitempty"`   // 표 공간의 번호
+	Confs    []string          `json:"confs,omitempty"`    // 함께 담은 설정 파일의 이름
+}
+
+// Mark 는 비교할 한 순간이다. Snapshot은 그 순간에 무엇이 끝나 있었는지다.
+type Mark struct {
+	Name     string    `json:"name"`
+	LSN      string    `json:"lsn"`
+	Snapshot string    `json:"snapshot"`
+	At       time.Time `json:"at"`
+	DBs      []DBSum   `json:"dbs"`
+}
+
+type DBSum struct {
+	Name   string     `json:"name"`
+	Schema []TableSum `json:"schema"` // 표의 구조, 함수, 권한이 든 목록들
+	Tables []TableSum `json:"tables"`
+}
+
+// TableSum 의 A와 B는 줄마다 낸 해시를 64비트씩 둘로 나눠 더한 값이다. 순서와 상관없고, 같은 줄이 몇 번 있는지까지 본다.
+type TableSum struct {
+	Name string `json:"n"`
+	Rows int64  `json:"r"`
+	A    string `json:"a,omitempty"`
+	B    string `json:"b,omitempty"`
+	Why  string `json:"w,omitempty" enum:"unlogged,denied,unreadable,volatile"` // 비교할 수 없는 까닭
+}
+
+// LogHead 는 변경 기록 사본의 첫 장이다. 여기까지 되살아나야 다 되살아난 것이다.
+type LogHead struct {
+	Format   string            `json:"format"`
+	Item     string            `json:"item"`
+	System   string            `json:"system"`
+	Name     string            `json:"name"` // 변경 기록에 남긴 이름표
+	LSN      string            `json:"lsn"`
+	At       time.Time         `json:"at"`
+	From     string            `json:"from"` // 가장 앞 조각의 이름
+	Settings map[string]string `json:"settings,omitempty"`
+	Spaces   []string          `json:"spaces,omitempty"`
+}
