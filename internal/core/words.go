@@ -65,6 +65,7 @@ var problemWords = map[string]string{
 	ProbLogBroken:     "변경 기록이 끊김",
 	ProbNoMark:        "비교할 수 있는 기준점을 얻지 못함",
 	ProbDBNotReady:    "DB에 연결하지 못했거나 백업할 준비가 안 됨",
+	"other_server":    "주소는 같은데 전과 다른 DB 서버임",
 	"new_tablespace":  "새 표 공간이 생겨 전체를 다시 떠야 함",
 	"db_not_started":  "되살린 DB가 켜지지 않음",
 	"db_unsafe":       "안전하게 되살릴 수 없는 DB",

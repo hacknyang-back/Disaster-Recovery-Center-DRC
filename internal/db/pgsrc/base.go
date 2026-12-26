@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/db/pgroom"
@@ -22,6 +23,8 @@ const (
 	SpaceIn = "ts"   // 표 공간. 번호마다 폴더 하나
 	ConfDir = "conf" // 설정 파일과 설정 값
 )
+
+var oid = regexp.MustCompile(`^[0-9]{1,10}$`)
 
 // Base 는 DB를 켜 둔 채 통째로 뜨고, 뜬 것이 온전한지 PostgreSQL의 도구로 확인한다. into는 비어 있는 폴더다.
 func (s Source) Base(ctx context.Context, in Info, into engine.EmptyDir, fast bool) (notes []string, err error) {
@@ -44,6 +47,9 @@ func (s Source) Base(ctx context.Context, in Info, into engine.EmptyDir, fast bo
 		return nil, err
 	}
 	for _, r := range rows {
+		if !oid.MatchString(r[0]) { // 서버가 준 글자로 폴더 이름을 만든다. "../"가 올 수 있다
+			return nil, fmt.Errorf("%w: 서버가 준 표 공간의 번호가 이상합니다", engine.ErrUnknown)
+		}
 		esc := strings.NewReplacer(`\`, `\\`, `=`, `\=`)
 		args = append(args, "--tablespace-mapping="+esc.Replace(r[1])+"="+esc.Replace(filepath.Join(root, SpaceIn, r[0])))
 	}
@@ -52,7 +58,7 @@ func (s Source) Base(ctx context.Context, in Info, into engine.EmptyDir, fast bo
 			return nil, err
 		}
 	}
-	r, err := proc.Run(ctx, proc.Cmd{Path: filepath.Join(s.BinDir, "pg_basebackup"), Args: args, Env: s.env(), Dir: root})
+	r, err := proc.Run(ctx, proc.Cmd{Path: filepath.Join(s.BinDir, "pg_basebackup"), Args: args, Env: s.env(), Dir: root, Write: []string{root}})
 	if err != nil {
 		return nil, err
 	}
@@ -109,7 +115,14 @@ func (s Source) confs(ctx context.Context, c *pgsum.Conn, in Info, dir string) (
 	if err := os.WriteFile(filepath.Join(dir, "settings.json"), b, 0o600); err != nil {
 		return nil, err
 	}
+	if !s.Addr.Local() { // 다른 컴퓨터가 말한 경로로 이 컴퓨터의 파일을 읽으면 엉뚱한 것을 담는다
+		return []string{"다른 컴퓨터의 DB라 설정 파일은 담지 못했습니다. 설정 값은 conf/settings.json에 있습니다"}, nil
+	}
 	for name, p := range in.Confs {
+		if filepath.Ext(p) != ".conf" {
+			notes = append(notes, "설정 파일의 이름이 .conf로 끝나지 않아 담지 않았습니다: "+p)
+			continue
+		}
 		if rel, err := filepath.Rel(in.DataDir, p); err == nil && filepath.IsLocal(rel) {
 			continue // 데이터 폴더 안에 있어 이미 들어 있다
 		}

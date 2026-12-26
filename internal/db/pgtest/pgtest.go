@@ -81,6 +81,9 @@ func (s *Server) Admin(db string) *pgsum.Conn {
 	if err != nil {
 		s.T.Fatal(err)
 	}
+	if err := c.Exec(context.Background(), `set search_path=public`); err != nil {
+		s.T.Fatal(err)
+	}
 	return c
 }
 

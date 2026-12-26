@@ -48,6 +48,9 @@
        },
        "user": {
         "type": "string"
+       },
+       "version": {
+        "type": "string"
        }
       },
       "required": [

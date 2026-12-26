@@ -98,8 +98,10 @@ func (a *App) Run(ctx context.Context, schedule bool) {
 	defer tick.Stop()
 	if schedule {
 		over := make(chan struct{})
+		braked := make(chan struct{})
 		go func() { a.logLoop(ctx); close(over) }()
-		defer func() { <-over }()
+		go func() { a.brakeLoop(ctx); close(braked) }()
+		defer func() { <-over; <-braked }()
 	}
 	for {
 		if schedule {

@@ -68,6 +68,7 @@ func (w *dbWorld) query(data, sql string) string {
 	c, err := pgsum.Dial(ctx, pgsum.Addr{Host: "/tmp", Port: 5433, User: "대장", DB: "shop"})
 	must(w.t, err)
 	defer c.Close()
+	must(w.t, c.Exec(ctx, `set search_path=public`))
 	v, err := c.One(ctx, sql)
 	must(w.t, err)
 	return v

@@ -45,7 +45,7 @@ func TestGuardSavesTheDatabase(t *testing.T) {
 	}
 	was, had := os.LookupEnv("TMPDIR")
 	must(t, os.Setenv("TMPDIR", small))
-	pg := pgtest.New(t, "max_slot_wal_keep_size=-1\nmax_wal_size='64MB'\nmin_wal_size='32MB'\nfull_page_writes=on\n")
+	pg := pgtest.New(t, "max_wal_size='64MB'\nmin_wal_size='32MB'\nfull_page_writes=on\n")
 	if must(t, os.Unsetenv("TMPDIR")); had {
 		must(t, os.Setenv("TMPDIR", was))
 	}

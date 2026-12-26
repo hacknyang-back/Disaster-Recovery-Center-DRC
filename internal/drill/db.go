@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/core"
@@ -132,6 +133,9 @@ func DB(ctx context.Context, in io.Reader) (r DBResult) {
 			for _, d := range k.DBs {
 				exact[d.Name] = true
 			}
+			if r.DB.MarkAt.IsZero() || k.At.Before(r.DB.MarkAt) {
+				r.DB.MarkAt = k.At
+			}
 		}
 	}
 
@@ -139,10 +143,7 @@ func DB(ctx context.Context, in io.Reader) (r DBResult) {
 	if !j.At.IsZero() && j.At.Before(l.At) {
 		goal, asOf = pgroom.Goal{Time: j.At}, j.At
 	}
-	c, err := start(goal)
-	if errors.Is(err, pgroom.ErrNotReached) && !goal.Time.IsZero() { // 그 시각 뒤로 끝난 작업이 하나도 없으면 멈출 곳을 못 찾는다. 받아 둔 끝까지 가도 같은 내용이다
-		c, err = start(pgroom.Goal{Name: l.Name})
-	}
+	c, err := start(goal) // 못 닿으면 실패다. 끝까지 돌려 놓고 부탁한 시각이라고 하지 않는다. 담을 때 이름표 뒤에 작업 하나를 끝내 두므로, l.At보다 앞의 시각에는 반드시 멈출 곳이 있다
 	if err != nil {
 		return fail(err)
 	}
@@ -172,10 +173,16 @@ func DB(ctx context.Context, in io.Reader) (r DBResult) {
 			continue
 		}
 		s, err := p.Sum(ctx, n)
-		if pgsum.State(err) == "55P03" { // 원본에서 누가 표를 통째로 붙잡고 있던 순간이면, 그 잠금까지 되살아나 읽을 수 없다
+		is := func(why string) bool {
+			return slices.ContainsFunc(s.Tables, func(t core.TableSum) bool { return t.Why == why })
+		}
+		if err == nil && is("locked") { // 원본에서 누가 표를 통째로 붙잡고 있던 순간이면, 그 잠금까지 되살아나 읽을 수 없다
 			if err = open(); err == nil {
 				s, err = p.Sum(ctx, n)
 			}
+		}
+		if err == nil && is("unreadable") {
+			err = fmt.Errorf("%w: 읽지 못하는 표가 있습니다", engine.ErrCorrupt)
 		}
 		if err != nil {
 			return fail(fmt.Errorf("%s: %w", n, err))
@@ -187,6 +194,15 @@ func DB(ctx context.Context, in io.Reader) (r DBResult) {
 			r.DB.Skipped += n
 		} else {
 			r.DB.Tables += len(s.Tables)
+		}
+	}
+	for _, n := range m.NoMark { // 접속을 막아 둔 DB는 여기서도 열 수 없다. 사본에는 들어 있지만 견주지 못했다고 말한다
+		if !exact[n] && !slices.Contains(names, n) {
+			r.DB.Names = append(r.DB.Names, n+" (접속할 수 없어 비교하지 못함)")
+			r.DB.Tables++
+			if len(exact) > 0 {
+				r.DB.Skipped++
+			}
 		}
 	}
 	switch {
@@ -216,6 +232,11 @@ func DB(ctx context.Context, in io.Reader) (r DBResult) {
 		}
 	} else if j.Keep {
 		if err := open(); err != nil {
+			return fail(err)
+		}
+	}
+	if p.Stop(); !j.Keep {
+		if err := pgroom.Inside(root); err != nil {
 			return fail(err)
 		}
 	}

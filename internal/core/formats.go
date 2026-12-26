@@ -89,7 +89,7 @@ type TableSum struct {
 	Rows int64  `json:"r"`
 	A    string `json:"a,omitempty"`
 	B    string `json:"b,omitempty"`
-	Why  string `json:"w,omitempty" enum:"unlogged,denied,unreadable,volatile"` // 비교할 수 없는 까닭
+	Why  string `json:"w,omitempty" enum:"unlogged,denied,unreadable,volatile,locked"` // 비교할 수 없는 까닭
 }
 
 // LogHead 는 변경 기록 사본의 첫 장이다. 여기까지 되살아나야 다 되살아난 것이다.
@@ -100,6 +100,7 @@ type LogHead struct {
 	Name     string            `json:"name"` // 변경 기록에 남긴 이름표
 	LSN      string            `json:"lsn"`
 	At       time.Time         `json:"at"`
+	End      string            `json:"end"`  // 담긴 끝. 이름표 뒤에 끝난 작업이 하나는 들어 있어야 그 앞의 어느 시각으로든 되돌릴 수 있다
 	From     string            `json:"from"` // 가장 앞 조각의 이름
 	Settings map[string]string `json:"settings,omitempty"`
 	Spaces   []string          `json:"spaces,omitempty"`

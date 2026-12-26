@@ -83,3 +83,30 @@ func Look(ctx context.Context, home string, plat platform.Platform, say func(str
 	}
 	return cut, err
 }
+
+// Release 는 프로그램을 지우기 전에 우리 슬롯을 모두 지운다. 못 지운 것은 관리자가 칠 명령을 말한다: 남으면 운영 DB의 디스크가 찬다.
+func Release(ctx context.Context, home string, plat platform.Platform, say func(string)) (left int) {
+	b, err := os.ReadFile(filepath.Join(home, "target.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return 0
+	}
+	t, err := core.ParseTarget(b)
+	if err != nil {
+		say("설정을 읽지 못해 DB에 남은 노아의 자리(복제 슬롯)를 지우지 못했습니다. DB마다 관리자가 확인하세요: SELECT slot_name FROM pg_replication_slots WHERE slot_name LIKE 'drc\\_%';")
+		return 1
+	}
+	for _, it := range t.Items {
+		if it.DB == nil {
+			continue
+		}
+		pw, _ := plat.LoadSecret(pgsrc.SecretName(it.ID))
+		src := pgsrc.Of(*it.DB, string(pw), it.ID)
+		c, stop := context.WithTimeout(ctx, 20*time.Second)
+		if err := src.DropSlot(c); err != nil {
+			left++
+			say(fmt.Sprintf("%s: DB에 남은 노아의 자리(복제 슬롯)를 지우지 못했습니다. 그대로 두면 DB의 디스크가 찰 수 있으니 관리자가 이 명령을 치세요: SELECT pg_drop_replication_slot('%s');", it.Label(), src.Slot))
+		}
+		stop()
+	}
+	return left
+}

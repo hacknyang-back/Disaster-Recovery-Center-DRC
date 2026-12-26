@@ -53,6 +53,7 @@ type Platform interface {
 	ListenLocal(stateDir string) (net.Listener, error) // 화면과 일꾼의 통로. 유닉스 소켓, named pipe
 	DialLocal(ctx context.Context, stateDir string) (net.Conn, error)
 	FreeBytes(path string) (int64, error)
+	DiskBytes(path string) (int64, error)   // 그 디스크의 전체 크기
 	Forget(ctx context.Context, dir string) // 이 폴더의 파일을 메모리에서 내보낸다. 방금 쓴 것을 디스크에서 정말 읽어 보려는 것이다. 못 하면 그냥 둔다
 	SameDisk(a, b string) string            // yes, no, unknown
 }

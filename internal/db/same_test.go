@@ -106,7 +106,7 @@ func TestOneRowChanged(t *testing.T) {
 	must(t, err)
 	defer x.Close()
 	// 두 손님의 잔액을 서로 바꾼다. 건수도 합계도 그대로다
-	must(t, x.Exec(ctx, `update "손님" set "잔액"="잔액"+case id when 5 then 1 else -1 end where id in (5,6)`))
+	must(t, x.Exec(ctx, `update public."손님" set "잔액"="잔액"+case id when 5 then 1 else -1 end where id in (5,6)`))
 	if d := diff(); d.Mismatch != 1 || len(d.Names) != 1 {
 		t.Fatalf("한 표의 두 줄만 바꿨는데 잡지 못했다: %+v", d)
 	}

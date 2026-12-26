@@ -427,9 +427,9 @@ func (a *App) keep(r core.Run, all []engine.Snapshot) (k engine.KeepRule, ok boo
 	acked := slices.ContainsFunc(a.Evidence(), func(e core.Evidence) bool {
 		return e.Check != nil && e.Check.What == "ack" && e.Check.Value.Run == r.ID
 	})
-	// 파일 몇 개를 못 읽었거나 도중에 바뀐 것은 날마다 있을 수 있는 일이다. 꼭 있어야 하는 것이 없거나 DB를 뺀 것은 아니다
+	// 파일 몇 개를 못 읽었거나 도중에 바뀐 것은 날마다 있을 수 있는 일이다. 바쁜 DB에서 기준점을 못 얻는 것도 그렇다. 꼭 있어야 하는 것이 없거나 DB를 뺀 것은 아니다
 	bad[r.Item] = r.SuddenChange && !acked || slices.ContainsFunc(r.Problems, func(p core.Problem) bool {
-		return !slices.Contains([]string{core.ProbUnreadable, core.ProbChanging, core.ProbSpecial, core.ProbBadName}, p.Code)
+		return !slices.Contains([]string{core.ProbUnreadable, core.ProbChanging, core.ProbSpecial, core.ProbBadName, core.ProbNoMark}, p.Code)
 	})
 	for _, c := range a.Verdict().Cells {
 		for _, x := range c.Reasons {

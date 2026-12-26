@@ -36,6 +36,8 @@ if [ -n "$remove" ]; then
     if has_systemd; then systemctl --user daemon-reload || true; fi
   fi
   [ ! -x "$lib/drc" ] || "$lib/drc" stop >/dev/null || true
+  # 운영 DB에 만들어 둔 자리(복제 슬롯)를 지운다. 남으면 변경 기록이 쌓인다. 못 지우면 관리자가 칠 명령이 나온다
+  if [ -x "$lib/drc-guard" ] && ! "$lib/drc-guard" --release; then echo "위의 명령을 꼭 치세요. 프로그램은 그대로 지웁니다."; fi
   if [ -L "$cmd" ] && [ "$(readlink "$cmd")" = "$lib/drc" ]; then rm -f -- "$cmd"; fi
   [ ! -f "$lib/.drc" ] || rm -rf -- "$lib"
   echo "프로그램을 지웠습니다. 설정과 기록은 $HOME/.local/share/drc 에 그대로 있습니다. 사본도 그대로입니다."

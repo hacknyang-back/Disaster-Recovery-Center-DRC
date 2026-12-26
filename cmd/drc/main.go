@@ -40,6 +40,8 @@ const help = `노아(DRC) %s — 되살려 보지 않은 백업은 초록이 아
   drc add <폴더>               지킬 폴더를 더합니다
   drc add-db <주소> <포트> <계정> [--pg 폴더]
                                지킬 PostgreSQL을 더합니다. 비밀번호는 따로 묻습니다
+  drc db-password <항목> [--pg 폴더]
+                               DB의 비밀번호를 바꿨을 때 새것을 넣습니다
   drc keep <폴더>              보관할 곳을 정합니다 (외장 디스크처럼 다른 디스크)
   drc move <새 폴더>           보관할 곳을 바꿉니다. 옛 폴더는 그대로 둡니다. 복구 종이를 다시 만들어야 합니다
   drc backup [항목]            지금 백업합니다
@@ -172,6 +174,22 @@ func run(ctx context.Context, cmd string, args []string) error {
 			return err
 		}
 		fmt.Fprintln(out1, "지킬 것에 넣었습니다:", id.ID)
+	case "db-password":
+		items, err := c.items(ctx, arg(0))
+		if err != nil {
+			return err
+		}
+		if len(items) != 1 || items[0].DB == nil {
+			return errors.New("어느 DB인지 항목 번호를 적어 주세요. 번호는 drc status에 나옵니다")
+		}
+		q := map[string]string{"item": items[0].ID, "bin": abs(*pg)}
+		if q["password"], err = ask(bufio.NewReader(os.Stdin), "새 DB 비밀번호(없으면 엔터)", true); err != nil {
+			return err
+		}
+		if err := c.post(ctx, "/api/db/change", q, nil); err != nil {
+			return err
+		}
+		fmt.Fprintln(out1, "바꿨습니다. 사본과 기록은 그대로 이어집니다")
 	case "keep":
 		if err := c.post(ctx, "/api/office", map[string]string{"path": abs(arg(0))}, &id); err != nil {
 			return err

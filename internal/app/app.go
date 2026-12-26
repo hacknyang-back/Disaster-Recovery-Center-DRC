@@ -529,6 +529,13 @@ func (a *App) RemoveItem(id string) error {
 	if err != nil {
 		return err
 	}
+	a.mu.Lock()
+	for _, j := range a.jobs { // 하던 일을 멈춘다. 없앤 뒤에 백업이 끝나면 운영 DB에 우리 자리가 남는다
+		if j.Item == id && j.cancel != nil {
+			j.cancel()
+		}
+	}
+	a.mu.Unlock()
 	if err := a.change(func(t *core.Target) error {
 		n := len(t.Items)
 		t.Items = slices.DeleteFunc(t.Items, func(it core.Item) bool { return it.ID == id })

@@ -813,13 +813,29 @@ func DBText(m DBCompare, rows int64, asOf time.Time, missing []string, scope Sco
 	if ok = len(rs) == 0; ok {
 		text += fmt.Sprintf("비교할 순간에 멈춰 표 %d개(%d건)의 내용이 원본과 모두 같은 것을 확인했습니다", m.ContentEqual, rows)
 	}
+	if s := after(m, asOf); s != "" {
+		text += ". " + s
+	}
 	for _, s := range declared(Drill{DB: &m, Range: scope}) {
 		text += ". " + s
 	}
 	return
 }
 
+// after 는 내용을 견준 때와 되살린 끝이 다르면 그것을 말한다. 끝의 시각만 적으면 거기까지 다 견준 것으로 읽힌다.
+func after(m DBCompare, asOf time.Time) string {
+	if m.Mark != "exact" || m.MarkAt.IsZero() || asOf.Sub(m.MarkAt) < time.Minute {
+		return ""
+	}
+	return fmt.Sprintf("내용은 %s의 것으로 견줌. 그 뒤 %s까지 바뀐 것은 이어 돌리기만 함", Stamp(m.MarkAt), Stamp(asOf))
+}
+
 func declared(d Drill) (out []string) {
+	if d.DB != nil && !d.From.AsOf.IsZero() {
+		if s := after(*d.DB, d.From.AsOf); s != "" {
+			out = append(out, s)
+		}
+	}
 	if f := d.Files; f != nil && f.Volatile > 0 {
 		out = append(out, fmt.Sprintf("미리 정해 둔 늘 바뀌는 파일 %d개는 내용을 비교하지 않음", f.Volatile))
 	}

@@ -210,8 +210,9 @@ type Run struct {
 }
 
 type MarkTry struct {
-	Tried int `json:"tried"`
-	Got   int `json:"got"`
+	Tried int      `json:"tried"`
+	Got   int      `json:"got"`
+	Why   []string `json:"why,omitempty"` // 바빠서가 아닌 까닭
 }
 
 // Drill 은 되살려 본 결과다. Result는 요약일 뿐이고 판정은 수를 보고 다시 계산한다.
@@ -297,19 +298,20 @@ type FileCompare struct {
 }
 
 type DBCompare struct {
-	Mark         string   `json:"mark" enum:"exact,not_comparable,none"` // exact, not_comparable, none
-	MarksTried   int      `json:"marks_tried"`
-	MarksGot     int      `json:"marks_got"`
-	Reached      bool     `json:"reached"` // 부탁한 지점까지 되살아난 것을 위치로 확인했나
-	Tables       int      `json:"tables"`
-	ContentEqual int      `json:"content_equal"`
-	CountOnly    int      `json:"count_only"`
-	Skipped      int      `json:"skipped"`
-	Volatile     int      `json:"volatile"`
-	Mismatch     int      `json:"mismatch"`
-	SchemaEqual  bool     `json:"schema_equal"`
-	IndexCheck   string   `json:"index_check" enum:"not_needed,ok,failed,not_done"` // not_needed, ok, failed, not_done
-	Names        []string `json:"names,omitempty"`
+	Mark         string    `json:"mark" enum:"exact,not_comparable,none"` // exact, not_comparable, none
+	MarksTried   int       `json:"marks_tried"`
+	MarksGot     int       `json:"marks_got"`
+	Reached      bool      `json:"reached"` // 부탁한 지점까지 되살아난 것을 위치로 확인했나
+	Tables       int       `json:"tables"`
+	ContentEqual int       `json:"content_equal"`
+	CountOnly    int       `json:"count_only"`
+	Skipped      int       `json:"skipped"`
+	Volatile     int       `json:"volatile"`
+	Mismatch     int       `json:"mismatch"`
+	SchemaEqual  bool      `json:"schema_equal"`
+	IndexCheck   string    `json:"index_check" enum:"not_needed,ok,failed,not_done"` // not_needed, ok, failed, not_done
+	Names        []string  `json:"names,omitempty"`
+	MarkAt       time.Time `json:"mark_at,omitzero"` // 내용을 견준 순간. 그 뒤로는 이어 돌리기만 했다
 }
 
 // Check 는 판정에 쓰는 나머지 사실이다.
