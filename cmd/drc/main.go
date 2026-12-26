@@ -45,6 +45,7 @@ const help = `노아(DRC) %s — 되살려 보지 않은 백업은 초록이 아
   drc paper --out <파일>       복구 종이를 만듭니다 (암호가 들어 있습니다. 인쇄한 뒤 지우세요)
   drc rescue --into <새 폴더>  새 컴퓨터에서 복구 종이만으로 되살립니다
   drc agent                    일꾼을 켭니다 (정해 둔 시각에 백업합니다)
+  drc stop                     켜져 있는 일꾼을 끕니다. 하던 백업은 멈춥니다
   drc version
 
 상태 폴더: %s (DRC_HOME으로 바꿀 수 있습니다)
@@ -53,8 +54,8 @@ const help = `노아(DRC) %s — 되살려 보지 않은 백업은 초록이 아
 func main() {
 	local.Init()
 	proc.PrivateFiles()
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
+	ctx, off := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer off()
 	args := os.Args[1:]
 	if len(args) == 0 {
 		args = []string{"help"}
@@ -66,7 +67,7 @@ func main() {
 		if detail != "" {
 			fmt.Fprintln(os.Stderr, "자세히:", detail)
 		}
-		stop()
+		off()
 		os.Exit(1)
 	}
 }
@@ -84,6 +85,8 @@ func run(ctx context.Context, cmd string, args []string) error {
 		return agent(ctx)
 	case "ui":
 		return ui(ctx)
+	case "stop":
+		return stop(ctx)
 	case "rescue":
 		return rescueCmd(ctx, f, args)
 	}
@@ -260,6 +263,26 @@ func ui(ctx context.Context) error {
 		fmt.Printf("멀리 있는 서버라면 내 PC에서 먼저: ssh -L %s:127.0.0.1:%s 서버\n", p.Port(), p.Port())
 	}
 	return nil
+}
+
+func stop(ctx context.Context) error {
+	c, err := dial(ctx)
+	if err != nil {
+		fmt.Println("켜져 있지 않습니다")
+		return nil
+	}
+	var ok map[string]bool
+	if err := c.post(ctx, "/api/own/stop", nil, &ok); err != nil {
+		return err
+	}
+	for range 300 {
+		if _, err := dial(ctx); err != nil {
+			fmt.Println("일꾼을 껐습니다")
+			return nil
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return errors.New("30초를 기다려도 꺼지지 않습니다")
 }
 
 type client struct {

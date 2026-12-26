@@ -73,6 +73,7 @@ func (a *App) Serve(ctx context.Context, ui bool) error {
 	var err error
 	select {
 	case <-ctx.Done():
+	case <-a.quit:
 	case err = <-errs:
 	}
 	stop, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -472,6 +473,13 @@ func (a *App) api() http.Handler {
 		defer w.mu.Unlock()
 		w.once[d] = time.Now().Add(ticketLife)
 		return map[string]string{"url": "http://" + w.addr + "/#enter=" + t}, nil
+	})
+	on("POST /api/own/stop", func(*http.Request) (any, error) {
+		select {
+		case a.quit <- struct{}{}:
+		default:
+		}
+		return ok, nil
 	})
 	return m
 }

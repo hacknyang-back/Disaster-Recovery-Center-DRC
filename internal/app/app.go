@@ -49,6 +49,7 @@ type App struct {
 	wake   chan struct{}
 	askTwo map[string][2]int // 종이 확인: 물어본 묶음
 	web    *webUI
+	quit   chan struct{} // drc stop
 }
 
 // Job 은 사람이 시켰거나 일정이 시킨 일 하나다. 한 번에 하나씩만 돈다.
@@ -125,7 +126,7 @@ func Open(o Options) (*App, error) {
 	if err := os.MkdirAll(o.Dir, 0o700); err != nil {
 		return nil, err
 	}
-	a := &App{o: o, plat: local.New(filepath.Join(o.Dir, "secrets")), wake: make(chan struct{}, 1), askTwo: map[string][2]int{}}
+	a := &App{o: o, plat: local.New(filepath.Join(o.Dir, "secrets")), wake: make(chan struct{}, 1), quit: make(chan struct{}, 1), askTwo: map[string][2]int{}}
 	a.eng = kopia.Engine{Path: o.Engine, TempDir: filepath.Join(o.Dir, "tmp")}
 	if ps := a.plat.CheckInstall(o.Dir); len(ps) > 0 {
 		return nil, fmt.Errorf("안전하지 않아 켜지 않습니다: %s", ps[0].Text)
