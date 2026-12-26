@@ -33,6 +33,14 @@ with sync_playwright() as p:
     g.goto(url.split('/#')[0] + '/#/restore'); g.get_by_role('button', name='펼치기').first.click()
     g.get_by_label('되살릴 곳', exact=False).fill(back); g.get_by_role('button', name='전부 되살리기').click()
     expect(g.get_by_text(re.compile('내용이 백업할 때와 모두 같습니다'))).to_be_visible(timeout=60000); snap(g, '5')
+    # 파일 하나를 읽지 못하면 백업도 되살려 보기도 초록으로 알리지 않는다
+    lost = next(x for x in sorted(Path(src).rglob('*')) if x.is_file()); mode = lost.stat().st_mode; lost.chmod(0)
+    try:
+        g.goto(url.split('/#')[0] + '/#/home'); g.get_by_role('button', name=re.compile('지금 백업')).first.click()
+        expect(g.locator('.hn-result[data-status=unverified]', has_text='백업')).to_be_visible(timeout=60000)
+        g.goto(url.split('/#')[0] + '/#/drills'); g.get_by_role('button', name=re.compile('되살려 보기')).first.click()
+        expect(g.locator('.hn-result[data-status=unverified]', has_text='되살려 보기')).to_be_visible(timeout=60000); snap(g, '6')
+    finally: lost.chmod(mode)
     g2 = b.new_context().new_page(); g2.goto(url); expect(g2.get_by_text('화면을 열 열쇠가 없습니다')).to_be_visible(timeout=10000)  # 표는 한 번만
     b.close()
 bad = [x for x in bad if '401' not in x]
