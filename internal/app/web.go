@@ -346,6 +346,18 @@ func (a *App) api() http.Handler {
 		id, err := a.AddOffice(r.Context(), q.Path)
 		return map[string]string{"id": id}, err
 	})
+	on("POST /api/office/move", func(r *http.Request) (any, error) {
+		var q struct{ Path string }
+		if err := body(r, &q); err != nil {
+			return nil, err
+		}
+		id, err := a.MoveOffice(r.Context(), q.Path)
+		return map[string]string{"id": id}, err
+	})
+	on("POST /api/records/reset", func(*http.Request) (any, error) {
+		at, err := a.ResetRecords()
+		return map[string]string{"moved": at}, err
+	})
 	on("POST /api/item", func(r *http.Request) (any, error) {
 		var q struct {
 			ID, Name string

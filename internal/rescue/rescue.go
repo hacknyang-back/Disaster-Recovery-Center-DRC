@@ -64,6 +64,8 @@ func Run(ctx context.Context, o Options) (out []Result, err error) {
 	if err != nil {
 		return nil, err
 	}
+	// 시계가 앞으로 갔을 때 뜬 사본은 언제나 가장 새 것처럼 보인다. 지금보다 뒤의 사본은 다른 것이 없을 때만 쓴다
+	limit := time.Now().Add(5 * time.Minute)
 	truth := map[string]string{}
 	for _, s := range all {
 		if f := s.Tags["for"]; f != "" {
@@ -71,12 +73,38 @@ func Run(ctx context.Context, o Options) (out []Result, err error) {
 		}
 	}
 	last := map[string]engine.Snapshot{}
-	for _, s := range all { // 오래된 것부터 온다
+	better := func(s, than engine.Snapshot) bool {
+		if than.ID == "" {
+			return true
+		}
+		if x, y := truth[s.ID] != "", truth[than.ID] != ""; x != y {
+			return x
+		}
+		if x, y := s.Start.After(limit), than.Start.After(limit); x != y {
+			return y
+		}
+		return !s.Start.Before(than.Start)
+	}
+	passed := map[string][]string{} // 쓰지 않고 지나친 더 새 사본
+	var folders []engine.Snapshot
+	for _, s := range all {
 		id := s.Tags["item"]
-		if !core.ValidID(id) || s.Tags["kind"] != "folder" || truth[s.ID] == "" && truth[last[id].ID] != "" || o.Item != "" && o.Item != id || !o.Before.IsZero() && s.Start.After(o.Before) {
+		if !core.ValidID(id) || s.Tags["kind"] != "folder" || o.Item != "" && o.Item != id || !o.Before.IsZero() && s.Start.After(o.Before) {
 			continue
 		}
-		last[id] = s
+		if folders = append(folders, s); better(s, last[id]) {
+			last[id] = s
+		}
+	}
+	for _, s := range folders {
+		id := s.Tags["item"]
+		if s.Start.After(last[id].Start) {
+			why := "끝까지 저장되지 않아"
+			if truth[s.ID] != "" {
+				why = "지금보다 뒤의 시각이 적혀 있어"
+			}
+			passed[id] = append(passed[id], fmt.Sprintf("더 새 사본(%s)은 %s 쓰지 않았습니다", core.Stamp(s.Start), why))
+		}
 	}
 	if len(last) == 0 {
 		return nil, errors.New("되살릴 사본이 없습니다")
@@ -87,6 +115,8 @@ func Run(ctx context.Context, o Options) (out []Result, err error) {
 	}
 	// 종이를 만든 뒤에 더한 항목도 있을 수 있다. 저장소에 있는 것을 모두 되살린다
 	info := map[string]core.Item{}
+	var newest core.Target // 가장 나중에 적은 설정. 여기에 있는데 사본이 없는 항목도 말해야 한다
+	var newestAt time.Time
 	lost := map[string]error{} // 기록표를 꺼내지 못한 항목. 견주지는 못해도 되살리기는 한다
 	var ids []string
 	for id, s := range last {
@@ -112,6 +142,9 @@ func Run(ctx context.Context, o Options) (out []Result, err error) {
 					info[id] = it
 				}
 			}
+			if s.Start.After(newestAt) {
+				newest, newestAt = t, s.Start
+			}
 		}
 	}
 	slices.SortFunc(ids, func(a, b string) int {
@@ -131,7 +164,20 @@ func Run(ctx context.Context, o Options) (out []Result, err error) {
 			}
 			r.OK, r.Text = false, "되살리지 못했습니다: "+err.Error()
 		}
+		for _, p := range passed[id] {
+			r.Text += ". " + p
+		}
 		out = append(out, r)
+	}
+	for _, it := range o.Paper.Items { // 종이에 적힌 이름으로도 본다
+		if !slices.ContainsFunc(newest.Items, func(x core.Item) bool { return x.ID == it.ID }) {
+			newest.Items = append(newest.Items, core.Item{ID: it.ID, Name: it.Name, Kind: it.Kind})
+		}
+	}
+	for _, it := range newest.Items { // 받은 것만 보여 주면 모두 살린 줄 안다
+		if _, ok := last[it.ID]; !ok && (o.Item == "" || o.Item == it.ID) {
+			out = append(out, Result{Item: it.ID, Name: it.Label(), Kind: it.Kind, Text: "사본이 없습니다. 되살리지 못했습니다"})
+		}
 	}
 	return out, nil
 }

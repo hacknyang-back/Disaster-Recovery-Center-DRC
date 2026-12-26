@@ -49,8 +49,9 @@ type App struct {
 	wake   chan struct{}
 	askTwo map[string][2]int // 종이 확인: 물어본 묶음
 	web    *webUI
-	quit   chan struct{} // drc stop
-	unsaid bool          // 결과를 기록장에 쓰지 못한 적이 있다. 쓸 수 있을 때까지 아무것도 초록이 아니다
+	quit   chan struct{}        // drc stop
+	tried  map[string]time.Time // 때가 돼서 스스로 백업한 마지막 때. 기록장에 못 적을 때만 본다
+	unsaid bool                 // 결과를 기록장에 쓰지 못한 적이 있다. 쓸 수 있을 때까지 아무것도 초록이 아니다
 }
 
 // Job 은 사람이 시켰거나 일정이 시킨 일 하나다. 한 번에 하나씩만 돈다.
@@ -212,6 +213,37 @@ func (a *App) closeGap() {
 		a.evs = append(a.evs, e)
 		a.ledger.CloseGap()
 	}
+}
+
+// mute 는 결과를 기록장에 적을 수 없는 때다. a.mu를 잡고 부른다.
+func (a *App) mute() bool { return a.ledger == nil || a.unsaid }
+
+// ResetRecords 는 깨진 기록장을 옆으로 옮겨 두고 새로 시작한다. 멀쩡한 기록장에는 하지 않는다: 나쁜 결과를 지우는 단추가 되면 안 된다.
+// 사본은 그대로 있다. 다시 되살려 볼 때까지 모두 "모름"이다.
+func (a *App) ResetRecords() (moved string, err error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.ledger != nil && !core.Unreadable(a.target, a.evs) {
+		return "", errors.New("기록장이 깨지지 않았습니다. 새로 시작할 까닭이 없습니다")
+	}
+	led := a.path("ledger.jsonl")
+	moved = a.path("ledger-깨짐-" + a.now().In(core.KST).Format("20060102-150405"))
+	if err := os.Mkdir(moved, 0o700); err != nil {
+		return "", err
+	}
+	for _, x := range []string{"", ".head", ".gap"} {
+		if err := os.Rename(led+x, filepath.Join(moved, "ledger.jsonl"+x)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+	}
+	a.ledger, a.evs = nil, nil
+	l, err := core.OpenLedger(led)
+	if err != nil {
+		return moved, err
+	}
+	a.ledger, a.unsaid = l, true // 앞의 기록이 없다는 것을 첫 줄에 적는다
+	a.closeGap()
+	return moved, nil
 }
 
 // change 는 설정을 고쳐서 확인한 다음 저장한다. 하나라도 어긋나면 아무것도 바뀌지 않는다.
@@ -436,7 +468,7 @@ func (a *App) SetItem(id string, name string, scope core.Scope, goal core.Goal, 
 			if it.ID != id {
 				continue
 			}
-			scope = tidy(scope)
+			scope = tidy(scope, it.Scope.Path)
 			scope.Path = it.Scope.Path
 			for _, own := range a.ownPart(scope.Path) { // 사람이 칸을 비워도 비밀이 사본에 들어가면 안 된다
 				if it.Kind == "folder" && !slices.Contains(scope.Exclude, own) {
@@ -470,6 +502,15 @@ func (a *App) RemoveItem(id string) error {
 
 // AddOffice 는 가까운 곳(다른 디스크, 외장 디스크, 공유 폴더)에 저장소를 만든다.
 func (a *App) AddOffice(ctx context.Context, path string) (id string, err error) {
+	return a.office(ctx, path, false)
+}
+
+// MoveOffice 는 보관할 곳을 새 폴더로 바꾼다. 옛 폴더는 건드리지 않는다. 옛 저장소에서 되살려 본 것은 새 저장소의 증거가 되지 않는다.
+func (a *App) MoveOffice(ctx context.Context, path string) (id string, err error) {
+	return a.office(ctx, path, true)
+}
+
+func (a *App) office(ctx context.Context, path string, move bool) (id string, err error) {
 	dst, err := real(path)
 	if err != nil {
 		return "", err
@@ -488,8 +529,11 @@ func (a *App) AddOffice(ctx context.Context, path string) (id string, err error)
 		}
 	}
 	for _, s := range t.Stores {
-		if s.Place == core.PlaceOffice {
-			return "", errors.New("가까운 보관 장소는 하나입니다")
+		if s.Kind == "folder" && (inside(dst, s.Path) || inside(s.Path, dst)) && move {
+			return "", errors.New("지금 쓰는 곳과 겹칩니다. 다른 폴더를 고르세요")
+		}
+		if s.Place == core.PlaceOffice && !move {
+			return "", errors.New("가까운 보관 장소는 하나입니다. 바꾸려면 보관하는 곳 화면이나 drc move를 쓰세요")
 		}
 	}
 	if _, err := a.plat.LoadSecret(passwordName); err != nil {
@@ -522,7 +566,7 @@ func (a *App) AddOffice(ctx context.Context, path string) (id string, err error)
 		return "", err
 	}
 	return s.ID, a.change(func(t *core.Target) error {
-		t.Stores = append(t.Stores, s)
+		t.Stores = append(slices.DeleteFunc(t.Stores, func(o core.Store) bool { return o.Place == core.PlaceOffice }), s)
 		t.PaperID = "" // 보관하는 곳이 바뀌면 종이를 다시 만들어야 한다
 		return nil
 	})

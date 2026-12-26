@@ -156,3 +156,48 @@ func TestClockWentBack(t *testing.T) {
 	w.find("d_up_s_nas").Drill.Seconds.Total = 1e30
 	w.must(t, "i_up", "s_nas", Unknown, "bad_record")
 }
+
+func TestSecondAuditGaps(t *testing.T) {
+	extra := func(w *world) {
+		w.check(Check{ID: "cx", Store: "s_nas", What: "present", At: w.now, Value: CheckValue{New: []string{"모르는 사본"}}})
+	}
+	for name, c := range map[string]struct {
+		do   func(w *world)
+		want State
+		code string
+	}{
+		"우리가 모르는 사본이 저장소에 있다": {extra, Unknown, "record_gap"},
+		"저장소의 자리가 바뀌었다":       {func(w *world) { w.t.Stores[0].Path = "/mnt/other" }, Unknown, "store_moved"},
+		"가장 새 사본이 사라졌다": {func(w *world) {
+			newest(w, "up2", t0)
+			w.check(Check{ID: "cx", Store: "s_nas", What: "present", At: w.now, Value: CheckValue{Gone: []string{"up2"}}})
+		}, Due, "newest_gone"},
+		"시계가 앞으로 갔을 때의 시험": {func(w *world) {
+			w.again("d_up_s_nas", func(d *Drill) { d.Start, d.End = t0.Add(9000*time.Hour), t0.Add(9001*time.Hour) })
+		}, Unknown, "clock"},
+	} {
+		w := green()
+		w.must(t, "i_up", "s_nas", Proven, "")
+		c.do(w)
+		w.must(t, "i_up", "s_nas", c.want, c.code)
+		if name == "시계가 앞으로 갔을 때의 시험" || name == "우리가 모르는 사본이 저장소에 있다" { // 다시 되살려 보면 풀린다
+			w.again("d_up_s_nas", func(d *Drill) { d.Start, d.End = w.now, w.now })
+			w.must(t, "i_up", "s_nas", Proven, "")
+		}
+	}
+	w := green()
+	extra(w)
+	w.must(t, "i_up", "s_far", Proven, "") // 다른 저장소의 일이다
+}
+
+// 같은 사본이 나중에 되살아났으면 풀려야 한다. 전에는 두 시각이 조금 달라 영영 풀리지 않았다.
+func TestSameCopyHeals(t *testing.T) {
+	w := green()
+	w.again("d_up_s_nas", func(d *Drill) {
+		d.From.AsOf, d.Result = d.From.AsOf.Add(time.Second), ResMismatch
+		*d.Files = FileCompare{Total: 100, HashEqual: 97, Mismatch: 1, Volatile: 2}
+	})
+	w.must(t, "i_up", "s_nas", Fail, "")
+	w.again("d_up_s_nas", func(d *Drill) {})
+	w.must(t, "i_up", "s_nas", Proven, "")
+}

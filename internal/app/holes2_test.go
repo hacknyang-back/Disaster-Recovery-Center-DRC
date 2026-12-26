@@ -1,0 +1,339 @@
+package app
+
+import (
+	"bytes"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"golang.org/x/text/unicode/norm"
+
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/core"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/rescue"
+)
+
+// 두 번째 "거짓 초록" 점검이 찾아낸 길들이다. 앞의 다섯은 정말로 초록이 나왔고, 나머지는 한번 빠지면 나올 수 없던 자리다.
+
+// 메모리에 붙여 쓰는 프로그램은 여러 번 써도 시각이 한 번만 바뀐다.
+func TestWrittenThroughMemory(t *testing.T) {
+	w := newWorld(t)
+	p := filepath.Join(w.src, "주문.txt")
+	f, err := os.OpenFile(p, os.O_RDWR, 0)
+	must(t, err)
+	defer f.Close()
+	m, err := syscall.Mmap(int(f.Fd()), 0, 4096, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_SHARED)
+	must(t, err)
+	defer syscall.Munmap(m)
+	m[0] = 'A'
+	w.now = time.Now()
+	w.backup()
+	m[0] = 'B' // 시각은 그대로일 수 있다
+	w.now = time.Now()
+	r := w.backup()
+	if d := w.drillOf(r.Snapshot); d.Result != core.ResOK {
+		t.Fatalf("%+v", d.Files)
+	}
+	j := w.wait(w.a.Restore(w.item, "", r.Snapshot, "주문.txt", t.TempDir()))
+	if b, _ := os.ReadFile(filepath.Join(j.Result.(Restored).Path, "주문.txt")); !bytes.HasPrefix(b, []byte("B")) {
+		t.Fatal("초록인데 사본에는 옛 내용이 들어 있다")
+	}
+}
+
+func TestRescueSaysWhatHasNoCopy(t *testing.T) {
+	w := newWorld(t)
+	w.backup()
+	other := w.src + " 둘째"
+	put(t, other, map[string]string{"a": "a"})
+	_, err := w.a.AddFolder(other, "둘째")
+	must(t, err)
+	w.backup() // 둘째는 한 번도 백업하지 않았다
+	rs := w.rescue()
+	if len(rs) != 2 || !rs[0].OK || rs[1].OK || rs[1].Name != "둘째" || !strings.Contains(rs[1].Text, "사본이 없습니다") {
+		t.Fatalf("사본 없는 항목을 말하지 않는다: %+v", rs)
+	}
+}
+
+func copyDir(t *testing.T, from, to string) {
+	t.Helper()
+	if b, err := exec.Command("cp", "-a", from, to).CombinedOutput(); err != nil {
+		t.Fatalf("%s", b)
+	}
+}
+
+// 상태 폴더를 옛것으로 되돌리면, 그 뒤의 실패를 잊고 초록이 돌아왔다.
+func TestOldStateComesBack(t *testing.T) {
+	w := newWorld(t)
+	w.backup()
+	w.drill()
+	w.is(core.Proven, "")
+	w.stop()
+	old := w.dir + "-옛것"
+	copyDir(t, w.dir, old)
+	w.open()
+	put(t, w.src, map[string]string{"b.txt": "둘째"})
+	at := time.Now()
+	w.backup()
+	breakNew(t, w.dst, at)
+	w.drill()
+	w.is(core.Fail, "")
+	w.stop()
+	must(t, os.RemoveAll(w.dir))
+	must(t, os.Rename(old, w.dir))
+	w.open()
+	w.wait(w.a.ReadPart(w.office()))
+	if c := w.cell(); c.State == core.Proven {
+		t.Fatalf("우리가 모르는 사본이 저장소에 있는데 초록이다: %+v", c)
+	}
+	put(t, w.src, map[string]string{"c.txt": "셋째"})
+	w.backup()
+	w.drill()
+	if c := w.cell(); c.State == core.Unknown {
+		t.Fatalf("다시 되살려 봤는데 풀리지 않는다: %+v", c.Reasons)
+	}
+}
+
+func TestStorePathChangedByHand(t *testing.T) {
+	w := newWorld(t)
+	w.backup()
+	w.drill()
+	w.is(core.Proven, "")
+	w.stop()
+	p := filepath.Join(w.dir, "target.json")
+	b, err := os.ReadFile(p)
+	must(t, err)
+	must(t, os.WriteFile(p, bytes.ReplaceAll(b, []byte(w.dst), []byte(w.dst+"-다른 곳")), 0o600))
+	w.open()
+	w.is(core.Unknown, "store_moved")
+}
+
+// 번갈아 쓰는 디스크: 엔진은 그 디스크의 마지막 사본에 견주고 우리는 우리 기록표에 견준다. 둘이 다르면 옛 내용이 저장됐다.
+func TestSwappedDiskGetsNewContent(t *testing.T) {
+	w := newWorld(t)
+	w.backup()
+	other := w.dst + "-다른 디스크"
+	copyDir(t, w.dst, other)
+	p := filepath.Join(w.src, "주문.txt")
+	want := strings.Repeat("취소 한 줄\n", 5000)
+	quiet(t, p, want)
+	w.backup()
+	must(t, os.Rename(w.dst, w.dst+"-빼 둔 것"))
+	must(t, os.Rename(other, w.dst))
+	r := w.backup()
+	if d := w.drillOf(r.Snapshot); d.Result != core.ResOK {
+		t.Fatalf("%+v", d.Files)
+	}
+	j := w.wait(w.a.Restore(w.item, "", r.Snapshot, "주문.txt", t.TempDir()))
+	if b, _ := os.ReadFile(filepath.Join(j.Result.(Restored).Path, "주문.txt")); string(b) != want {
+		t.Fatal("바꿔 꽂은 디스크에 옛 내용이 들어갔다")
+	}
+}
+
+// 홈 폴더를 지키면 노아의 상태 폴더와 시험 폴더가 그 안에 있다. 전에는 시험이 영영 시작되지 않았다.
+func TestHomeFolderCanTurnGreen(t *testing.T) {
+	w := newWorld(t)
+	must(t, w.a.RemoveItem(w.item))
+	home := filepath.Dir(w.dir)
+	must(t, os.Rename(filepath.Dir(w.dst), home+"-디스크"))
+	t.Cleanup(func() { _ = os.RemoveAll(home + "-디스크") })
+	_, err := w.a.MoveOffice(ctx, filepath.Join(home+"-디스크", "새 노아"))
+	must(t, err)
+	w.item, err = w.a.AddFolder(home, "홈")
+	must(t, err)
+	if r := w.backup(); r.Result != core.ResOK {
+		t.Fatalf("%+v", r)
+	}
+	d := w.drill()
+	if d.Result != core.ResOK || !d.Isolation.Proved {
+		t.Fatalf("%+v %+v", d.Problems, d.Files)
+	}
+	w.is(core.Proven, "")
+}
+
+func (w *world) queued() (out []string) {
+	w.a.mu.Lock()
+	defer w.a.mu.Unlock()
+	for _, j := range w.a.jobs {
+		out = append(out, j.Kind)
+	}
+	return
+}
+
+// settle 은 일정이 넣은 일이 다 끝날 때까지 기다린다.
+func (w *world) settle() {
+	w.t.Helper()
+	for range 600 {
+		if len(w.queued()) == 0 {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	w.t.Fatal("일이 끝나지 않는다")
+}
+
+func (w *world) copies() int {
+	l, err := w.a.Copies(ctx, w.item, "")
+	must(w.t, err)
+	return len(l)
+}
+
+func TestBrokenRecordsHaveAWayOut(t *testing.T) {
+	w := newWorld(t)
+	w.backup()
+	w.drill()
+	if _, err := w.a.ResetRecords(); err == nil {
+		t.Fatal("멀쩡한 기록장을 지웠다")
+	}
+	w.stop()
+	led := filepath.Join(w.dir, "ledger.jsonl")
+	b, _ := os.ReadFile(led)
+	must(t, os.WriteFile(led, bytes.Replace(b, []byte(`"backup"`), []byte(`"backuq"`), 1), 0o600))
+	w.open()
+	w.is(core.Unknown, "bad_record")
+	w.now = w.now.Add(48 * time.Hour)
+	for range 4 { // 적을 수 없다고 백업을 끝없이 되풀이하면 디스크가 찬다
+		w.a.plan()
+		w.settle()
+		w.now = w.now.Add(15 * time.Second)
+	}
+	if n := w.copies(); n != 2 {
+		t.Fatalf("기록장이 깨진 동안 사본이 %d개가 됐다", n)
+	}
+	at, err := w.a.ResetRecords()
+	must(t, err)
+	if got, _ := os.ReadFile(filepath.Join(at, "ledger.jsonl")); len(got) != len(b) {
+		t.Error("깨진 기록장을 남기지 않았다")
+	}
+	if c := w.cell(); c.State != core.Unknown {
+		t.Fatalf("%+v", c)
+	}
+	for range 3 {
+		w.a.plan()
+		w.settle()
+		w.now = w.now.Add(2 * time.Hour)
+	}
+	w.is(core.Proven, "")
+}
+
+func TestClockWentAheadAndCameBack(t *testing.T) {
+	w := newWorld(t)
+	was := w.now
+	w.now = was.Add(3 * 365 * 24 * time.Hour)
+	w.backup()
+	w.drill()
+	w.now = was
+	w.is(core.Unknown, "clock")
+	w.a.plan()
+	w.settle()
+	if n := w.copies(); n != 2 {
+		t.Fatalf("시계가 돌아온 뒤 백업하지 않는다: 사본 %d개", n)
+	}
+	w.now = was.Add(2 * time.Hour)
+	w.a.plan()
+	w.settle()
+	w.is(core.Proven, "")
+}
+
+func TestMoveOffice(t *testing.T) {
+	w := newWorld(t)
+	w.backup()
+	w.drill()
+	must(t, os.WriteFile(filepath.Join(w.dst, "kopia.repository.f"), []byte("망가짐"), 0o600)) // 못 여는 저장소에서 빠져나온다
+	to := filepath.Join(filepath.Dir(w.dst), "새 디스크")
+	if _, err := w.a.MoveOffice(ctx, filepath.Join(w.dst, "안쪽")); err == nil {
+		t.Error("옛 저장소 안으로 옮겼다")
+	}
+	_, err := w.a.MoveOffice(ctx, to)
+	must(t, err)
+	w.is(core.Unknown, "never_tested")
+	w.backup()
+	w.drill()
+	w.is(core.Proven, "")
+	if _, err := os.Stat(filepath.Join(w.dst, "kopia.repository.f")); err != nil {
+		t.Error("옛 폴더를 건드렸다")
+	}
+}
+
+func TestDrillIsTriedAgain(t *testing.T) {
+	w := newWorld(t)
+	w.backup()
+	bad := w.drill()
+	bad.ID, bad.Seq, bad.Result, bad.Start, bad.End = "", 0, core.ResMismatch, w.now, w.now
+	bad.Files = &core.FileCompare{Total: 5, HashEqual: 4, Mismatch: 1}
+	must(t, w.a.record(core.Evidence{Drill: &bad}))
+	w.is(core.Fail, "")
+	r := w.backup() // 실패한 뒤의 백업은 모두 다시 읽어 담는다
+	w.now = w.now.Add(2 * time.Hour)
+	w.a.plan()
+	w.settle()
+	c := w.cell()
+	if c.Proven == nil || c.Proven.Snapshot != r.Snapshot {
+		t.Fatalf("실패한 뒤에 새 사본을 저절로 되살려 보지 않는다: %+v", c)
+	}
+	w.now = w.now.Add(time.Hour)
+	must(t, w.a.record(core.Evidence{Drill: &core.Drill{Target: w.a.Target().ID, Item: w.item, Kind: "folder", Scope: "full", Start: w.now, End: w.now, By: "person",
+		From: bad.From, Machine: bad.Machine, Result: core.ResNotRun, Problems: []core.Problem{{Code: core.ProbNoSpace}}, Isolation: core.Isolation{Network: "open", ProdWrite: "unknown"}}}))
+	w.is(core.Unknown, "")
+	w.now = w.now.Add(7 * time.Hour)
+	w.a.plan()
+	w.settle()
+	if c := w.cell(); c.State == core.Unknown {
+		t.Fatalf("시작하지 못한 시험을 다시 해 보지 않는다: %+v", c.Reasons)
+	}
+}
+
+func TestOneItemDoesNotStopPruning(t *testing.T) {
+	w := newWorld(t)
+	r := w.backup()
+	r.Item = "i_other" // 다른 항목에 꼭 있어야 하는 것이 없다
+	r.Problems = []core.Problem{{Code: core.ProbMustMissing}}
+	k, ok := w.a.keep(r, nil)
+	if !ok || len(k.Always) != 0 {
+		t.Errorf("%+v", k)
+	}
+	r.Item, r.Problems = w.item, []core.Problem{{Code: core.ProbSpecial}, {Code: core.ProbChanging}}
+	if !w.mayPrune(r) {
+		t.Error("날마다 있는 작은 문제로 정리가 영영 멈춘다")
+	}
+	r.Problems = []core.Problem{{Code: core.ProbMustMissing}}
+	if w.mayPrune(r) {
+		t.Error("꼭 있어야 하는 것이 없는데 옛 사본을 정리한다")
+	}
+}
+
+func TestNamesWrittenTwoWays(t *testing.T) {
+	w := newWorld(t)
+	put(t, w.src, map[string]string{norm.NFD.String("임시파일") + "/a": "a"}) // 맥에서 온 이름
+	w.scope(func(s *core.Scope) { s.Exclude = []string{norm.NFC.String("임시파일")} })
+	r := w.backup()
+	if d := w.drill(); d.Result != core.ResOK || d.Files.Total != 5 {
+		t.Fatalf("뺀 폴더가 들어갔다: %+v %+v", r, d.Files)
+	}
+}
+
+func TestNewestCopyRemoved(t *testing.T) {
+	w := newWorld(t)
+	first := w.backup()
+	put(t, w.src, map[string]string{"b.txt": "둘째"})
+	last := w.backup()
+	w.drillOf(first.Snapshot)
+	w.is(core.Proven, "")
+	must(t, w.a.record(core.Evidence{Check: &core.Check{Target: w.a.Target().ID, Store: w.office(), What: "present", At: w.now, Value: core.CheckValue{Gone: []string{last.Snapshot}}}}))
+	w.is(core.Due, "newest_gone")
+}
+
+func TestRescuePrefersARealTime(t *testing.T) {
+	w := newWorld(t)
+	good := w.backup()
+	rs := w.rescue()
+	if len(rs) != 1 || rs[0].Snapshot != good.Snapshot || !rs[0].OK {
+		t.Fatalf("%+v", rs)
+	}
+	if slices.ContainsFunc(rs, func(r rescue.Result) bool { return strings.Contains(r.Text, "더 새 사본") }) {
+		t.Error("지나친 사본이 없는데 있다고 한다")
+	}
+}

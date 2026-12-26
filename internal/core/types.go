@@ -116,6 +116,14 @@ type Store struct {
 	Lock     *LockRule `json:"lock,omitempty"`
 }
 
+// Where 는 저장소의 자리를 한 줄로 적은 것이다. 비밀은 들어 있지 않다.
+func (s Store) Where() string {
+	if s.Kind == "s3" {
+		return "s3:" + s.Endpoint + "/" + s.Bucket + "/" + s.Prefix
+	}
+	return s.Path
+}
+
 type LockRule struct {
 	Mode        string `json:"mode" enum:"compliance"`
 	Days        int    `json:"days"`
@@ -233,6 +241,7 @@ type Drill struct {
 type From struct {
 	Store        string    `json:"store"`
 	Place        string    `json:"place" enum:"office,far"`
+	Where        string    `json:"where"` // 그때 저장소가 있던 자리. 자리가 바뀌면 그 시험은 새 자리의 증거가 아니다
 	Snapshot     string    `json:"snapshot"`
 	AsOf         time.Time `json:"as_of"`
 	OfficeHidden bool      `json:"office_hidden"`      // 사무실 저장소를 못 읽는 것을 확인했나
@@ -321,6 +330,7 @@ type CheckValue struct {
 
 	Gone []string `json:"gone,omitempty"` // present: 있다고 알던 사본 가운데 저장소에 없는 것
 	Back []string `json:"back,omitempty"` // present: 없다가 다시 보이는 것
+	New  []string `json:"new,omitempty"`  // present: 저장소에는 온전히 있는데 우리 기록에는 없는 것. 기록이 빠졌다는 뜻이다
 
 	Lock  string    `json:"lock,omitempty" enum:"direct,indirect,none,unknown"` // store_fit: direct, indirect, none, unknown
 	Fit   []FitLine `json:"fit,omitempty"`

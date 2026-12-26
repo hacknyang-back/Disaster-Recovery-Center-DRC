@@ -32,6 +32,7 @@ func (a *App) Drill(item, store, snap string) *Job {
 			From:      core.From{Store: s.ID, Place: s.Place, Snapshot: snap},
 			Machine:   core.Machine{CPUs: h.CPUs, MemoryMB: h.MemoryMB, OS: h.OS, Link: link(s)},
 			Isolation: core.Isolation{Network: "open", ProdWrite: "unknown"}, Range: it.Scope}
+		d.From.Where = s.Where()
 		t0 := time.Now()
 		err = a.drill(ctx, j, it, s, &d)
 		if d.Seconds.Total == 0 {
@@ -111,6 +112,13 @@ func (a *App) prod(keep string) (hidden, noWrite []string) {
 	return
 }
 
+// 칸 안에서 부르는 이름. 바깥의 경로는 칸 안에 나타나지 않는다.
+const (
+	inRoom   = "/drc/room"
+	inStore  = "/drc/store"
+	inEngine = "/drc/engine"
+)
+
 func (a *App) drill(ctx context.Context, j *Job, it core.Item, s core.Store, d *core.Drill) error {
 	sec, err := a.secrets(s)
 	if err != nil {
@@ -136,21 +144,22 @@ func (a *App) drill(ctx context.Context, j *Job, it core.Item, s core.Store, d *
 	t0 := time.Now()
 
 	a.step(j, "저장소에서 받아 시험 폴더에 되살립니다")
-	keep := ""
-	ro := []string{a.o.Engine}
+	keep, repo := "", repoOf(s)
+	ro := []platform.Bind{{Host: a.o.Engine, In: inEngine}}
 	if s.Kind == "folder" {
-		keep = s.ID
-		ro = append(ro, s.Path)
+		a.plat.Forget(s.Path) // 방금 백업한 것은 메모리에 남아 있다. 디스크에 정말 있는지 보려면 디스크에서 읽어야 한다
+		keep, repo.Path = s.ID, inStore
+		ro = append(ro, platform.Bind{Host: s.Path, In: inStore})
 	}
 	hidden, noWrite := a.prod(keep)
 	d.From.OfficeHidden = s.Place == core.PlaceFar // 아래에서 정말 못 읽는지 해 본 결과로 다시 정한다
 	needNet := s.Kind == "s3"
 	pr := platform.Probe{Hidden: hidden, DenyWrite: noWrite}
 	if keep != "" {
-		pr.DenyWrite = append(pr.DenyWrite, s.Path)
+		pr.DenyWrite = append(pr.DenyWrite, inStore)
 	}
-	fj := drill.FetchJob{EnginePath: a.o.Engine, Repo: repoOf(s), Password: sec.Password.Reveal(), AccessKey: sec.AccessKey, SecretKey: sec.SecretKey.Reveal(),
-		At: d.From.OpenedAt, Snapshot: d.From.Snapshot, Room: room, NoNetwork: !needNet}
+	fj := drill.FetchJob{EnginePath: inEngine, Repo: repo, Password: sec.Password.Reveal(), AccessKey: sec.AccessKey, SecretKey: sec.SecretKey.Reveal(),
+		At: d.From.OpenedAt, Snapshot: d.From.Snapshot, Room: inRoom, NoNetwork: !needNet}
 	var fr drill.FetchResult
 	stop := watchSize(ctx, filepath.Join(room, drill.DataDir), a.progress(j, size))
 	err = a.room(ctx, "drc-fetch", room, ro, needNet, &pr, func() any { fj.Probe = pr; return fj }, &fr)
@@ -169,7 +178,7 @@ func (a *App) drill(ctx context.Context, j *Job, it core.Item, s core.Store, d *
 	hidden, noWrite = a.prod("")
 	pr = platform.Probe{Hidden: append(hidden, a.o.Engine), DenyWrite: noWrite}
 	var cr drill.CompareResult
-	if err := a.room(ctx, "drc-drill", room, nil, false, &pr, func() any { return drill.CompareJob{Room: room, Item: it.ID, Probe: pr} }, &cr); err != nil {
+	if err := a.room(ctx, "drc-drill", room, nil, false, &pr, func() any { return drill.CompareJob{Room: inRoom, Item: it.ID, Probe: pr} }, &cr); err != nil {
 		return err
 	}
 	d.Seconds.Compare = time.Since(t1).Seconds()
@@ -199,6 +208,17 @@ func (a *App) pick(ctx context.Context, it core.Item, s core.Store, sec engine.S
 		return 0, err
 	}
 	all = whole(all, it.ID)
+	last := ""
+	for _, r := range a.runs(it.ID) {
+		if r.Snapshot != "" {
+			last = r.Snapshot
+		}
+	}
+	// 시계가 앞으로 갔을 때 뜬 사본은 언제나 가장 새 것처럼 보인다. 우리가 마지막에 뜬 사본이 있으면 그것이 가장 새 것이다
+	if i := slices.IndexFunc(all, func(q engine.Snapshot) bool { return q.ID == last }); i >= 0 && d.From.Snapshot == "" {
+		q := all[i]
+		all = append(slices.Delete(all, i, i+1), q)
+	}
 	for i := len(all) - 1; i >= 0; i-- {
 		if q := all[i]; d.From.Snapshot == "" || d.From.Snapshot == q.ID {
 			d.From.Snapshot, d.From.AsOf = q.ID, q.Start
@@ -209,7 +229,7 @@ func (a *App) pick(ctx context.Context, it core.Item, s core.Store, sec engine.S
 }
 
 // room 은 시험 칸에서 프로그램 하나를 켜고 답을 읽는다. 문을 하나 띄워 네트워크가 정말 끊겼는지도 보게 한다.
-func (a *App) room(ctx context.Context, program, room string, ro []string, network bool, p *platform.Probe, job func() any, out any) error {
+func (a *App) room(ctx context.Context, program, room string, ro []platform.Bind, network bool, p *platform.Probe, job func() any, out any) error {
 	visits := func() int { return 0 }
 	if !network {
 		door, v, shut, err := platform.OpenDoor()
@@ -223,7 +243,7 @@ func (a *App) room(ctx context.Context, program, room string, ro []string, netwo
 	if err != nil {
 		return err
 	}
-	r, err := a.plat.Sandbox(ctx, platform.SandboxSpec{Program: filepath.Join(a.o.Programs, program), Stdin: in, ReadOnly: ro, Writable: []string{room}, Network: network, Probe: *p})
+	r, err := a.plat.Sandbox(ctx, platform.SandboxSpec{Program: filepath.Join(a.o.Programs, program), Stdin: in, ReadOnly: ro, Writable: []platform.Bind{{Host: room, In: inRoom}}, Network: network, Probe: *p})
 	if errors.Is(err, platform.ErrNoIsolation) {
 		return fmt.Errorf("%w\n%s", problem(core.ProbNoIsolation), err)
 	}

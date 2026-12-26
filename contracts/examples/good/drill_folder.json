@@ -8,6 +8,7 @@
  "from": {
   "store": "s_far",
   "place": "far",
+  "where": "s3:s3.ap-northeast-2.amazonaws.com/example-backup/noah",
   "snapshot": "a0630357",
   "as_of": "2026-12-24T17:00:00Z",
   "office_hidden": true

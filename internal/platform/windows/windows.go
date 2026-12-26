@@ -36,4 +36,5 @@ func (Windows) Sandbox(context.Context, platform.SandboxSpec) (proc.Result, erro
 func (Windows) ListenLocal(string) (net.Listener, error)            { return nil, platform.ErrNotYet }
 func (Windows) DialLocal(context.Context, string) (net.Conn, error) { return nil, platform.ErrNotYet }
 func (Windows) FreeBytes(string) (int64, error)                     { return 0, platform.ErrNotYet }
+func (Windows) Forget(string)                                       {}
 func (Windows) SameDisk(string, string) string                      { return "unknown" }

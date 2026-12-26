@@ -9,4 +9,4 @@ require (
 	rsc.io/qr v0.2.0
 )
 
-require golang.org/x/text v0.45.0 // indirect
+require golang.org/x/text v0.45.0

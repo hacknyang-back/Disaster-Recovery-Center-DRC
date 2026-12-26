@@ -142,11 +142,12 @@ type book struct {
 	alarms []Reason
 	gap    int64                      // 기록이 빠진 것을 안 자리. 이보다 앞의 시험은 믿지 않는다
 	gone   map[string]map[string]bool // 저장소 → 있다고 알던 사본 가운데 지금 없는 것
+	extra  map[string]int64           // 저장소 → 우리가 모르는 사본을 본 자리. 이보다 앞의 시험은 믿지 않는다
+	future int64                      // 지금보다 뒤의 시각이 적힌 마지막 기록의 자리
 }
 
 func (b *book) read(evs []Evidence) {
-	limit := b.now.Add(futureSlack)
-	future := false
+	evs = b.sane(evs)
 	for _, e := range evs {
 		switch {
 		case e.Bad != "" || (e.Run == nil && e.Drill == nil && e.Check == nil):
@@ -156,21 +157,18 @@ func (b *book) read(evs []Evidence) {
 				b.broken = append(b.broken, Reason{Unknown, "bad_record", "다른 컴퓨터의 기록이 섞여 있습니다", nil})
 				continue
 			}
-			future = future || e.Run.End.After(limit) || e.Run.AsOf.After(limit)
 			b.runs = append(b.runs, *e.Run)
 		case e.Drill != nil:
 			if e.Drill.Target != b.t.ID {
 				b.broken = append(b.broken, Reason{Unknown, "bad_record", "다른 컴퓨터의 기록이 섞여 있습니다", nil})
 				continue
 			}
-			future = future || e.Drill.End.After(limit) || e.Drill.From.AsOf.After(limit)
 			b.drills = append(b.drills, *e.Drill)
 		case e.Check != nil:
 			if e.Check.Target != b.t.ID {
 				b.broken = append(b.broken, Reason{Unknown, "bad_record", "다른 컴퓨터의 기록이 섞여 있습니다", nil})
 				continue
 			}
-			future = future || e.Check.At.After(limit)
 			b.checks = append(b.checks, *e.Check)
 			switch c := e.Check; c.What {
 			case "ledger":
@@ -182,6 +180,12 @@ func (b *book) read(evs []Evidence) {
 				if b.gone[c.Store] == nil {
 					b.gone[c.Store] = map[string]bool{}
 				}
+				if len(c.Value.New) > 0 {
+					if b.extra == nil {
+						b.extra = map[string]int64{}
+					}
+					b.extra[c.Store] = c.Seq
+				}
 				for _, id := range c.Value.Gone {
 					b.gone[c.Store][id] = true
 				}
@@ -191,12 +195,53 @@ func (b *book) read(evs []Evidence) {
 			}
 		}
 	}
-	if future {
-		b.broken = append(b.broken, Reason{Unknown, "clock", "지금보다 뒤의 시각이 적힌 기록이 있습니다. 이 컴퓨터의 시계를 확인하세요", nil})
-	}
 	if c := b.lastCheck("clock", ""); c != nil && abs(c.Value.SkewSec) > 86400 {
 		b.broken = append(b.broken, Reason{Unknown, "clock", "이 컴퓨터의 시계가 하루 넘게 틀립니다", nil})
 	}
+}
+
+// Unreadable 은 기록장에 읽을 수 없는 줄이나 남의 줄이 있는지다. 이때만 기록장을 새로 시작할 수 있다.
+func Unreadable(t Target, evs []Evidence) bool {
+	b := book{t: t}
+	b.read(evs)
+	return b.stuck()
+}
+
+// sane 은 시계가 틀렸을 때 적힌 "지금보다 뒤의" 시각을 그다음 기록의 시각으로 당겨 놓는다. 원래 기록은 고치지 않는다.
+// 당긴 뒤에도 그 기록보다 나중에 되살려 본 것이 없으면 초록이 될 수 없다(clock).
+func (b *book) sane(evs []Evidence) []Evidence {
+	out, limit := slices.Clone(evs), b.now.Add(futureSlack)
+	next := b.now
+	pull := func(seq int64, ts ...*time.Time) {
+		bad := false
+		for _, t := range ts {
+			if t.After(limit) {
+				*t, bad = next, true
+			}
+		}
+		if bad {
+			b.future = max(b.future, seq, 1)
+		} else if t := *ts[0]; t.Before(next) && !t.IsZero() {
+			next = t
+		}
+	}
+	for i := len(out) - 1; i >= 0; i-- {
+		switch e := &out[i]; {
+		case e.Run != nil:
+			r := *e.Run
+			pull(r.Seq, &r.Start, &r.End, &r.AsOf)
+			e.Run = &r
+		case e.Drill != nil:
+			d := *e.Drill
+			pull(d.Seq, &d.Start, &d.End, &d.From.AsOf)
+			e.Drill = &d
+		case e.Check != nil:
+			c := *e.Check
+			pull(c.Seq, &c.At)
+			e.Check = &c
+		}
+	}
+	return out
 }
 
 func (b *book) lastCheck(what, store string) *Check {
@@ -302,6 +347,14 @@ func (b *book) cell(it Item, s Store) Cell {
 			add(problems(r.Problems, "가장 새 사본")...)
 		}
 	}
+	for i := len(backups) - 1; i >= 0; i-- { // 우리는 가장 새 사본을 지우지 않는다. 없으면 누가 지웠거나 디스크가 바뀐 것이다
+		if r := &backups[i]; r.Snapshot != "" {
+			if b.gone[s.ID][r.Snapshot] {
+				add(Reason{Due, "newest_gone", "가장 새 사본이 보관하는 곳에서 사라졌습니다", nil})
+			}
+			break
+		}
+	}
 	if sudden != nil {
 		add(Reason{Due, "sudden_change", "내용이 갑자기 많이 바뀌었습니다. 내가 한 일이 맞는지 확인해 주세요", nil})
 	}
@@ -318,6 +371,12 @@ func (b *book) cell(it Item, s Store) Cell {
 	c.RPO = b.rpo(it, s, backups, c.Newest)
 	c.RTO = b.rto(it, full)
 
+	for i := range c.Reasons { // 같은 내용은 한 번만 저장하므로, 깨진 저장소에 다시 백업해도 깨진 조각을 그대로 쓴다
+		if r := &c.Reasons[i]; r.Code == "corrupt" && r.State == Fail && s.Place == PlaceOffice {
+			r.Text += ". 이 저장소에 다시 백업해도 낫지 않을 수 있습니다. 보관할 곳을 새 폴더로 바꾸세요"
+			break
+		}
+	}
 	slices.SortStableFunc(c.Reasons, func(x, y Reason) int { return rank[x.State] - rank[y.State] })
 	c.State = Proven
 	if len(c.Reasons) > 0 {
@@ -329,6 +388,17 @@ func (b *book) cell(it Item, s Store) Cell {
 	}
 	c.Color, c.Word = c.State.Color(), cellWord(c)
 	return c
+}
+
+// newer 는 사본 x가 사본 y보다 나중에 떴는지다. 기록장의 차례로 보고, 모르면 시각으로 본다. 같은 사본이면 거짓이다.
+func (b *book) newer(item string, x, y From) bool {
+	if x.Snapshot == y.Snapshot {
+		return false
+	}
+	if p, q := b.made(item, x.Snapshot), b.made(item, y.Snapshot); p != nil && q != nil {
+		return p.Seq > q.Seq
+	}
+	return x.AsOf.After(y.AsOf)
 }
 
 func sourceFault(r Run) bool {
@@ -490,7 +560,7 @@ func (b *book) judgeDrills(it Item, s Store, full, others []Drill, c *Cell) (out
 		if len(t) > 0 && t[0].State == Fail {
 			bad = append(bad, e)
 		} else if len(t) == 0 || t[0].State != Unknown {
-			bad = slices.DeleteFunc(bad, func(x Drill) bool { return !x.From.AsOf.After(e.From.AsOf) })
+			bad = slices.DeleteFunc(bad, func(x Drill) bool { return !b.newer(it.ID, x.From, e.From) })
 		}
 		// 옛 사본을 나중에 되살려 봤어도, 근거로는 더 새 사본의 시험을 쓴다
 		if len(truth) == 0 && len(t) == 0 && e.Seq > b.gap && !b.gone[s.ID][e.From.Snapshot] && e.From.AsOf.After(best.From.AsOf) {
@@ -505,6 +575,14 @@ func (b *book) judgeDrills(it Item, s Store, full, others []Drill, c *Cell) (out
 	d = best
 	if d.Seq <= b.gap && b.gap > 0 {
 		out = append(out, Reason{Unknown, "record_gap", "기록이 빠진 적이 있습니다. 그 뒤로는 되살려 보지 않았습니다", nil})
+	} else if x := b.extra[s.ID]; d.Seq <= x && x > 0 {
+		out = append(out, Reason{Unknown, "record_gap", "우리 기록에 없는 사본이 저장소에 있습니다. 기록이 빠졌을 수 있고, 그 뒤로는 되살려 보지 않았습니다", nil})
+	}
+	if d.Seq <= b.future && b.future > 0 {
+		out = append(out, Reason{Unknown, "clock", "지금보다 뒤의 시각이 적힌 기록이 있습니다. 이 컴퓨터의 시계를 확인하고, 다시 되살려 보세요", nil})
+	}
+	if d.From.Where != s.Where() {
+		out = append(out, Reason{Unknown, "store_moved", "보관하는 곳의 자리가 바뀌었습니다. 새 자리에서는 되살려 보지 않았습니다", nil})
 	}
 	if len(truth) == 0 && b.gone[s.ID][d.From.Snapshot] {
 		out = append(out, Reason{Unknown, "copy_gone", "되살려 봤던 사본이 지금 보관하는 곳에 없습니다", nil})
@@ -897,6 +975,10 @@ func (b *book) paper() Axis {
 	return Axis{"ok", fmt.Sprintf("%s에 복구 종이로 열어 봤습니다", Day(opened)), ""}
 }
 
+func (b *book) stuck() bool {
+	return slices.ContainsFunc(b.broken, func(r Reason) bool { return r.Code == "bad_record" })
+}
+
 // answer 는 첫 화면의 질문 하나에 답한다. 다른 장소의 사본만 본다.
 func (b *book) answer(v Verdict) Answer {
 	var far []Cell
@@ -948,6 +1030,8 @@ func (b *book) answer(v Verdict) Answer {
 				next.Code, next.Text = "backup", "지금 백업하기"
 			} else if at.Reasons[0].Code == "sudden_change" {
 				next.Code, next.Text = "see", "무엇이 바뀌었는지 보기"
+			} else if b.stuck() {
+				next = Action{"reset_records", "기록장을 새로 시작하기", "", ""}
 			}
 			return Answer{step.color, step.code, step.word, why, next}
 		}

@@ -134,7 +134,29 @@ func (a *App) Run(ctx context.Context, schedule bool) {
 const (
 	readRounds = 30 // 자료 읽기 검사는 30번에 한 바퀴
 	retryAfter = 10 * time.Minute
+	redoAfter  = 6 * time.Hour // 시험이 끊겼거나 시작하지 못했으면 이만큼 뒤에 다시 해 본다
+	clockSlack = 5 * time.Minute
 )
+
+// try 는 결과를 기록장에 적을 수 없을 때 쓴다. 기록만 보고 정하면 "아직 안 했다"로 보여 같은 일을 끝없이 되풀이하게 된다.
+func (a *App) try(item string) time.Time {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.mute() {
+		return time.Time{}
+	}
+	return a.tried[item]
+}
+
+func (a *App) backupDue(it core.Item) {
+	a.mu.Lock()
+	if a.tried == nil {
+		a.tried = map[string]time.Time{}
+	}
+	a.tried[it.ID] = a.now()
+	a.mu.Unlock()
+	a.Backup(it.ID)
+}
 
 // plan 은 때가 된 일을 줄에 넣는다. 지난 결과만 보고 정하므로 다시 켜도 이어진다.
 func (a *App) plan() {
@@ -145,11 +167,19 @@ func (a *App) plan() {
 	}
 	var redrill []string // 근거가 사라져 다시 되살려 봐야 하는 항목
 	for _, c := range a.Verdict().Cells {
-		if c.Store == office.ID && slices.ContainsFunc(c.Reasons, func(r core.Reason) bool { return r.Code == "record_gap" || r.Code == "copy_gone" }) {
+		if c.Store == office.ID && slices.ContainsFunc(c.Reasons, func(r core.Reason) bool {
+			return slices.Contains([]string{"record_gap", "copy_gone", "clock", "store_moved"}, r.Code)
+		}) {
 			redrill = append(redrill, c.Item)
 		}
 	}
+	a.mu.Lock()
+	mute := a.mute()
+	a.mu.Unlock()
 	for _, it := range t.Items {
+		if at := a.try(it.ID); !at.IsZero() && now.Before(it.Schedule.NextFull(at)) && !at.After(now) {
+			continue
+		}
 		var last, okRun *core.Run
 		var drill *core.Drill
 		for _, e := range evs {
@@ -165,18 +195,33 @@ func (a *App) plan() {
 		}
 		switch {
 		case last == nil && it.Schedule.Full != "manual":
-			a.Backup(it.ID)
+			a.backupDue(it)
 			continue
 		case last != nil && last.Snapshot == "" && now.After(last.End.Add(retryAfter)) && it.Schedule.Full != "manual",
-			last != nil && !now.Before(it.Schedule.NextFull(last.Start)):
-			a.Backup(it.ID)
+			last != nil && !now.Before(it.Schedule.NextFull(last.Start)),
+			last != nil && last.Start.After(now.Add(clockSlack)) && it.Schedule.Full != "manual": // 시계가 앞으로 갔을 때 적은 기록이다. 그때까지 기다리면 몇 년을 쉰다
+			a.backupDue(it)
+			continue
+		}
+		if mute { // 되살려 봐도 적을 곳이 없다
 			continue
 		}
 		// 처음 백업했거나, 범위를 바꿨거나, 되살려 본 지 오래됐으면 다시 되살려 본다
 		if okRun != nil && it.Kind == "folder" {
 			old := time.Duration(max(it.Tests.OfficeDays-3, 1)) * 24 * time.Hour
 			need := drill == nil || slices.Contains(redrill, it.ID) || now.Sub(drill.End) > old || okRun.Scope != nil && !drill.Range.Same(*okRun.Scope)
-			if need && (drill == nil || now.Sub(drill.End) > time.Hour) {
+			wait := time.Hour
+			if drill != nil {
+				switch t := core.Truth(*drill); {
+				case drill.End.After(now.Add(clockSlack)):
+					need, wait = true, -1<<62
+				case drill.Result == core.ResInterrupted || drill.Result == core.ResNotRun:
+					need, wait = true, redoAfter
+				case len(t) > 0 && t[0].State == core.Fail && okRun.Seq > drill.Seq: // 실패한 뒤에 새로 백업했다. 나았는지 본다
+					need = true
+				}
+			}
+			if need && (drill == nil || now.Sub(drill.End) > wait) {
 				a.Drill(it.ID, office.ID, "")
 			}
 		}
@@ -193,7 +238,7 @@ func (a *App) plan() {
 	if read != nil && read.Value.Reason != "" { // 읽지도 못했다. 외장 디스크를 다시 꽂았는지 곧 다시 본다
 		again = time.Hour
 	}
-	if backed && (read == nil || now.Sub(read.At) > again) {
+	if backed && !mute && (read == nil || now.Sub(read.At) > again || read.At.After(now.Add(clockSlack))) {
 		a.ReadPart(office.ID)
 	}
 }

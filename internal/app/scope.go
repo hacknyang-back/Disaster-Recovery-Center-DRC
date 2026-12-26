@@ -2,24 +2,47 @@ package app
 
 import (
 	"fmt"
+	"os"
 	"path"
 	"path/filepath"
 	"slices"
 	"strings"
 
+	"golang.org/x/text/unicode/norm"
+
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/core"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/manifest"
 )
 
+// onDisk 는 규칙에 적은 이름을 디스크에서 쓰는 이름으로 맞춘다. 한글은 같아 보여도 두 가지로 적힐 수 있다(맥에서 온 파일은 자모를 풀어 적는다).
+// 맞추지 않으면 빼기로 한 폴더가 빠지지 않는다. 같은 이름이 있으면 그대로 둔다.
+func onDisk(root, rule string) string {
+	at, parts := root, strings.Split(rule, "/")
+	for i, p := range parts {
+		if _, err := os.Lstat(filepath.Join(at, p)); err != nil {
+			l, _ := os.ReadDir(at)
+			j := slices.IndexFunc(l, func(e os.DirEntry) bool { return norm.NFC.String(e.Name()) == norm.NFC.String(p) })
+			if j < 0 {
+				break
+			}
+			parts[i] = l[j].Name()
+		}
+		at = filepath.Join(at, parts[i])
+	}
+	return strings.Join(parts, "/")
+}
+
 const maxScope = 64 << 10 // 정한 이름은 기록마다 함께 적히므로 모두 합쳐 이만큼까지다
 
 // tidy 는 같은 것을 가리키는 여러 모양("a/", "a/../b")을 하나로 맞춘다. 기록표와 엔진이 다르게 읽지 않게 하려는 것이다.
-func tidy(s core.Scope) core.Scope {
+func tidy(s core.Scope, root string) core.Scope {
 	for _, l := range []*[]string{&s.Exclude, &s.Volatile, &s.Must} {
 		var out []string
 		for _, x := range *l {
 			if x != "" {
-				x = path.Clean(filepath.ToSlash(x))
+				if x = path.Clean(filepath.ToSlash(x)); root != "" && filepath.IsLocal(x) {
+					x = onDisk(root, x)
+				}
 			}
 			if !slices.Contains(out, x) {
 				out = append(out, x)

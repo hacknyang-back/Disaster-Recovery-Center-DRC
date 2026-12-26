@@ -103,6 +103,15 @@
      ],
      "type": "string"
     },
+    "new": {
+     "items": {
+      "type": "string"
+     },
+     "type": [
+      "array",
+      "null"
+     ]
+    },
     "objects": {
      "type": "integer"
     },

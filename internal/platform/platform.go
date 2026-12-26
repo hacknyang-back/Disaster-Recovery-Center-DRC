@@ -53,18 +53,22 @@ type Platform interface {
 	ListenLocal(stateDir string) (net.Listener, error) // 화면과 일꾼의 통로. 유닉스 소켓, named pipe
 	DialLocal(ctx context.Context, stateDir string) (net.Conn, error)
 	FreeBytes(path string) (int64, error)
+	Forget(dir string)           // 이 폴더의 파일을 메모리에서 내보낸다. 방금 쓴 것을 디스크에서 정말 읽어 보려는 것이다. 못 하면 그냥 둔다
 	SameDisk(a, b string) string // yes, no, unknown
 }
+
+// Bind 는 바깥의 자리(Host)를 칸 안의 자리(In)에 붙인다. 시험 폴더가 지킬 폴더 안에 있을 수 있으므로(홈 폴더를 지킬 때) 칸 안에서는 다른 이름으로 부른다.
+type Bind struct{ Host, In string }
 
 // SandboxSpec 은 떼어 놓은 칸에서 프로그램 하나를 켜는 부탁이다. 여기 적은 것 말고는 보이지 않는다.
 type SandboxSpec struct {
 	Program  string
 	Args     []string
-	Stdin    []byte   // 비밀은 이리로만 준다
-	ReadOnly []string // 보이지만 쓸 수 없는 것
-	Writable []string // 시험 폴더뿐
-	Network  bool     // 받기에만 켠다
-	Probe    Probe    // 안에서 일부러 해 볼 것. Network가 꺼져 있으면 문 두드리기가 저절로 더해진다
+	Stdin    []byte // 비밀은 이리로만 준다
+	ReadOnly []Bind // 보이지만 쓸 수 없는 것
+	Writable []Bind // 시험 폴더뿐
+	Network  bool   // 받기에만 켠다
+	Probe    Probe  // 안에서 일부러 해 볼 것. Network가 꺼져 있으면 문 두드리기가 저절로 더해진다
 }
 
 // Probe 는 막혀야 하는 일들이다. 안에서 켜진 프로그램이 일을 시작하기 전에 모두 해 보고, 하나라도 되면 멈춘다.

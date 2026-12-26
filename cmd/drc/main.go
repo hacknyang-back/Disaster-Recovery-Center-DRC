@@ -37,12 +37,14 @@ const help = `노아(DRC) %s — 되살려 보지 않은 백업은 초록이 아
   drc status                   지금 살릴 수 있는지 한눈에 봅니다
   drc add <폴더>               지킬 폴더를 더합니다
   drc keep <폴더>              보관할 곳을 정합니다 (외장 디스크처럼 다른 디스크)
+  drc move <새 폴더>           보관할 곳을 바꿉니다. 옛 폴더는 그대로 둡니다. 복구 종이를 다시 만들어야 합니다
   drc backup [항목]            지금 백업합니다
   drc drill [항목]             지금 되살려 보고 원본 기록과 견줍니다
   drc copies [항목]            사본 목록
   drc restore <항목> <사본> [--sub 이름] [--to 윗폴더]
                                새 폴더에 되살립니다. 있던 것을 덮지 않습니다
   drc paper --out <파일>       복구 종이를 만듭니다 (암호가 들어 있습니다. 인쇄한 뒤 지우세요)
+  drc reset-records            깨져서 읽을 수 없는 기록장을 옆으로 옮기고 새로 시작합니다. 사본은 그대로입니다
   drc rescue --into <새 폴더>  새 컴퓨터에서 복구 종이만으로 되살립니다
   drc agent                    일꾼을 켭니다 (정해 둔 시각에 백업합니다)
   drc stop                     켜져 있는 일꾼을 끕니다. 하던 백업은 멈춥니다
@@ -142,17 +144,27 @@ func run(ctx context.Context, cmd string, args []string) error {
 			return err
 		}
 		fmt.Fprintln(out1, "보관할 곳을 만들었습니다:", id.ID)
+	case "move":
+		if err := c.post(ctx, "/api/office/move", map[string]string{"path": abs(arg(0))}, &id); err != nil {
+			return err
+		}
+		fmt.Fprintln(out1, "보관할 곳을 바꿨습니다:", id.ID)
+		fmt.Fprintln(out1, "옛 폴더는 그대로 두었습니다. 옛 종이로는 새 폴더를 열 수 없으니 drc backup을 하고 drc paper로 종이를 다시 만드세요")
+	case "reset-records":
+		var m struct{ Moved string }
+		if err := c.post(ctx, "/api/records/reset", nil, &m); err != nil {
+			return err
+		}
+		fmt.Fprintf(out1, "깨진 기록장을 %s 로 옮기고 새로 시작했습니다. 다시 되살려 볼 때까지 모두 \"모름\"입니다\n", m.Moved)
 	case "backup", "drill":
 		items, err := c.items(ctx, arg(0))
 		if err != nil {
 			return err
 		}
 		for _, it := range items {
-			if err := c.job(ctx, "/api/"+cmd, map[string]string{"item": it.ID, "store": *store, "snapshot": arg(1)}, it.Label()); err != nil {
-				return err
-			}
+			err = errors.Join(err, c.job(ctx, "/api/"+cmd, map[string]string{"item": it.ID, "store": *store, "snapshot": arg(1)}, it.Label())) // 하나가 안 돼도 나머지를 한다
 		}
-		return c.status(ctx)
+		return errors.Join(err, c.status(ctx))
 	case "copies":
 		items, err := c.items(ctx, arg(0))
 		if err != nil {
@@ -416,6 +428,14 @@ func (c *client) job(ctx context.Context, path string, in any, label string) err
 		if s.Error != "" {
 			return errors.New(s.Error + "\n" + s.Detail)
 		}
+		if m, ok := s.Result.(map[string]any); ok { // 스크립트가 성공으로 알면 안 된다
+			if r, _ := m["result"].(string); path == "/api/drill" && r != core.ResOK {
+				return errors.New(label + ": 되살려 봤지만 모두 같다고 확인하지 못했습니다. 까닭은 drc status에 나옵니다")
+			}
+			if r, _ := m["ok"].(bool); path == "/api/restore" && !r {
+				return errors.New(label + ": 되살렸지만 모두 같다고 확인하지 못했습니다")
+			}
+		}
 		return nil
 	}
 }
@@ -534,6 +554,10 @@ func rescueCmd(ctx context.Context, f *flag.FlagSet, args []string) error {
 		mark := "같음"
 		if !r.OK {
 			mark, bad = "확인 필요", bad+1
+		}
+		if r.Path == "" {
+			fmt.Fprintf(out1, "\n[%s] %s · %s\n", mark, r.Name, r.Text)
+			continue
 		}
 		fmt.Fprintf(out1, "\n[%s] %s · %s 사본\n  %s\n  되살린 곳: %s\n  받기와 되살리기 %s, 비교하기 %s\n", mark, r.Name, core.Stamp(r.AsOf), r.Text, r.Path,
 			core.Span(time.Duration(r.Fetch*float64(time.Second))), core.Span(time.Duration(r.Compare*float64(time.Second))))

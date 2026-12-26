@@ -37,8 +37,8 @@ type initSpec struct {
 	Root     string
 	Program  string
 	Args     []string
-	ReadOnly []string
-	Writable []string
+	ReadOnly []platform.Bind
+	Writable []platform.Bind
 }
 
 // system 은 프로그램이 켜지는 데 필요한 것뿐이다. 홈 폴더, /srv, /var, /mnt, /media, /run은 보이지 않는다.
@@ -83,7 +83,7 @@ func enter(s initSpec) error {
 		}
 	}
 	for _, p := range system {
-		if err := attach(s.Root, p, true, true); err != nil {
+		if err := attach(s.Root, platform.Bind{Host: p, In: p}, true, true); err != nil {
 			return err
 		}
 	}
@@ -125,8 +125,9 @@ func enter(s initSpec) error {
 }
 
 // attach 는 바깥의 경로를 칸 안의 같은 자리에 붙인다. 링크는 가리키는 곳의 내용을 붙인다.
-func attach(root, p string, ro, optional bool) error {
-	real, err := filepath.EvalSymlinks(p)
+func attach(root string, b platform.Bind, ro, optional bool) error {
+	p := b.In
+	real, err := filepath.EvalSymlinks(b.Host)
 	if err != nil {
 		if optional && errors.Is(err, os.ErrNotExist) {
 			return nil
@@ -167,7 +168,7 @@ func (l Linux) Sandbox(ctx context.Context, s platform.SandboxSpec) (proc.Result
 	none := proc.Result{Code: -1}
 	for _, w := range s.Writable {
 		for _, bad := range slices.Concat(s.Probe.Hidden, s.Probe.DenyWrite) {
-			if inside(bad, w) || inside(w, bad) { // 시험 폴더가 운영 폴더 안에 있거나 그 반대
+			if inside(bad, w.Host) || inside(bad, w.In) || inside(w.In, bad) && bad != "/" { // 운영 폴더가 시험 폴더 안에 있거나, 칸 안에서 같은 이름으로 보인다
 				return none, fmt.Errorf("%w: 시험 폴더와 지킬 폴더가 겹칩니다", platform.ErrNoIsolation)
 			}
 		}
@@ -181,7 +182,8 @@ func (l Linux) Sandbox(ctx context.Context, s platform.SandboxSpec) (proc.Result
 	if err != nil {
 		return none, err
 	}
-	spec, _ := json.Marshal(initSpec{Root: root, Program: s.Program, Args: s.Args, Writable: s.Writable, ReadOnly: append([]string{s.Program}, s.ReadOnly...)})
+	program := "/drc/bin/" + filepath.Base(s.Program) // 프로그램이 지킬 폴더 안에 깔려 있어도 그 폴더의 이름이 칸 안에 생기지 않게 한다
+	spec, _ := json.Marshal(initSpec{Root: root, Program: program, Args: s.Args, Writable: s.Writable, ReadOnly: append([]platform.Bind{{Host: s.Program, In: program}}, s.ReadOnly...)})
 	x := exec.CommandContext(ctx, self)
 	x.Args = []string{initName}
 	x.Env = []string{specEnv + "=" + string(spec)}

@@ -54,10 +54,18 @@ func scene(t *testing.T) (work, prod, office string) {
 	return
 }
 
+// in1 은 칸 안에서 부르는 이름이다. "안쪽"이면 지킬 폴더 안에 있어도 다른 이름으로 불러서 돌 수 있어야 한다.
+func in1(work string) string {
+	if filepath.Base(work) == "홈 안의 상태" {
+		return "/drc/room"
+	}
+	return work
+}
+
 func runChild(t *testing.T, l linux.Linux, work string, p platform.Probe, net bool) (child, error) {
 	self, _ := os.Executable()
 	in, _ := json.Marshal(p)
-	r, err := l.Sandbox(ctx, platform.SandboxSpec{Program: self, Args: []string{"drc-probe-child", work}, Stdin: in, Writable: []string{work}, Network: net, Probe: p})
+	r, err := l.Sandbox(ctx, platform.SandboxSpec{Program: self, Args: []string{"drc-probe-child", in1(work)}, Stdin: in, Writable: []platform.Bind{{Host: work, In: in1(work)}}, Network: net, Probe: p})
 	var c child
 	if err == nil {
 		if e := json.Unmarshal(r.Stdout, &c); e != nil {
@@ -120,6 +128,16 @@ func TestC12Sandbox(t *testing.T) {
 	t.Run("아무것도 안 해 봤으면 증거가 아니다", func(t *testing.T) {
 		if (platform.Probe{}).Try().OK(false) {
 			t.Fatal("해 본 것이 없는데 통과했다")
+		}
+	})
+	t.Run("지킬 폴더 안의 시험 폴더도 다른 이름으로 붙이면 떼어 놓을 수 있다", func(t *testing.T) { // 홈 폴더를 지키면 노아의 상태 폴더가 그 안에 있다
+		w := filepath.Join(prod, "홈 안의 상태")
+		if err := os.MkdirAll(w, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		c, err := runChild(t, linux.Linux{}, w, p, false)
+		if err != nil || !c.Proof.OK(true) {
+			t.Fatalf("%v %+v", err, c.Proof)
 		}
 	})
 	t.Run("시험 폴더가 운영 폴더와 겹치면 시작하지 않는다", func(t *testing.T) {

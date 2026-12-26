@@ -44,7 +44,7 @@ func green() *world {
 			{ID: "i_db", Name: "쇼핑몰 DB", Kind: "postgres", Rank: 1, Scope: db, Goal: Goal{RPOMin: 15, RTOMin: 60}, Schedule: Schedule{Full: "daily@02:00", LogEveryMin: 5}, Tests: Tests{9, 92}},
 			{ID: "i_up", Name: "첨부 폴더", Kind: "folder", Rank: 2, Scope: folder, Goal: Goal{RPOMin: 1500, RTOMin: 240}, Schedule: Schedule{Full: "daily@02:00"}, Tests: Tests{92, 92}},
 		},
-		Stores: []Store{{ID: "s_nas", Place: PlaceOffice, Kind: "folder"}, {ID: "s_far", Place: PlaceFar, Kind: "s3"}}}
+		Stores: []Store{{ID: "s_nas", Place: PlaceOffice, Kind: "folder", Path: "/mnt/nas"}, {ID: "s_far", Place: PlaceFar, Kind: "s3", Bucket: "b"}}}
 	at := t0.Add(-3 * time.Minute)
 	w.run(Run{ID: "r1", Item: "i_db", Job: "backup", Store: "s_nas", Start: at.Add(-time.Minute), End: at, AsOf: at.Add(-time.Minute), Snapshot: "db1", Result: ResOK, Scope: &db})
 	w.run(Run{ID: "r2", Item: "i_up", Job: "backup", Store: "s_nas", Start: at.Add(-time.Minute), End: at, AsOf: at.Add(-time.Minute), Snapshot: "up1", Result: ResOK, Scope: &folder})
@@ -52,13 +52,13 @@ func green() *world {
 	w.check(Check{ID: "c1", Store: "s_far", What: "store_fit", At: at, Value: CheckValue{Lock: "direct"}})
 	w.check(Check{ID: "c2", Store: "s_far", What: "lock_floor", At: at, Value: CheckValue{OK: true, Floor: t0.Add(25 * 24 * time.Hour), Objects: 10}})
 	w.check(Check{ID: "c3", What: "paper", At: at, Value: CheckValue{PaperID: "p_1", Opened: true, Confirmed: true}})
-	for _, s := range []string{"s_nas", "s_far"} {
+	for i, s := range []string{"s_nas", "s_far"} {
 		place := PlaceOffice
 		if s == "s_far" {
 			place = PlaceFar
 		}
 		from := func(snap string) From {
-			return From{Store: s, Place: place, Snapshot: snap, AsOf: at.Add(-time.Minute), OfficeHidden: s == "s_far"}
+			return From{Store: s, Place: place, Where: w.t.Stores[i].Where(), Snapshot: snap, AsOf: at.Add(-time.Minute), OfficeHidden: s == "s_far"}
 		}
 		w.drill(Drill{ID: "d_db_" + s, Item: "i_db", Kind: "db", Scope: "full", From: from("db1"), Start: at.Add(time.Minute), End: at.Add(2 * time.Minute), Range: db,
 			Isolation: Isolation{"none", "denied", true}, Seconds: Seconds{Total: 60}, Machine: m, By: "person", Result: ResOK,
