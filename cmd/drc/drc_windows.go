@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -16,7 +15,6 @@ import (
 	"time"
 
 	win "golang.org/x/sys/windows"
-	"golang.org/x/sys/windows/svc"
 
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/app"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/paper"
@@ -24,48 +22,13 @@ import (
 )
 
 // 공통의 main은 일꾼을 스스로 켜고 끈다. 설치한 Windows에서는 서비스가 일꾼이다. 그래서 main이 돌기 전에 여기서 자리를 정하고, 다르게 할 명령만 가로챈다.
-
-const serviceName = "Noah"
-
-// installed 는 이 프로그램이 Program Files에 설치된 것인지다. 그 폴더는 관리자만 쓸 수 있다.
-func installed(self string) bool {
-	for _, id := range []*win.KNOWNFOLDERID{win.FOLDERID_ProgramFiles, win.FOLDERID_ProgramFilesX64} {
-		if d, err := win.KnownFolderPath(id, win.KF_FLAG_DONT_VERIFY); err == nil && d != "" && strings.HasPrefix(strings.ToLower(self), strings.ToLower(d)+`\`) {
-			return true
-		}
-	}
-	return false
-}
+// 서비스 자체는 따로 만든 프로그램(packaging/windows/service)이다. Go는 init이 끝나기 전에 Windows가 부르는 것을 받지 않아서, 여기서 서비스를 켜면 영영 켜지지 않는다.
 
 func init() {
 	if testingBinary() {
 		return
 	}
-	_ = win.SetDefaultDllDirectories(win.LOAD_LIBRARY_SEARCH_SYSTEM32) // 옆에 놓인 가짜 DLL을 부르지 않는다
-	self, err := os.Executable()
-	if err != nil {
-		return
-	}
-	here, sys := filepath.Dir(self), installed(self)
-	set := func(k, v string) {
-		if sys || os.Getenv(k) == "" { // 설치한 노아는 환경 변수를 믿지 않는다. 보통 권한의 프로그램이 바꿔 두면, 관리자 창에서 친 명령이 가짜 엔진을 켜게 된다
-			_ = os.Setenv(k, v)
-		}
-	}
-	set("DRC_ENGINE", filepath.Join(here, "engine", "kopia.exe"))
-	if sys {
-		if d, err := win.KnownFolderPath(win.FOLDERID_ProgramData, win.KF_FLAG_DONT_VERIFY); err == nil {
-			set("DRC_HOME", filepath.Join(d, "Noah"))
-		}
-	} else if d, err := win.KnownFolderPath(win.FOLDERID_LocalAppData, win.KF_FLAG_DONT_VERIFY); err == nil {
-		set("DRC_HOME", filepath.Join(d, "Noah"))
-	}
-	if is, _ := svc.IsWindowsService(); is {
-		if err := svc.Run(serviceName, service{}); err != nil {
-			os.Exit(1)
-		}
-		os.Exit(0)
-	}
+	sys := app.Here()
 	args := os.Args[1:]
 	if len(args) == 0 {
 		return
@@ -90,7 +53,7 @@ func init() {
 		if sys {
 			done(errors.New("설치한 노아는 서비스가 일합니다. 저절로 켜집니다"))
 		}
-		done(work(ctx, true, true, func() {
+		done(app.WorkWindows(ctx, true, true, func() {
 			fmt.Fprintln(out1, "노아가 켜졌습니다. 이 창을 닫으면 꺼집니다. 화면은 다른 창에서 drc ui로 엽니다")
 		}))
 	case "rescue":
@@ -102,19 +65,27 @@ func init() {
 			done(errors.New("서비스는 Windows의 \"서비스\"에서 관리자가 끕니다"))
 		}
 	case "ui":
-		if _, err := dial(ctx); err != nil {
+		c, err := dial(ctx)
+		if err != nil {
 			if sys {
 				done(offline(err))
 			}
 			done(errors.New("노아가 꺼져 있습니다. 다른 창에서 drc agent를 먼저 켜세요"))
 		}
+		var u struct{ URL string }
+		if err := c.post(ctx, "/api/own/ticket", nil, &u); err != nil {
+			done(err)
+		}
+		fmt.Fprintln(out1, "브라우저에서 여세요(2분 안에 한 번만 쓸 수 있습니다):")
+		fmt.Fprintln(out1, " ", u.URL)
+		done(nil)
 	default: // 일꾼에게 부탁하는 명령이다. 공통의 connect는 일꾼이 없으면 스스로 켜는데, 그 일꾼은 한 순간을 붙잡을 줄 모른다. 우리 것을 먼저 켜 둔다
 		if _, err := dial(ctx); err != nil {
 			if sys {
 				done(offline(err))
 			}
 			up, fail := make(chan struct{}), make(chan error, 1)
-			go func() { fail <- work(context.Background(), false, false, func() { close(up) }) }() // 이 명령이 끝나면 함께 끝난다
+			go func() { fail <- app.WorkWindows(context.Background(), false, false, func() { close(up) }) }() // 이 명령이 끝나면 함께 끝난다
 			select {
 			case <-up:
 			case err := <-fail:
@@ -141,82 +112,7 @@ func offline(err error) error {
 	if errors.Is(err, win.ERROR_ACCESS_DENIED) {
 		return errors.New("이 계정은 노아를 쓸 수 없습니다. 노아를 설치한 사람이거나 관리자여야 합니다")
 	}
-	return fmt.Errorf("노아 서비스가 꺼져 있습니다. PC를 다시 켜거나, 관리자로 연 창에서 net start %s 를 치세요\n%w", serviceName, err)
-}
-
-// work 는 일꾼이다. 서비스에서도, 설치하지 않고 켠 창에서도 이것이 돈다.
-func work(ctx context.Context, schedule, screen bool, ready func()) error {
-	a, err := app.Open(app.Options{})
-	if err != nil {
-		return err
-	}
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	done := make(chan struct{})
-	go func() { a.RunWindows(ctx, schedule); close(done) }()
-	ready()
-	err = a.ServeWindows(ctx, screen)
-	cancel()
-	<-done
-	_ = a.Close()
-	if errors.Is(err, http.ErrServerClosed) || errors.Is(err, net.ErrClosed) {
-		return nil
-	}
-	return err
-}
-
-type service struct{}
-
-func (service) Execute(_ []string, asks <-chan svc.ChangeRequest, say chan<- svc.Status) (bool, uint32) {
-	say <- svc.Status{State: svc.StartPending, WaitHint: 30000}
-	ctx, stop := context.WithCancel(context.Background())
-	defer stop()
-	up, end := make(chan struct{}), make(chan error, 1)
-	go func() { end <- work(ctx, true, true, func() { close(up) }) }()
-	select {
-	case <-up:
-	case err := <-end:
-		note(err)
-		return true, 1
-	}
-	const take = svc.AcceptStop | svc.AcceptShutdown
-	say <- svc.Status{State: svc.Running, Accepts: take}
-	for {
-		select {
-		case err := <-end: // 스스로 멈추면 안 된다. 멈췄으면 Windows가 다시 켜게 실패로 끝낸다
-			note(err)
-			return true, 2
-		case c := <-asks:
-			switch c.Cmd {
-			case svc.Interrogate:
-				say <- c.CurrentStatus
-			case svc.Stop, svc.Shutdown:
-				say <- svc.Status{State: svc.StopPending, WaitHint: 30000}
-				stop()
-				select {
-				case <-end:
-				case <-time.After(25 * time.Second):
-				}
-				return false, 0
-			}
-		}
-	}
-}
-
-// note 는 서비스가 켜지지 못한 까닭을 상태 폴더에 남긴다. 비밀은 오류의 글에 들어가지 않는다.
-func note(err error) {
-	if err == nil {
-		err = errors.New("일꾼이 까닭 없이 끝났습니다")
-	}
-	p := filepath.Join(app.DefaultDir(), "service.log")
-	flag := os.O_APPEND
-	if st, e := os.Stat(p); e == nil && st.Size() > 1<<20 {
-		flag = os.O_TRUNC
-	}
-	if f, e := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|flag, 0o600); e == nil {
-		fmt.Fprintf(f, "%s %s\n", time.Now().UTC().Format(time.RFC3339), strings.ReplaceAll(err.Error(), "\n", " / "))
-		_ = f.Close()
-	}
+	return fmt.Errorf("노아 서비스가 꺼져 있습니다. PC를 다시 켜거나, 관리자로 연 창에서 net start %s 를 치세요\n%w", app.ServiceName, err)
 }
 
 // rescueHere 는 공통의 rescue를 나만 볼 수 있는 폴더에 한다. Windows의 새 폴더는 윗폴더의 권한을 물려받아서, 그냥 두면 이 PC의 다른 사용자가 되살린 자료를 본다.

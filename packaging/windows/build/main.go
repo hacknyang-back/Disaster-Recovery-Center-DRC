@@ -86,6 +86,7 @@ func main() {
 	name := "noah-" + *v + "-windows-amd64"
 	save(name+".zip", pack(files, name+"/"))
 
+	files["noah-service.exe"] = build("noah-service.exe", "./packaging/windows/service", ver)
 	files["noah-open.exe"] = build("noah-open.exe", "./packaging/windows/open", "-H windowsgui")
 	set := " -X main.version=" + *v
 	files["noah-setup.exe"] = build("noah-setup.exe", "./packaging/windows/setup", "-H windowsgui"+set) // 묶음이 없다. 지울 때만 쓴다

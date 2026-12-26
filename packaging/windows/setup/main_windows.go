@@ -272,7 +272,7 @@ func install(dir, owner string) (err error) {
 	if err := os.WriteFile(filepath.Join(state, windows.OwnerFile), []byte(who.String()+"\n"), 0o600); err != nil {
 		return err
 	}
-	if err := register(m, filepath.Join(dir, "drc.exe")); err != nil {
+	if err := register(m, filepath.Join(dir, "noah-service.exe")); err != nil {
 		return fmt.Errorf("서비스를 등록하지 못했습니다: %w", err)
 	}
 	if err := listed(dir); err != nil {

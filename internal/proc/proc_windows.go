@@ -38,6 +38,9 @@ func group(x *exec.Cmd) {
 		x.SysProcAttr.CreationFlags = windows.DETACHED_PROCESS
 	}
 	x.Env = append(x.Env, needed(x.Env)...)
+	if x.Stdin == nil { // 비워 두면 Go가 NUL을 여는데, 어떤 Windows(Server 2025)에서는 앱 칸 안에서 NUL도 열지 못한다. 빈 통로를 준다
+		x.Stdin = strings.NewReader("")
+	}
 	if strings.EqualFold(filepath.Base(x.Path), "kopia.exe") {
 		for i, a := range x.Args {
 			if a == "--no-use-keyring" { // 같은 설정의 Windows 이름이다. 없는 이름을 주면 Kopia가 켜지지 않는다

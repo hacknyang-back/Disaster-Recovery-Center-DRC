@@ -50,6 +50,11 @@ func need(err error, more ...any) {
 	}
 }
 
+// refused 는 노아가 듣고 나서 거절한 것이다. 노아가 꺼져 있거나 주소가 틀려서 안 된 것은 거절이 아니다.
+func refused(err error) bool {
+	return err != nil && (strings.HasPrefix(err.Error(), "400 ") || strings.HasPrefix(err.Error(), "401 ") || strings.HasPrefix(err.Error(), "403 "))
+}
+
 func part(what string, f func()) {
 	fmt.Println("■", what)
 	t := time.Now()
@@ -89,7 +94,7 @@ func vhd(letter string) string { return `C:\noah-disk\` + letter + ".vhdx" }
 
 func newDisk(letter, format string, mb int) {
 	need(os.MkdirAll(`C:\noah-disk`, 0o755))
-	need(diskpart(fmt.Sprintf("create vdisk file=%s maximum=%d type=expandable", vhd(letter), mb), "select vdisk file="+vhd(letter), "attach vdisk", "create partition primary", "format fs="+format+" label=노아 quick", "assign letter="+letter))
+	need(diskpart(fmt.Sprintf("create vdisk file=%s maximum=%d type=expandable", vhd(letter), mb), "select vdisk file="+vhd(letter), "attach vdisk", "create partition primary", "format fs="+format+" label=NOAH quick", "assign letter="+letter))
 }
 
 func pull(letter string) error { return diskpart("select vdisk file="+vhd(letter), "detach vdisk") }
@@ -210,6 +215,9 @@ func here(setup, out string) {
 		check(me.state().Version != "", "주인이 화면에 들어간다")
 	})
 
+	if len(bad) > 0 {
+		return // 설치가 안 됐으면 나머지는 볼 것이 없다
+	}
 	var item, liveItem, store, first string
 	part("폴더와 외장 디스크만 고르면 백업된다", func() {
 		h, err := answer.Lock(filepath.Join(docs, "장부", "열어 둔 장부.xlsx"))
@@ -249,7 +257,7 @@ func here(setup, out string) {
 		check(j.Error == "" && g.Perfect(), "되살린 것이 정답지와 모두 같다", j.Error, j.Detail, g)
 		check(me.do(func() error { _, err := os.ReadFile(filepath.Join(r.Path, "거래처", "계약서.txt")); return err }) == nil, "주인이 되살린 파일을 읽는다")
 		check(me.do(func() error { return os.WriteFile(filepath.Join(r.Path, "거래처", "계약서.txt"), nil, 0o600) }) == nil, "주인이 되살린 파일을 고친다")
-		check(other.do(func() error { _, err := os.ReadDir(r.Path); return err }) != nil, "다른 사용자는 되살린 폴더를 보지 못한다")
+		check(errors.Is(other.do(func() error { _, err := os.ReadDir(r.Path); return err }), win.ERROR_ACCESS_DENIED), "다른 사용자는 되살린 폴더를 보지 못한다")
 	})
 
 	part("일반 사용자는 서비스의 파일과 설정을 바꿀 수 없다", func() { denied(me, other) })
@@ -511,10 +519,10 @@ func here(setup, out string) {
 			need(err, string(b))
 		}()
 		err := me.web("POST", "/api/office/move", map[string]string{"path": `\\127.0.0.1\nas\노아`}, nil)
-		check(err != nil, "계정을 맡기기 전에는 공유 폴더를 고를 수 없다")
+		check(refused(err), "계정을 맡기기 전에는 공유 폴더를 고를 수 없다")
 		fmt.Println("  화면의 말:", err)
 		err = ask(me.pipe(), "", "POST", "http://drc/api/own/share", map[string]string{"share": `\\127.0.0.1\nas`, "user": "noah-nas", "password": "틀린 암호"}, nil)
-		check(err != nil, "틀린 암호는 받지 않는다")
+		check(refused(err), "틀린 암호는 받지 않는다")
 		need(ask(me.pipe(), "", "POST", "http://drc/api/own/share", map[string]string{"share": `\\127.0.0.1\nas`, "user": "noah-nas", "password": nas.pass}, nil), "계정 맡기기")
 		need(me.web("POST", "/api/office/move", map[string]string{"path": `\\127.0.0.1\nas\노아`}, nil), "공유 폴더로 옮기기")
 		s := me.state()
@@ -558,7 +566,7 @@ func here(setup, out string) {
 
 	part("비밀이 새지 않았는지", func() {
 		b, _ := os.ReadFile(filepath.Join(stateDir, "service.log"))
-		check(!bytes.Contains(b, []byte(me.key)), "서비스 기록에 화면의 열쇠가 없다")
+		check(me.key != "" && !bytes.Contains(b, []byte(me.key)), "서비스 기록에 화면의 열쇠가 없다")
 		fmt.Printf("  service.log: %s\n", b)
 	})
 }
@@ -567,7 +575,7 @@ func here(setup, out string) {
 func denied(me, other *person) {
 	try := func(who *person, what string, f func() error) {
 		err := who.do(f)
-		check(err != nil, who.name+": "+what+" 막힘")
+		check(errors.Is(err, win.ERROR_ACCESS_DENIED), who.name+": "+what+" 막힘", err) // 없는 파일이라 안 된 것은 막은 것이 아니다
 	}
 	write := func(p string) func() error {
 		return func() error { return os.WriteFile(p, []byte("x"), 0o600) }
@@ -590,7 +598,7 @@ func denied(me, other *person) {
 		return nil
 	})
 	for _, who := range []*person{me, other} {
-		for _, f := range []string{"drc.exe", "drc-fetch.exe", "drc-drill.exe", "noah-open.exe", "noah-setup.exe", `engine\kopia.exe`} {
+		for _, f := range []string{"drc.exe", "drc-fetch.exe", "drc-drill.exe", "noah-service.exe", "noah-open.exe", "noah-setup.exe", `engine\kopia.exe`} {
 			p := filepath.Join(prog, f)
 			try(who, f+" 고치기", open(p, win.GENERIC_WRITE))
 			try(who, f+" 지우기", open(p, win.DELETE))
@@ -614,7 +622,7 @@ func denied(me, other *person) {
 			try(who, what, func() error {
 				m, err := win.OpenSCManager(nil, nil, win.SC_MANAGER_CONNECT)
 				if err != nil {
-					return nil // 서비스 관리자에는 들어갈 수 있어야 시험이 된다
+					return fmt.Errorf("서비스 관리자에 들어가지 못해 시험이 안 됐다: %v", err)
 				}
 				defer win.CloseServiceHandle(m)
 				n, _ := win.UTF16PtrFromString("Noah")
@@ -628,22 +636,22 @@ func denied(me, other *person) {
 	}
 	check(errors.Is(ask(other.pipe(), "", "POST", "http://drc/api/own/ticket", nil, nil), win.ERROR_ACCESS_DENIED), "주인이 아닌 사용자는 통로에 들어가지 못한다")
 	var e *http.Client = http.DefaultClient
-	check(ask(e, "", "GET", me.page+"/api/state", nil, nil) != nil, "열쇠 없이는 화면의 답을 받지 못한다")
-	check(ask(e, me.key, "POST", me.page+"/api/own/ticket", nil, nil) != nil, "화면으로는 새 표를 받지 못한다")
+	check(refused(ask(e, "", "GET", me.page+"/api/state", nil, nil)), "열쇠 없이는 화면의 답을 받지 못한다")
+	check(refused(ask(e, me.key, "POST", me.page+"/api/own/ticket", nil, nil)), "화면으로는 새 표를 받지 못한다")
 	secret := `C:\noah-secret`
 	need(os.MkdirAll(secret, 0o755))
 	must("icacls", secret, "/inheritance:r", "/grant", "*S-1-5-18:(OI)(CI)(F)", "/grant", "*S-1-5-32-544:(OI)(CI)(F)")
 	for _, p := range []string{secret, `C:\Windows\System32\config`, `C:\Windows`, `C:\Program Files`, `C:\ProgramData`, `C:\Users`, `C:\`, stateDir} {
-		check(me.web("POST", "/api/folder", map[string]string{"path": p}, nil) != nil, "주인이 읽을 수 없거나 Windows의 것인 폴더는 서비스에게 읽히지 못한다: "+p)
+		check(refused(me.web("POST", "/api/folder", map[string]string{"path": p}, nil)), "주인이 읽을 수 없거나 Windows의 것인 폴더는 서비스에게 읽히지 못한다: "+p)
 		var j struct{ Job string }
 		s := me.state()
-		check(me.web("POST", "/api/restore", map[string]string{"item": s.Target.Items[0].ID, "store": s.Target.Stores[0].ID, "snapshot": s.Runs[0].Snapshot, "parent": p}, &j) != nil, "그런 폴더에 되살리게 하지 못한다: "+p)
+		check(refused(me.web("POST", "/api/restore", map[string]string{"item": s.Target.Items[0].ID, "store": s.Target.Stores[0].ID, "snapshot": s.Runs[0].Snapshot, "parent": p}, &j)), "그런 폴더에 되살리게 하지 못한다: "+p)
 	}
 	// 정션으로 속이기: 내 폴더 안의 정션이 관리자 폴더를 가리킨다
 	j := `C:\noah-people\지름길`
 	must("cmd", "/c", "mklink", "/J", j, secret)
-	check(me.web("POST", "/api/folder", map[string]string{"path": j}, nil) != nil, "정션으로 속여 관리자 폴더를 백업시키지 못한다")
-	check(me.web("POST", "/api/office/move", map[string]string{"path": j + `\노아`}, nil) != nil, "정션으로 속여 관리자 폴더에 쓰게 하지 못한다")
+	check(refused(me.web("POST", "/api/folder", map[string]string{"path": j}, nil)), "정션으로 속여 관리자 폴더를 백업시키지 못한다")
+	check(refused(me.web("POST", "/api/office/move", map[string]string{"path": j + `\노아`}, nil)), "정션으로 속여 관리자 폴더에 쓰게 하지 못한다")
 	need(os.Remove(j))
 	s, _ := run("icacls", prog+`\engine`)
 	check(!strings.Contains(s, "APPLICATION PACKAGES"), "앱 칸의 프로그램은 엔진을 읽지 못한다", s)
