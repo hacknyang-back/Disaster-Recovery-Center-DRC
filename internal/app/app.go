@@ -1,0 +1,485 @@
+// Package app 은 일꾼이다. 일정대로 백업하고, 되살려 보고, 기록한다. 화면과 명령은 모두 여기에 부탁한다.
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/core"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/engine"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/engine/kopia"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/paper"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/platform"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/platform/local"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/third_party"
+)
+
+// Version 은 빌드할 때 넣는다.
+var Version = "dev"
+
+// Options 는 자리들이다. 비우면 정해진 자리를 쓴다.
+type Options struct {
+	Dir      string // 상태 폴더
+	Engine   string // 엔진 파일
+	Programs string // drc-fetch와 drc-drill이 있는 폴더
+	Now      func() time.Time
+}
+
+type App struct {
+	o      Options
+	plat   platform.Platform
+	eng    engine.Engine
+	lock   net.Listener // 이 상태 폴더를 쓰는 일꾼은 하나뿐이다
+	ledger *core.Ledger
+
+	mu     sync.Mutex
+	target core.Target
+	evs    []core.Evidence
+	jobs   []*Job // 앞의 것이 지금 도는 것
+	done   []*Job
+	wake   chan struct{}
+	askTwo map[string][2]int // 종이 확인: 물어본 묶음
+
+}
+
+// Job 은 사람이 시켰거나 일정이 시킨 일 하나다. 한 번에 하나씩만 돈다.
+type Job struct {
+	ID     string    `json:"id"`
+	Kind   string    `json:"kind"` // backup, drill, restore, read_part
+	Item   string    `json:"item,omitempty"`
+	Store  string    `json:"store,omitempty"`
+	Step   string    `json:"step"`
+	Done   int64     `json:"done"`
+	Total  int64     `json:"total"`
+	Start  time.Time `json:"start,omitzero"`
+	End    time.Time `json:"end,omitzero"`
+	Error  string    `json:"error,omitempty"`
+	Detail string    `json:"detail,omitempty"`
+	Result any       `json:"result,omitempty"`
+
+	do     func(context.Context, *Job) (any, error)
+	cancel context.CancelFunc
+	fin    chan struct{}
+}
+
+// DefaultDir 은 상태 폴더의 자리다.
+func DefaultDir() string {
+	if d := os.Getenv("DRC_HOME"); d != "" {
+		return d
+	}
+	if d := os.Getenv("XDG_DATA_HOME"); filepath.IsAbs(d) {
+		return filepath.Join(d, "drc")
+	}
+	h, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(h, ".local", "share", "drc")
+}
+
+// FindEngine 은 우리와 함께 깔린 엔진만 찾는다. PATH나 지금 폴더에서 찾지 않는다.
+func FindEngine() string {
+	if e := os.Getenv("DRC_ENGINE"); filepath.IsAbs(e) {
+		return e
+	}
+	return filepath.Join(programs(), "engine", "kopia")
+}
+
+func programs() string {
+	self, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	if real, err := filepath.EvalSymlinks(self); err == nil {
+		self = real
+	}
+	return filepath.Dir(self)
+}
+
+// Open 은 상태 폴더를 열고 혼자 쓰는지 확인한다.
+func Open(o Options) (*App, error) {
+	if o.Dir == "" {
+		o.Dir = DefaultDir()
+	}
+	if o.Engine == "" {
+		o.Engine = FindEngine()
+	}
+	if o.Programs == "" {
+		o.Programs = programs()
+	}
+	if o.Now == nil {
+		o.Now = time.Now
+	}
+	if !filepath.IsAbs(o.Dir) {
+		return nil, errors.New("상태 폴더의 자리를 정하지 못했습니다")
+	}
+	if err := os.MkdirAll(o.Dir, 0o700); err != nil {
+		return nil, err
+	}
+	a := &App{o: o, plat: local.New(filepath.Join(o.Dir, "secrets")), wake: make(chan struct{}, 1), askTwo: map[string][2]int{}}
+	a.eng = kopia.Engine{Path: o.Engine, TempDir: filepath.Join(o.Dir, "tmp")}
+	if ps := a.plat.CheckInstall(o.Dir); len(ps) > 0 {
+		return nil, fmt.Errorf("안전하지 않아 켜지 않습니다: %s", ps[0].Text)
+	}
+	var err error
+	if a.lock, err = a.plat.ListenLocal(o.Dir); err != nil {
+		return nil, err
+	}
+	if err := a.load(); err != nil {
+		_ = a.lock.Close()
+		return nil, err
+	}
+	// 앞에서 갑자기 꺼졌으면 남은 임시 설정(열쇠가 들어 있을 수 있다)과 시험 폴더를 치운다
+	for _, d := range []string{"tmp", "work"} {
+		removeAll(filepath.Join(o.Dir, d))
+		if err := os.MkdirAll(filepath.Join(o.Dir, d), 0o700); err != nil {
+			_ = a.lock.Close()
+			return nil, err
+		}
+	}
+	return a, os.MkdirAll(filepath.Join(o.Dir, "manifests"), 0o700)
+}
+
+// removeAll 은 되살린 폴더도 지운다. 되살린 폴더에는 쓰기 권한이 없는 것이 있을 수 있다.
+func removeAll(p string) error {
+	if err := os.RemoveAll(p); err == nil {
+		return nil
+	}
+	_ = filepath.WalkDir(p, func(q string, d os.DirEntry, err error) error {
+		if d != nil && d.IsDir() {
+			_ = os.Chmod(q, 0o700)
+		}
+		return nil
+	})
+	return os.RemoveAll(p)
+}
+
+func (a *App) path(n ...string) string { return filepath.Join(append([]string{a.o.Dir}, n...)...) }
+func (a *App) now() time.Time          { return a.o.Now() }
+
+func (a *App) load() error {
+	b, err := os.ReadFile(a.path("target.json"))
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		pin := third_party.PinnedEngine()
+		h := a.plat.Describe()
+		a.target = core.Target{Format: core.FormatTarget, ID: core.NewID("t"), Name: h.Name, OS: h.OS, AlwaysOn: true, Items: []core.Item{}, Stores: []core.Store{},
+			Keep: core.Keep{Daily: 30, Weekly: 8, Monthly: 12}, Engine: core.EngineRef{Name: pin.Name, Version: pin.Version}}
+	case err != nil:
+		return err
+	default:
+		if a.target, err = core.ParseTarget(b); err != nil {
+			return fmt.Errorf("설정을 읽지 못했습니다: %w", err)
+		}
+	}
+	if a.evs, err = core.ReadLedger(a.path("ledger.jsonl")); err != nil {
+		return err
+	}
+	a.ledger, err = core.OpenLedger(a.path("ledger.jsonl"))
+	if errors.Is(err, core.ErrLedgerBroken) {
+		return nil // 화면은 연다. 판정은 모두 "모름"이 되고, 새 기록은 쓰지 않는다
+	}
+	return err
+}
+
+// change 는 설정을 고쳐서 확인한 다음 저장한다. 하나라도 어긋나면 아무것도 바뀌지 않는다.
+func (a *App) change(f func(t *core.Target) error) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	b, _ := json.Marshal(a.target)
+	var t core.Target
+	if err := json.Unmarshal(b, &t); err != nil {
+		return err
+	}
+	if err := f(&t); err != nil {
+		return err
+	}
+	if err := t.Validate(); err != nil {
+		return err
+	}
+	b, err := json.MarshalIndent(t, "", "  ")
+	if err != nil {
+		return err
+	}
+	if _, err := core.ParseTarget(b); err != nil { // 다시 못 읽을 설정은 쓰지 않는다
+		return err
+	}
+	if err := writeFile(a.path("target.json"), b); err != nil {
+		return err
+	}
+	a.target = t
+	return nil
+}
+
+func writeFile(p string, b []byte) error {
+	f, err := os.CreateTemp(filepath.Dir(p), ".new-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	_, err = f.Write(b)
+	if err == nil {
+		err = f.Sync()
+	}
+	if e := f.Close(); err == nil {
+		err = e
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), p)
+}
+
+// Target 은 지금 설정의 사본이다.
+func (a *App) Target() (t core.Target) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	b, _ := json.Marshal(a.target)
+	_ = json.Unmarshal(b, &t)
+	return
+}
+
+func (a *App) Evidence() []core.Evidence {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return slices.Clone(a.evs)
+}
+
+// Verdict 는 저장해 둔 답이 아니라 언제나 증거에서 다시 계산한 답이다.
+func (a *App) Verdict() core.Verdict { return core.Judge(a.Target(), a.Evidence(), a.now()) }
+
+func (a *App) record(e core.Evidence) error {
+	if a.ledger == nil {
+		return core.ErrLedgerBroken
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if err := a.ledger.Append(&e); err != nil {
+		return err
+	}
+	a.evs = append(a.evs, e)
+	return nil
+}
+
+func (a *App) item(id string) (core.Item, error) {
+	for _, it := range a.Target().Items {
+		if it.ID == id {
+			return it, nil
+		}
+	}
+	return core.Item{}, errors.New("그런 항목이 없습니다")
+}
+
+// store 는 저장소 하나를 준다. id를 비우면 사무실 저장소다.
+func (a *App) store(id string) (core.Store, error) {
+	for _, s := range a.Target().Stores {
+		if s.ID == id || id == "" && s.Place == core.PlaceOffice {
+			return s, nil
+		}
+	}
+	if id == "" {
+		return core.Store{}, errors.New("보관할 곳을 아직 정하지 않았습니다")
+	}
+	return core.Store{}, errors.New("그런 보관하는 곳이 없습니다")
+}
+
+func repoOf(s core.Store) engine.Repo { return paper.PlaceOf(s).Repo() }
+
+const passwordName = "data.password"
+
+func (a *App) secrets(s core.Store) (engine.Secrets, error) {
+	p, err := a.plat.LoadSecret(passwordName)
+	if err != nil {
+		return engine.Secrets{}, errors.New("자료 암호를 읽지 못했습니다")
+	}
+	out := engine.Secrets{Password: engine.NewSecret(string(p))}
+	if s.Kind == "s3" {
+		k, err1 := a.plat.LoadSecret(s.ID + ".access")
+		v, err2 := a.plat.LoadSecret(s.ID + ".secret")
+		if err1 != nil || err2 != nil {
+			return out, errors.New("저장소 열쇠를 읽지 못했습니다")
+		}
+		out.AccessKey, out.SecretKey = string(k), engine.NewSecret(string(v))
+	}
+	return out, nil
+}
+
+// inside 는 p가 dir 안(또는 같은 곳)인지 본다. 둘 다 링크를 푼 절대 경로여야 한다.
+func inside(p, dir string) bool {
+	rel, err := filepath.Rel(dir, p)
+	return err == nil && filepath.IsLocal(rel)
+}
+
+// real 은 링크를 모두 푼 경로다. 아직 없는 곳이면 있는 윗폴더까지 푼다.
+func real(p string) (string, error) {
+	if !filepath.IsAbs(p) {
+		return "", errors.New("전체 경로(/로 시작하는 경로)를 적어 주세요")
+	}
+	p = filepath.Clean(p)
+	for q, tail := p, ""; ; {
+		if r, err := filepath.EvalSymlinks(q); err == nil {
+			return filepath.Join(r, tail), nil
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+		if q == filepath.Dir(q) {
+			return p, nil
+		}
+		tail, q = filepath.Join(filepath.Base(q), tail), filepath.Dir(q)
+	}
+}
+
+// AddFolder 는 지킬 폴더를 하나 더한다.
+func (a *App) AddFolder(path, name string) (id string, err error) {
+	src, err := real(path)
+	if err != nil {
+		return "", err
+	}
+	st, err := os.Stat(src)
+	if err != nil || !st.IsDir() {
+		return "", fmt.Errorf("폴더를 찾을 수 없습니다: %s", path)
+	}
+	home, err := real(a.o.Dir)
+	if err != nil {
+		return "", err
+	}
+	if inside(src, home) {
+		return "", errors.New("노아의 설정 폴더는 지킬 폴더로 고를 수 없습니다. 설정은 사본마다 함께 들어갑니다")
+	}
+	id = core.NewID("i")
+	return id, a.change(func(t *core.Target) error {
+		it := core.Item{ID: id, Name: strings.TrimSpace(name), Kind: "folder", Rank: 1, Scope: core.Scope{Path: src},
+			Schedule: core.Schedule{Full: "daily@02:00"}, Tests: core.Tests{OfficeDays: 92, FarDays: 92}}
+		if it.Name == "" {
+			it.Name = filepath.Base(src)
+		}
+		if inside(home, src) {
+			rel, _ := filepath.Rel(src, home) // 비밀과 시험 폴더가 있는 곳이라 뺀다. 화면에 뺀 것으로 보인다
+			it.Scope.Exclude = []string{filepath.ToSlash(rel)}
+		}
+		for _, o := range t.Items {
+			if o.Scope.Path == src {
+				return errors.New("이미 지키고 있는 폴더입니다")
+			}
+		}
+		for _, s := range t.Stores {
+			if s.Kind == "folder" && (inside(s.Path, src) || inside(src, s.Path)) {
+				return errors.New("보관하는 곳이 지킬 폴더 안에 있거나 그 반대입니다. 서로 다른 곳을 고르세요")
+			}
+		}
+		t.Items = append(t.Items, it)
+		return nil
+	})
+}
+
+// SetItem 은 사람이 정하는 것만 바꾼다: 이름, 범위, 목표, 일정. 자리(경로)는 바꾸지 않는다.
+func (a *App) SetItem(id string, name string, scope core.Scope, goal core.Goal, sched core.Schedule) error {
+	return a.change(func(t *core.Target) error {
+		for i := range t.Items {
+			it := &t.Items[i]
+			if it.ID != id {
+				continue
+			}
+			scope.Path = it.Scope.Path
+			if err := checkScope(it.Kind, scope); err != nil {
+				return err
+			}
+			it.Scope, it.Goal, it.Schedule = scope, goal, sched
+			if name = strings.TrimSpace(name); name != "" {
+				it.Name = name
+			}
+			return nil
+		}
+		return errors.New("그런 항목이 없습니다")
+	})
+}
+
+// RemoveItem 은 더는 지키지 않게 한다. 이미 뜬 사본은 지우지 않는다.
+func (a *App) RemoveItem(id string) error {
+	return a.change(func(t *core.Target) error {
+		n := len(t.Items)
+		t.Items = slices.DeleteFunc(t.Items, func(it core.Item) bool { return it.ID == id })
+		if len(t.Items) == n {
+			return errors.New("그런 항목이 없습니다")
+		}
+		return nil
+	})
+}
+
+// AddOffice 는 가까운 곳(다른 디스크, 외장 디스크, 공유 폴더)에 저장소를 만든다.
+func (a *App) AddOffice(ctx context.Context, path string) (id string, err error) {
+	dst, err := real(path)
+	if err != nil {
+		return "", err
+	}
+	if st, err := os.Stat(filepath.Dir(dst)); err != nil || !st.IsDir() {
+		return "", fmt.Errorf("보관할 곳의 윗폴더가 없습니다: %s", filepath.Dir(dst))
+	}
+	t := a.Target()
+	home, _ := real(a.o.Dir)
+	if inside(dst, home) || inside(home, dst) {
+		return "", errors.New("노아의 설정 폴더에는 보관할 수 없습니다")
+	}
+	for _, it := range t.Items {
+		if it.Scope.Path != "" && (inside(dst, it.Scope.Path) || inside(it.Scope.Path, dst)) {
+			return "", errors.New("지킬 폴더 안에는 보관할 수 없습니다. 다른 디스크나 외장 디스크를 고르세요")
+		}
+	}
+	for _, s := range t.Stores {
+		if s.Place == core.PlaceOffice {
+			return "", errors.New("가까운 보관 장소는 하나입니다")
+		}
+	}
+	if _, err := a.plat.LoadSecret(passwordName); err != nil {
+		if err := a.plat.SaveSecret(passwordName, []byte(paper.NewPassword())); err != nil {
+			return "", err
+		}
+	}
+	s := core.Store{ID: core.NewID("s"), Place: core.PlaceOffice, Kind: "folder", Path: dst}
+	sec, err := a.secrets(s)
+	if err != nil {
+		return "", err
+	}
+	if ents, err := os.ReadDir(dst); err == nil && len(ents) > 0 {
+		if _, err := os.Stat(filepath.Join(dst, "kopia.repository.f")); err != nil {
+			return "", errors.New("보관할 폴더가 비어 있지 않습니다. 새 폴더 이름을 적어 주세요")
+		}
+	}
+	err = a.eng.Create(ctx, repoOf(s), sec)
+	if errors.Is(err, engine.ErrRepoExists) { // 우리 암호로 열리는 저장소면 이어 쓴다. 아니면 건드리지 않는다
+		x, oerr := a.eng.Open(ctx, repoOf(s), sec, engine.OpenOpts{ReadOnly: true})
+		if oerr != nil {
+			return "", errors.New("이 폴더에는 다른 백업이 들어 있습니다. 새 폴더를 고르세요")
+		}
+		err = x.Close()
+	}
+	if err != nil {
+		return "", err
+	}
+	return s.ID, a.change(func(t *core.Target) error {
+		t.Stores = append(t.Stores, s)
+		t.PaperID = "" // 보관하는 곳이 바뀌면 종이를 다시 만들어야 한다
+		return nil
+	})
+}
+
+// Close 는 도는 일을 멈추고 문을 닫는다.
+func (a *App) Close() error {
+	a.mu.Lock()
+	for _, j := range a.jobs {
+		if j.cancel != nil {
+			j.cancel()
+		}
+	}
+	a.mu.Unlock()
+	return a.lock.Close()
+}

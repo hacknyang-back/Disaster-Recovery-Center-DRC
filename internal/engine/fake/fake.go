@@ -191,6 +191,9 @@ func (x *session) Restore(_ context.Context, id, sub string, into engine.EmptyDi
 			}
 			rel = strings.TrimPrefix(strings.TrimPrefix(rel, sub), "/")
 		}
+		if rel == "" && e.Type != "d" {
+			rel = filepath.Base(sub)
+		}
 		if rel != "" && rel != "." && !filepath.IsLocal(rel) {
 			return st, engine.ErrCorrupt
 		}

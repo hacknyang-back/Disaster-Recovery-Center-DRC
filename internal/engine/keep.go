@@ -8,18 +8,29 @@ import (
 var kst = time.FixedZone("KST", 9*3600)
 
 // Expired 는 보관 규칙에 맞지 않아 지워도 되는 사본의 번호다. 날마다, 주마다, 달마다 가장 새 것을 남긴다.
-// 항목마다 가장 새 사본은 규칙과 상관없이 남긴다. 규칙이 모두 0이면 아무것도 지우지 않는다.
+// 항목마다 가장 새 사본과 그 앞 48시간의 사본은 규칙과 상관없이 남긴다. 규칙이 모두 0이면 아무것도 지우지 않는다.
+// 기록표 사본(이름표 for)은 주인 사본과 함께 남고 함께 사라진다.
 func Expired(all []Snapshot, k KeepRule) (out []string) {
 	if k.Daily <= 0 && k.Weekly <= 0 && k.Monthly <= 0 {
 		return nil
 	}
 	by := map[string][]Snapshot{}
+	there, gone := map[string]bool{}, map[string]bool{}
 	for _, s := range all {
+		there[s.ID] = true
+		if s.Tags["for"] != "" {
+			continue
+		}
 		by[s.RecordAs] = append(by[s.RecordAs], s)
 	}
 	for _, ss := range by {
 		slices.SortFunc(ss, func(a, b Snapshot) int { return b.Start.Compare(a.Start) })
-		keep := map[string]bool{ss[0].ID: true}
+		keep := map[string]bool{}
+		for _, s := range ss {
+			if ss[0].Start.Sub(s.Start) <= 48*time.Hour {
+				keep[s.ID] = true
+			}
+		}
 		mark := func(n int, name func(time.Time) string) {
 			seen := map[string]bool{}
 			for _, s := range ss {
@@ -35,7 +46,13 @@ func Expired(all []Snapshot, k KeepRule) (out []string) {
 		for _, s := range ss {
 			if !keep[s.ID] {
 				out = append(out, s.ID)
+				gone[s.ID] = true
 			}
+		}
+	}
+	for _, s := range all {
+		if f := s.Tags["for"]; f != "" && (gone[f] || !there[f]) {
+			out = append(out, s.ID)
 		}
 	}
 	slices.Sort(out)

@@ -239,6 +239,38 @@ func TestC1ExcludeOnlyWhatWasAsked(t *testing.T) {
 	})
 }
 
+func TestC1PartOfACopy(t *testing.T) {
+	engines(t, func(t *testing.T, e engine.Engine, _ string) {
+		src := t.TempDir()
+		for _, f := range []string{"a/b/c", "a/b/d", "a/x", "ab/z"} {
+			write(t, filepath.Join(src, filepath.FromSlash(f)), []byte(f))
+		}
+		_, s := openNew(t, e)
+		snap, err := s.Backup(ctx, engine.BackupSpec{ReadFrom: src, RecordAs: "/i_up"}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for sub, want := range map[string][]string{"a/b": {"c", "d"}, "a": {"b", "x"}, "a/b/c": {"c"}} {
+			d := must[engine.EmptyDir](t)(engine.NewEmptyDir(filepath.Join(t.TempDir(), "r")))
+			if _, err := s.Restore(ctx, snap.ID, sub, d, nil); err != nil {
+				t.Fatalf("%s: %v", sub, err)
+			}
+			var got []string
+			ents, _ := os.ReadDir(d.Path())
+			for _, e := range ents {
+				got = append(got, e.Name())
+			}
+			if strings.Join(got, " ") != strings.Join(want, " ") {
+				t.Errorf("%s: %v, 기대 %v", sub, got, want)
+			}
+		}
+		d := must[engine.EmptyDir](t)(engine.NewEmptyDir(filepath.Join(t.TempDir(), "r")))
+		if _, err := s.Restore(ctx, snap.ID, "../밖", d, nil); err == nil {
+			t.Error("사본 밖을 받았다")
+		}
+	})
+}
+
 func TestC2Unreadable(t *testing.T) {
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 		t.Skip("NOT RUN: 읽지 못하는 파일을 만드는 방법이 다르다. Windows 자리가 ACL로 만든다")

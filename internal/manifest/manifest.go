@@ -423,6 +423,35 @@ func Missing(root string, must []string) (out []string) {
 	return
 }
 
+// Under 는 기록표에서 폴더나 파일 하나에 해당하는 부분만 떼어 낸다. 파일 하나면 one이 참이다.
+func (t *Table) Under(sub string) (*Table, bool, error) {
+	out := &Table{Head: t.Head}
+	out.Head.Scope.Must, out.Head.Bytes = nil, 0
+	for _, e := range t.Entries {
+		n := Name(e)
+		switch {
+		case n == sub && e.Type != "d":
+			e.Path, e.Raw = path.Base(e.Path), nil
+			out.Entries, out.Head.Bytes = []Entry{e}, e.Size
+			return out, true, nil
+		case strings.HasPrefix(n, sub+"/"):
+			if len(e.Raw) > 0 {
+				e.Raw = e.Raw[len(sub)+1:]
+			}
+			e.Path = e.Path[min(len(sub)+1, len(e.Path)):]
+			out.Entries = append(out.Entries, e)
+			out.Head.Bytes += e.Size
+		case n == sub:
+			out.Head.Entries = 1
+		}
+	}
+	if out.Head.Entries != 1 && len(out.Entries) == 0 {
+		return nil, false, fmt.Errorf("사본에 없는 이름입니다: %.200q", sub)
+	}
+	out.Head.Entries = int64(len(out.Entries))
+	return out, false, nil
+}
+
 const maxNames = 50
 
 // Compare 는 되살린 폴더를 기록표와 견준다. 범위는 기록표에 적힌 것(백업할 때 정한 것)만 쓴다.

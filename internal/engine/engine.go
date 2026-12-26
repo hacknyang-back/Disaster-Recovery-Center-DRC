@@ -100,6 +100,7 @@ type OpenOpts struct {
 type Session interface {
 	Backup(ctx context.Context, b BackupSpec, p Progress) (Snapshot, error)
 	List(ctx context.Context) ([]Snapshot, error)
+	// Restore 는 사본을 빈 폴더에 푼다. sub가 폴더면 그 안의 것을, 파일이면 그 파일 하나를 into 바로 안에 둔다
 	Restore(ctx context.Context, id string, sub string, into EmptyDir, p Progress) (RestoreStats, error)
 	VerifyPart(ctx context.Context, part, of int) (VerifyResult, error)                       // 차례로 실제로 읽는다. 무작위가 아니다
 	CopyTo(ctx context.Context, dst Repo, s Secrets, l Limits, p Progress) (CopyStats, error) // 절대 지우거나 덮지 않는다

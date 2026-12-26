@@ -413,6 +413,10 @@ func (x *session) Restore(ctx context.Context, id, sub string, into engine.Empty
 	}
 	stop := watch(into.Path(), p)
 	_, err := x.run(ctx, append(args, "--", src, into.Path())...)
+	if err != nil && sub != "" && strings.Contains(err.Error(), "already exists") && into.Recheck() == nil {
+		// 폴더가 아니라 파일 하나였다. Kopia는 파일이 될 이름을 달라고 한다. 폴더는 아직 비어 있다
+		_, err = x.run(ctx, append(args, "--", src, filepath.Join(into.Path(), filepath.Base(filepath.FromSlash(sub))))...)
+	}
 	stop()
 	return st, err
 }
