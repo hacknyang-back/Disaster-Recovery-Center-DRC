@@ -18,7 +18,7 @@ type Keys struct{ Up, Read, Lock, Clean engine.Secrets }
 //
 // 지우기가 거절됐다고 모두 잠금은 아니다. 권한이 없어서, 열쇠가 틀려서, 끊겨서 거절된 것은 세지 않는다.
 // 정리 열쇠가 있으면 같은 열쇠로 "잠금이 끝난 파일"과 "잠긴 파일"을 지워 본다. 앞의 것만 지워져야 "직접 확인"이다.
-func Check(ctx context.Context, r engine.Repo, k Keys, now func() time.Time) (v core.CheckValue, err error) {
+func Check(ctx context.Context, r engine.Repo, k Keys) (v core.CheckValue, err error) {
 	id := core.NewID("c") + "/"
 	at := func(s engine.Secrets) *Client {
 		q := r
@@ -89,6 +89,9 @@ func Check(ctx context.Context, r engine.Repo, k Keys, now func() time.Time) (v 
 		return v, nil
 	}
 
+	at0 := up.Skew // 잠금은 저장소의 시계로 돈다. 이 컴퓨터의 시계로 견주지 않는다
+	store := func() time.Time { return time.Now().Add(at0) }
+
 	// 4. 올린 것에 잠금이 정말 붙었나
 	ver := ""
 	if err = rd.Versions(ctx, id+"a", func(o Object) error { ver = o.Version; return nil }); err != nil {
@@ -98,7 +101,7 @@ func Check(ctx context.Context, r engine.Repo, k Keys, now func() time.Time) (v 
 	if err != nil {
 		return
 	}
-	held := l.Mode == "COMPLIANCE" && l.Until.After(now().Add(time.Duration(g.Days)*24*time.Hour-time.Hour)) && lockOK
+	held := l.Mode == "COMPLIANCE" && l.Until.After(store().Add(time.Duration(g.Days)*24*time.Hour-time.Hour)) && lockOK
 	add("올린 것에 잠금이 붙기", held, core.Stamp(l.Until)+"까지")
 	v.Until = l.Until
 	if !held {
@@ -135,7 +138,7 @@ func Check(ctx context.Context, r engine.Repo, k Keys, now func() time.Time) (v 
 			unsure(x.name+"로 지울 수 없음", "확인하지 못함")
 		}
 	}
-	switch e := lk.Extend(ctx, id+"a", ver, now().Add(24*time.Hour)); {
+	switch e := lk.Extend(ctx, id+"a", ver, store().Add(24*time.Hour)); {
 	case e == nil:
 		add("잠금 줄이기가 거절됨", false, "잠금이 줄었습니다")
 		v.Lock = "none"
@@ -174,7 +177,7 @@ func Check(ctx context.Context, r engine.Repo, k Keys, now func() time.Time) (v 
 	cl := at(k.Clean)
 	defer cl.Close()
 	short := 3 * time.Second
-	sver, e := cl.put(ctx, id+"b", strings.NewReader("noah 곧 풀림"), map[string]string{"x-amz-object-lock-mode": "COMPLIANCE", "x-amz-object-lock-retain-until-date": now().Add(short).UTC().Format("2006-01-02T15:04:05Z")})
+	sver, e := cl.put(ctx, id+"b", strings.NewReader("noah 곧 풀림"), map[string]string{"x-amz-object-lock-mode": "COMPLIANCE", "x-amz-object-lock-retain-until-date": store().Add(short).UTC().Format("2006-01-02T15:04:05Z")})
 	if e != nil || sver == "" {
 		unsure("지울 수 있는 열쇠로도 못 지움", "견줄 파일을 만들지 못했습니다")
 		return v, nil

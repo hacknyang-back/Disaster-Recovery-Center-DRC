@@ -479,7 +479,10 @@ func (a *App) SaveLog(ctx context.Context, it core.Item) (r core.Run, err error)
 
 // recordLog 는 결과가 달라졌거나 한 시간이 지났을 때만 기록장에 적는다. 그사이의 좋은 결과는 메모리에만 있다.
 // 갑자기 꺼지면 최근 한 시간의 좋은 결과를 잊는데, 그러면 실제보다 오래된 것으로 보일 뿐 더 좋게 보이지는 않는다.
-func (a *App) recordLog(r core.Run) error {
+func (a *App) recordLog(r core.Run) error { return a.recordQuiet(r.Item, r, false) }
+
+// recordQuiet 은 자주 도는 일(변경 기록, 다른 장소로 복사)의 결과를 적는다. 잘 된 것은 한 시간에 한 번만 기록장에 적고 그사이의 것은 key로 외워 둔다.
+func (a *App) recordQuiet(key string, r core.Run, always bool) error {
 	var last *core.Run
 	fails := 0
 	for _, e := range a.ledgerEvidence() {
@@ -491,7 +494,19 @@ func (a *App) recordLog(r core.Run) error {
 			}
 		}
 	}
-	quiet := last != nil && last.Result == r.Result && r.Start.Sub(last.Start) < logEvidence && !r.Start.Before(last.Start) && (r.Result != core.ResFailed || fails >= 3)
+	quiet := !always && last != nil && last.Result == r.Result && r.Start.Sub(last.Start) < logEvidence && !r.Start.Before(last.Start) && (r.Result != core.ResFailed || fails >= 3)
+	if r.Job == "copy" && r.Result == core.ResOK { // 적지 않고 지나간 복사가 보낸 크기도 잃지 않는다
+		a.mu.Lock()
+		if o, ok := a.fresh[key]; ok {
+			r.Files, r.Bytes = r.Files+o.Files, r.Bytes+o.Bytes
+			for _, h := range o.Holds {
+				if h.Kind != engine.KindLog && !slices.ContainsFunc(r.Holds, func(q core.SnapRef) bool { return q.Snapshot == h.Snapshot }) {
+					r.Holds = append(r.Holds, h)
+				}
+			}
+		}
+		a.mu.Unlock()
+	}
 	if quiet {
 		if r.Result != core.ResFailed {
 			a.mu.Lock()
@@ -499,14 +514,14 @@ func (a *App) recordLog(r core.Run) error {
 				r.ID, r.Format = core.NewID("r"), core.FormatRun
 				r.Seq = seqOf(a.evs[n-1])
 			}
-			a.fresh[r.Item] = r
+			a.fresh[key] = r
 			a.mu.Unlock()
 		}
 		return nil
 	}
 	a.mu.Lock()
-	kept, ok := a.fresh[r.Item]
-	delete(a.fresh, r.Item)
+	kept, ok := a.fresh[key]
+	delete(a.fresh, key)
 	a.mu.Unlock()
 	if ok && r.Result == core.ResFailed { // 어디까지 담았었는지는 남긴다
 		kept.Seq = 0

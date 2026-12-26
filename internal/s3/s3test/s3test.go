@@ -145,3 +145,23 @@ func (s *Server) Raw(k Key, method, path, query string, h map[string]string, bod
 	_, _ = io.Copy(&b, r.Body)
 	return r.StatusCode, b.String()
 }
+
+// Wreck 은 올리는 열쇠와 정리 열쇠를 모두 훔친 사람이 하는 일이다. 절반은 쓰레기로 덮고 절반은 숨긴다. 지난 판은 잠겨 있어 못 지운다.
+func (s *Server) Wreck(prefix string) (n int) {
+	s.t.Helper()
+	c := s3.New(s.Repo(prefix), s.Read.Secrets(""))
+	defer c.Close()
+	var names []string
+	if err := c.List(context.Background(), "", func(o s3.Object) error { names = append(names, o.Name); return nil }); err != nil {
+		s.t.Fatal(err)
+	}
+	for i, x := range names {
+		path := "/" + s.Bucket + "/" + prefix + x
+		if i%2 == 0 {
+			s.Raw(s.Up, "PUT", path, "", nil, "쓰레기")
+		} else {
+			s.Raw(s.Clean, "DELETE", path, "", nil, "")
+		}
+	}
+	return len(names)
+}

@@ -64,15 +64,8 @@ func (a *App) MakePaper(store string) (html string, p paper.Paper, err error) {
 	pin := third_party.PinnedEngine()
 	p = paper.Paper{Format: core.FormatPaper, ID: core.NewID("p"), Name: t.Name, Target: t.ID, Made: a.now().UTC().Truncate(time.Second), Store: paper.PlaceOf(s),
 		Password: sec.Password.Reveal(), Engine: paper.Engine{Name: pin.Name, Version: pin.Version, URL: pin.File.URL, Archive: pin.File.ArchiveSHA256, SHA256: pin.File.SHA256}}
-	if s.Kind == "s3" {
+	if s.Kind == "s3" { // 읽기만 되는 열쇠다
 		p.AccessKey, p.SecretKey = sec.AccessKey, sec.SecretKey.Reveal()
-		if k, err := a.plat.LoadSecret(s.ID + ".recovery.access"); err == nil { // 종이에는 읽기만 되는 열쇠를 적는다
-			v, err := a.plat.LoadSecret(s.ID + ".recovery.secret")
-			if err != nil {
-				return "", p, err
-			}
-			p.AccessKey, p.SecretKey = string(k), string(v)
-		}
 	}
 	for _, it := range t.Items {
 		q := paper.Item{ID: it.ID, Name: it.Label(), Kind: it.Kind, Rank: it.Rank}

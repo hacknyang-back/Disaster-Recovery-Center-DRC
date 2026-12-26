@@ -42,29 +42,31 @@ type App struct {
 	lock   net.Listener // 이 상태 폴더를 쓰는 일꾼은 하나뿐이다
 	ledger *core.Ledger
 
-	mu     sync.Mutex
-	target core.Target
-	evs    []core.Evidence
-	jobs   []*Job // 앞의 것이 지금 도는 것
-	done   []*Job
-	wake   chan struct{}
-	askTwo map[string][2]int // 종이 확인: 물어본 묶음
-	web    *webUI
-	quit   chan struct{}   // drc stop
-	life   context.Context // 일꾼이 켜져 있는 동안
-	die    context.CancelFunc
-	logs   sync.Mutex           // 변경 기록을 담거나 치우는 일은 한 번에 하나
-	recv   map[string]*receiver // DB마다 변경 기록 받기
-	fresh  map[string]core.Run  // 기록장에 아직 적지 않은 가장 새 변경 기록 사본
-	making sync.Mutex           // 보관할 곳을 만들거나 바꾸는 일은 한 번에 하나
-	tried  map[string]time.Time // 때가 돼서 스스로 백업한 마지막 때. 기록장에 못 적을 때만 본다
-	unsaid bool                 // 결과를 기록장에 쓰지 못한 적이 있다. 쓸 수 있을 때까지 아무것도 초록이 아니다
+	mu      sync.Mutex
+	target  core.Target
+	evs     []core.Evidence
+	jobs    []*Job // 줄마다 앞의 것이 지금 도는 것
+	done    []*Job
+	wake    chan struct{}
+	wakeFar chan struct{}
+	askTwo  map[string][2]int // 종이 확인: 물어본 묶음
+	web     *webUI
+	quit    chan struct{}   // drc stop
+	life    context.Context // 일꾼이 켜져 있는 동안
+	die     context.CancelFunc
+	logs    sync.Mutex           // 변경 기록을 담거나 치우는 일은 한 번에 하나
+	recv    map[string]*receiver // DB마다 변경 기록 받기
+	fresh   map[string]core.Run  // 기록장에 아직 적지 않은 가장 새 변경 기록 사본
+	making  sync.Mutex           // 보관할 곳을 만들거나 바꾸는 일은 한 번에 하나
+	tried   map[string]time.Time // 때가 돼서 스스로 백업한 마지막 때. 기록장에 못 적을 때만 본다
+	farAt   map[string]farTimes  // 다른 장소마다: 마지막으로 해 본 때
+	unsaid  bool                 // 결과를 기록장에 쓰지 못한 적이 있다. 쓸 수 있을 때까지 아무것도 초록이 아니다
 }
 
-// Job 은 사람이 시켰거나 일정이 시킨 일 하나다. 한 번에 하나씩만 돈다.
+// Job 은 사람이 시켰거나 일정이 시킨 일 하나다. 한 줄에서 한 번에 하나씩만 돈다.
 type Job struct {
 	ID     string    `json:"id"`
-	Kind   string    `json:"kind"` // backup, drill, restore, read_part
+	Kind   string    `json:"kind"` // backup, drill, restore, read_part, copy, lock, fit
 	Item   string    `json:"item,omitempty"`
 	Store  string    `json:"store,omitempty"`
 	Snap   string    `json:"snapshot,omitempty"`
@@ -77,6 +79,7 @@ type Job struct {
 	Detail string    `json:"detail,omitempty"`
 	Result any       `json:"result,omitempty"`
 
+	far    bool // 다른 장소로 보내는 줄
 	do     func(context.Context, *Job) (any, error)
 	cancel context.CancelFunc
 	fin    chan struct{}
@@ -139,7 +142,7 @@ func Open(o Options) (*App, error) {
 	if err := os.MkdirAll(o.Dir, 0o700); err != nil {
 		return nil, err
 	}
-	a := &App{o: o, plat: local.New(filepath.Join(o.Dir, "secrets")), wake: make(chan struct{}, 1), quit: make(chan struct{}, 1), askTwo: map[string][2]int{}, recv: map[string]*receiver{}, fresh: map[string]core.Run{}}
+	a := &App{o: o, plat: local.New(filepath.Join(o.Dir, "secrets")), wake: make(chan struct{}, 1), wakeFar: make(chan struct{}, 1), farAt: map[string]farTimes{}, quit: make(chan struct{}, 1), askTwo: map[string][2]int{}, recv: map[string]*receiver{}, fresh: map[string]core.Run{}}
 	a.life, a.die = context.WithCancel(context.Background())
 	a.eng = kopia.Engine{Path: o.Engine, TempDir: filepath.Join(o.Dir, "tmp")}
 	if ps := a.plat.CheckInstall(o.Dir); len(ps) > 0 {
@@ -394,15 +397,25 @@ func repoOf(s core.Store) engine.Repo { return paper.PlaceOf(s).Repo() }
 
 const passwordName = "data.password"
 
-func (a *App) secrets(s core.Store) (engine.Secrets, error) {
+// 다른 장소의 열쇠는 셋이다(DESIGN 7.3). 읽는 일은 모두 읽기만 되는 열쇠로 한다. 지울 수 있는 열쇠는 받아도 저장하지 않는다.
+const (
+	keyUp   = ".up"
+	keyRead = ".recovery"
+	keyLock = ".lock"
+)
+
+// secrets 는 저장소를 읽을 때 쓴다.
+func (a *App) secrets(s core.Store) (engine.Secrets, error) { return a.key(s, keyRead) }
+
+func (a *App) key(s core.Store, role string) (engine.Secrets, error) {
 	p, err := a.plat.LoadSecret(passwordName)
 	if err != nil {
 		return engine.Secrets{}, errors.New("자료 암호를 읽지 못했습니다")
 	}
 	out := engine.Secrets{Password: engine.NewSecret(string(p))}
 	if s.Kind == "s3" {
-		k, err1 := a.plat.LoadSecret(s.ID + ".access")
-		v, err2 := a.plat.LoadSecret(s.ID + ".secret")
+		k, err1 := a.plat.LoadSecret(s.ID + role + ".access")
+		v, err2 := a.plat.LoadSecret(s.ID + role + ".secret")
 		if err1 != nil || err2 != nil {
 			return out, errors.New("저장소 열쇠를 읽지 못했습니다")
 		}

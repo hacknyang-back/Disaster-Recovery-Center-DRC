@@ -613,6 +613,9 @@ func (b *book) judgeDrills(it Item, s Store, full, others []Drill, c *Cell) (out
 	if s.Place == PlaceFar && !d.From.OfficeHidden && d.Result != ResNotRun {
 		out = append(out, Reason{Unknown, "office_not_hidden", "사무실 사본을 쓰지 않았다는 것을 확인하지 못했습니다", nil})
 	}
+	if !d.From.OpenedAt.IsZero() {
+		out = append(out, Reason{Due, "opened_past", fmt.Sprintf("저장소의 지금 모습이 아니라 %s의 모습으로 열어 되살렸습니다. 저장소의 열쇠를 바꾸고, 새 자리로 다시 복사하세요", Stamp(d.From.OpenedAt)), nil})
+	}
 	c.Declared = declared(d)
 	for _, h := range b.held(it, s, b.jobs("backup", it.ID, b.officeOf(s))) {
 		if h.Snapshot != d.From.Snapshot && (h.AsOf.After(d.From.AsOf) || b.since(s, h) > d.Seq && d.Seq > 0) { // 시계가 뒤로 갔어도 센다

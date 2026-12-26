@@ -283,6 +283,7 @@ type Object struct {
 	Version string
 	Latest  bool
 	Hidden  bool
+	Tag     string // 내용이 같으면 같다. 회사마다 만드는 법이 다르므로 같은 저장소 안에서만 견준다
 }
 
 type listed struct {
@@ -300,6 +301,7 @@ type entry struct {
 	LastModified time.Time
 	VersionId    string
 	IsLatest     bool
+	ETag         string
 }
 
 const maxPages = 100_000 // 끝나지 않는 목록에 붙잡히지 않는다. 한 장에 1000개
@@ -323,7 +325,7 @@ func (c *Client) pages(ctx context.Context, op string, q map[string]string, next
 				if !ok {
 					return fmt.Errorf("%w (%s: 묻지 않은 자리의 이름을 줌)", engine.ErrUnknown, op)
 				}
-				if err := each(Object{name, e.Size, e.LastModified, e.VersionId, e.IsLatest, i == 2}); err != nil {
+				if err := each(Object{name, e.Size, e.LastModified, e.VersionId, e.IsLatest, i == 2, e.ETag}); err != nil {
 					return err
 				}
 			}

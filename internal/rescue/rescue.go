@@ -19,6 +19,7 @@ import (
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/engine"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/manifest"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/paper"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/s3"
 )
 
 type Options struct {
@@ -64,8 +65,17 @@ func Run(ctx context.Context, o Options) (out []Result, err error) {
 		return nil, err
 	}
 	o.Say("종이에 적힌 곳을 엽니다")
-	x, err := o.Engine.Open(ctx, o.Paper.Store.Repo(), o.Paper.Secrets(), engine.OpenOpts{ReadOnly: true})
+	opened, past := time.Time{}, ""
+	if repo := o.Paper.Store.Repo(); repo.S3() {
+		if opened, past, err = when(ctx, repo, o); err != nil {
+			return nil, err
+		}
+	}
+	x, err := o.Engine.Open(ctx, o.Paper.Store.Repo(), o.Paper.Secrets(), engine.OpenOpts{ReadOnly: true, At: opened})
 	if err != nil {
+		if past != "" {
+			err = fmt.Errorf("%w\n%s. --before로 다른 시각을 적어 보세요", err, past)
+		}
 		return nil, err
 	}
 	defer x.Close()
@@ -176,6 +186,9 @@ func Run(ctx context.Context, o Options) (out []Result, err error) {
 			}
 			r.OK, r.Text = false, "되살리지 못했습니다: "+err.Error()
 		}
+		if past != "" {
+			r.Notes = append(r.Notes, past)
+		}
 		for _, p := range passed[id] {
 			r.OK, r.Text = false, r.Text+". "+p
 		}
@@ -192,6 +205,31 @@ func Run(ctx context.Context, o Options) (out []Result, err error) {
 		}
 	}
 	return out, nil
+}
+
+// when 은 다른 장소를 어느 때의 모습으로 열지 정한다. 사람이 시각을 적었으면 그때이고, 누가 건드린 흔적이 있으면 그 바로 앞이다.
+func when(ctx context.Context, repo engine.Repo, o Options) (at time.Time, why string, err error) {
+	if !o.Before.IsZero() {
+		if o.Before.After(time.Now()) {
+			return at, "", nil
+		}
+		return o.Before, fmt.Sprintf("저장소를 %s의 모습으로 열었습니다", core.Stamp(o.Before)), nil
+	}
+	d, err := s3.See(ctx, repo, o.Paper.Secrets())
+	switch {
+	case ctx.Err() != nil:
+		return at, "", ctx.Err()
+	case errors.Is(err, engine.ErrUnreachable), errors.Is(err, s3.ErrKey), errors.Is(err, s3.ErrClock):
+		return at, "", err
+	case err != nil: // 지난 판을 볼 수 없는 열쇠나 저장소일 수 있다. 지금 모습으로라도 연다
+		o.Say("누가 저장소를 건드렸는지는 보지 못했습니다: " + err.Error())
+		return at, "", nil
+	case d.Any():
+		why = fmt.Sprintf("누가 저장소를 건드렸습니다(숨긴 것 %d개, 덮은 것 %d개). 그 바로 앞인 %s의 모습으로 열었습니다", d.Hidden, d.Covered, core.Stamp(d.Before))
+		o.Say(why)
+		return d.Before, why, nil
+	}
+	return at, "", nil
 }
 
 const maxTarget = 16 << 20

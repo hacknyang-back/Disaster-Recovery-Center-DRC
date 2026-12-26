@@ -17,7 +17,10 @@ import (
 )
 
 // Drill 은 사본 하나를 시험 칸에 되살려 원본 기록과 견준다. snap을 비우면 가장 새 사본이다.
-func (a *App) Drill(item, store, snap string) *Job {
+func (a *App) Drill(item, store, snap string) *Job { return a.DrillAt(item, store, snap, time.Time{}) }
+
+// DrillAt 은 다른 장소를 지난 시각의 모습으로 열어 되살려 본다. 공격을 받은 뒤에 쓴다.
+func (a *App) DrillAt(item, store, snap string, at time.Time) *Job {
 	return a.enqueue(&Job{Kind: "drill", Item: item, Store: store, Snap: snap, do: func(ctx context.Context, j *Job) (any, error) {
 		it, err := a.item(item)
 		if err != nil {
@@ -33,7 +36,7 @@ func (a *App) Drill(item, store, snap string) *Job {
 			kind = "db"
 		}
 		d := core.Drill{Target: a.Target().ID, Item: it.ID, Kind: kind, Scope: "full", Start: a.now(), By: "person", Goal: it.Goal,
-			From:      core.From{Store: s.ID, Place: s.Place, Snapshot: snap},
+			From:      core.From{Store: s.ID, Place: s.Place, Snapshot: snap, OpenedAt: at},
 			Machine:   core.Machine{CPUs: h.CPUs, MemoryMB: h.MemoryMB, OS: h.OS, Link: link(s)},
 			Isolation: core.Isolation{Network: "open", ProdWrite: "unknown"}, Range: it.Scope}
 		d.From.Where = s.Where()
@@ -250,8 +253,10 @@ func (a *App) pick(ctx context.Context, it core.Item, s core.Store, sec engine.S
 	if err != nil {
 		return
 	}
-	if err = a.present(s.ID, there); err != nil {
-		return
+	if d.From.OpenedAt.IsZero() { // 지난 모습에 없는 사본은 사라진 것이 아니다
+		if err = a.present(s.ID, there); err != nil {
+			return
+		}
 	}
 	all := whole(there, it.ID)
 	last, known := "", map[string]bool{}

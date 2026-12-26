@@ -106,16 +106,17 @@ type DBConn struct {
 }
 
 type Store struct {
-	ID       string    `json:"id"`
-	Place    string    `json:"place" enum:"office,far"` // office, far
-	Kind     string    `json:"kind" enum:"folder,s3"`   // folder, s3
-	Path     string    `json:"path,omitempty"`
-	Endpoint string    `json:"endpoint,omitempty"`
-	Bucket   string    `json:"bucket,omitempty"`
-	Prefix   string    `json:"prefix,omitempty"`
-	Region   string    `json:"region,omitempty"`
-	Insecure bool      `json:"insecure,omitempty"` // TLS 없음. 이 컴퓨터 안의 시험용 저장소에서만
-	Lock     *LockRule `json:"lock,omitempty"`
+	ID         string    `json:"id"`
+	Place      string    `json:"place" enum:"office,far"` // office, far
+	Kind       string    `json:"kind" enum:"folder,s3"`   // folder, s3
+	Path       string    `json:"path,omitempty"`
+	Endpoint   string    `json:"endpoint,omitempty"`
+	Bucket     string    `json:"bucket,omitempty"`
+	Prefix     string    `json:"prefix,omitempty"`
+	Region     string    `json:"region,omitempty"`
+	Insecure   bool      `json:"insecure,omitempty"` // TLS 없음. 이 컴퓨터 안의 시험용 저장소에서만
+	Lock       *LockRule `json:"lock,omitempty"`
+	UploadKBps int64     `json:"upload_kbps,omitempty"` // 올리기 속도의 한도. 0이면 끝없이
 }
 
 // Where 는 저장소의 자리를 한 줄로 적은 것이다. 비밀은 들어 있지 않다.

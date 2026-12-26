@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -359,6 +360,41 @@ func (a *App) api() http.Handler {
 		id, err := a.MoveOffice(r.Context(), q.Path)
 		return map[string]string{"id": id}, err
 	})
+	type farq struct {
+		Endpoint, Bucket, Prefix, Region string
+		Insecure                         bool
+		KBps                             int64
+		Up, Read, Lock, Clean            KeyPair
+	}
+	on("POST /api/far", func(r *http.Request) (any, error) { // 실제로 올리고 지워 보느라 몇 초 걸린다
+		var q farq
+		if err := body(r, &q); err != nil {
+			return nil, err
+		}
+		id, v, err := a.SetFar(r.Context(), FarSpec{Endpoint: q.Endpoint, Bucket: q.Bucket, Prefix: q.Prefix, Region: q.Region, Insecure: q.Insecure, UploadKBps: q.KBps, Up: q.Up, Read: q.Read, Lock: q.Lock, Clean: q.Clean})
+		return map[string]any{"id": id, "check": v}, err
+	})
+	on("POST /api/far/remove", func(*http.Request) (any, error) { return ok, a.RemoveFar() })
+	on("GET /api/far/policy", func(r *http.Request) (any, error) {
+		return a.Policies(r.URL.Query().Get("bucket"), r.URL.Query().Get("prefix"))
+	})
+	on("GET /api/far/estimate", func(r *http.Request) (any, error) {
+		m, err1 := strconv.ParseFloat(r.URL.Query().Get("mbps"), 64)
+		p, err2 := strconv.ParseFloat(r.URL.Query().Get("price"), 64)
+		if errors.Join(err1, err2) != nil {
+			return nil, errors.New("회선 속도와 요금을 숫자로 넣으세요")
+		}
+		return a.EstimateFar(m, p)
+	})
+	for path, f := range map[string]func(string) *Job{"copy": a.Copy, "locks": a.KeepLocks, "check": a.FitAgain} {
+		on("POST /api/far/"+path, func(*http.Request) (any, error) {
+			s, yes := a.Far()
+			if !yes {
+				return nil, errors.New("다른 장소를 아직 정하지 않았습니다")
+			}
+			return job(f(s.ID))
+		})
+	}
 	on("POST /api/records/reset", func(*http.Request) (any, error) {
 		at, err := a.ResetRecords()
 		return map[string]string{"moved": at}, err
@@ -384,7 +420,7 @@ func (a *App) api() http.Handler {
 	})
 	type pick struct {
 		Item, Store, Snapshot, Sub, Parent string
-		At                                 time.Time // DB를 이 시각까지
+		At                                 time.Time // 되살리기: DB를 이 시각까지. 되살려 보기: 다른 장소를 이 시각의 모습으로
 	}
 	type dbq struct {
 		Host, User, Password, Name string
@@ -431,7 +467,10 @@ func (a *App) api() http.Handler {
 		if _, err := a.item(q.Item); err != nil {
 			return nil, err
 		}
-		return job(a.Drill(q.Item, s.ID, q.Snapshot))
+		if !q.At.IsZero() && s.Place != core.PlaceFar {
+			return nil, errors.New("지난 시각의 모습으로 여는 것은 다른 장소에서만 됩니다")
+		}
+		return job(a.DrillAt(q.Item, s.ID, q.Snapshot, q.At))
 	})
 	on("POST /api/restore", func(r *http.Request) (any, error) {
 		var q pick

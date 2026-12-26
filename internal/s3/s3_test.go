@@ -89,7 +89,7 @@ func TestFit(t *testing.T) {
 		if r2 != nil {
 			repo = r2.Repo("노아/r/")
 		}
-		v, err := s3.Check(ctx, repo, k, time.Now)
+		v, err := s3.Check(ctx, repo, k)
 		if err != nil {
 			t.Fatalf("%s: %v %+v", name, err, v)
 		}
@@ -113,7 +113,7 @@ func TestFit(t *testing.T) {
 	see("잠그지 않은 통", "none", keys(open, true), open)
 	wrong := keys(s, false)
 	wrong.Up = s3test.Key{Access: s.Up.Access, Secret: "틀림"}.Secrets("")
-	if _, err := s3.Check(ctx, r, wrong, time.Now); !errors.Is(err, s3.ErrKey) {
+	if _, err := s3.Check(ctx, r, wrong); !errors.Is(err, s3.ErrKey) {
 		t.Errorf("틀린 열쇠: %v", err)
 	}
 }

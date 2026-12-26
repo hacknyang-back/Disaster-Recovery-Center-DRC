@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/core"
@@ -20,8 +21,12 @@ func (a *App) enqueue(j *Job) *Job {
 	}
 	j.ID, j.Step, j.fin = core.NewID("j"), "차례를 기다립니다", make(chan struct{})
 	a.jobs = append(a.jobs, j)
+	wake := a.wake
+	if j.far {
+		wake = a.wakeFar
+	}
 	select {
-	case a.wake <- struct{}{}:
+	case wake <- struct{}{}:
 	default:
 	}
 	return j
@@ -93,25 +98,32 @@ func (a *App) finish(j *Job) {
 }
 
 // Run 은 일을 하나씩 한다. schedule이 켜져 있으면 때가 된 일을 스스로 넣는다.
+// 다른 장소로 보내는 일은 따로 줄을 선다. 첫 복사가 며칠 걸려도 가까운 곳의 백업은 제때 돈다.
 func (a *App) Run(ctx context.Context, schedule bool) {
+	var over sync.WaitGroup
+	defer over.Wait()
+	if schedule {
+		over.Go(func() { a.logLoop(ctx) })
+	}
+	over.Go(func() { a.lane(ctx, true, schedule, a.wakeFar, a.planFar) })
+	a.lane(ctx, false, schedule, a.wake, a.plan)
+}
+
+func (a *App) lane(ctx context.Context, far, schedule bool, wake <-chan struct{}, plan func()) {
 	tick := time.NewTicker(15 * time.Second)
 	defer tick.Stop()
-	if schedule {
-		over := make(chan struct{})
-		go func() { a.logLoop(ctx); close(over) }()
-		defer func() { <-over }()
-	}
 	for {
 		if schedule {
-			a.plan()
+			plan()
 		}
-		for {
+		for ctx.Err() == nil {
 			a.mu.Lock()
-			if len(a.jobs) == 0 || ctx.Err() != nil {
+			i := slices.IndexFunc(a.jobs, func(j *Job) bool { return j.far == far })
+			if i < 0 {
 				a.mu.Unlock()
 				break
 			}
-			j := a.jobs[0]
+			j := a.jobs[i]
 			jctx, cancel := context.WithCancel(ctx)
 			j.cancel, j.Start = cancel, a.now()
 			a.mu.Unlock()
@@ -123,14 +135,14 @@ func (a *App) Run(ctx context.Context, schedule bool) {
 				j.Error, j.Detail = explain(err)
 			}
 			j.Step = "끝났습니다"
-			a.jobs = a.jobs[1:]
+			a.jobs = slices.DeleteFunc(a.jobs, func(o *Job) bool { return o == j })
 			a.finish(j)
 			a.mu.Unlock()
 		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-a.wake:
+		case <-wake:
 		case <-tick.C:
 		}
 	}
@@ -212,6 +224,7 @@ func (a *App) plan() {
 		if mute { // 되살려 봐도 적을 곳이 없다
 			continue
 		}
+		a.farDrills(it, evs, now)
 		// 처음 백업했거나, 범위를 바꿨거나, 되살려 본 지 오래됐으면 다시 되살려 본다
 		if okRun != nil {
 			old := time.Duration(max(it.Tests.OfficeDays-3, 1)) * 24 * time.Hour

@@ -84,6 +84,12 @@ func (a *App) present(store string, all []engine.Snapshot) error {
 			known = append(known, r.Snapshot)
 			seen[r.Snapshot] = true
 		}
+		if r := e.Run; r != nil && r.Job == "copy" && r.Store == store { // 다른 장소에서는 아무것도 지우지 않는다. 없으면 남이 건드린 것이다
+			for _, h := range r.Holds {
+				known = append(known, h.Snapshot)
+				seen[h.Snapshot] = true
+			}
+		}
 		if c := e.Check; c != nil && c.What == "present" && c.Store == store {
 			for _, id := range c.Value.Gone {
 				gone[id] = true
