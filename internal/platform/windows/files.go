@@ -1,0 +1,116 @@
+//go:build windows
+
+package windows
+
+import (
+	"context"
+	"io/fs"
+	"path/filepath"
+	"strings"
+	"unsafe"
+
+	win "golang.org/x/sys/windows"
+)
+
+// raw 는 긴 경로와 "CON", 끝의 점을 Windows가 고쳐 읽지 않게 하는 이름이다.
+func raw(p string) string {
+	switch {
+	case strings.HasPrefix(p, `\\?\`) || strings.HasPrefix(p, `\\.\`):
+		return p
+	case strings.HasPrefix(p, `\\`):
+		return `\\?\UNC\` + p[2:]
+	}
+	return `\\?\` + p
+}
+
+func (Windows) FreeBytes(path string) (int64, error) {
+	p, err := win.UTF16PtrFromString(path)
+	if err != nil {
+		return 0, err
+	}
+	var free, total, all uint64
+	if err := win.GetDiskFreeSpaceEx(p, &free, &total, &all); err != nil {
+		return 0, err
+	}
+	return int64(free), nil
+}
+
+// Forget 은 폴더의 파일을 디스크에 다 내려 쓰고, 메모리에 남은 것을 버리게 한다. 버퍼를 쓰지 않겠다고 파일을 열면 Windows가 그 파일의 메모리 사본을 비운다.
+// 다른 프로그램이 그 파일을 열고 있으면 비워지지 않는다. 디스크 자체의 기억(쓰기 캐시)은 여기서 비울 수 없다.
+func (Windows) Forget(ctx context.Context, dir string) {
+	const share = win.FILE_SHARE_READ | win.FILE_SHARE_WRITE | win.FILE_SHARE_DELETE
+	_ = filepath.WalkDir(dir, func(p string, e fs.DirEntry, err error) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err != nil || !e.Type().IsRegular() {
+			return nil
+		}
+		n, err := win.UTF16PtrFromString(raw(p))
+		if err != nil {
+			return nil
+		}
+		if h, err := win.CreateFile(n, win.GENERIC_READ|win.GENERIC_WRITE, share, nil, win.OPEN_EXISTING, win.FILE_FLAG_OPEN_REPARSE_POINT, 0); err == nil {
+			_ = win.FlushFileBuffers(h)
+			_ = win.CloseHandle(h)
+		}
+		if h, err := win.CreateFile(n, win.GENERIC_READ, share, nil, win.OPEN_EXISTING, win.FILE_FLAG_NO_BUFFERING|win.FILE_FLAG_OPEN_REPARSE_POINT, 0); err == nil {
+			_ = win.CloseHandle(h)
+		}
+		return nil
+	})
+}
+
+// SameDisk 는 두 자리가 같은 디스크에 있는지다. 같은 디스크의 다른 칸(C:, D:)도 "같음"이다: 디스크가 고장 나면 함께 사라진다. 모르면 unknown이다.
+func (Windows) SameDisk(a, b string) string {
+	_, x, err1 := volumeOf(a)
+	_, y, err2 := volumeOf(b)
+	if err1 != nil || err2 != nil {
+		return "unknown"
+	}
+	if x == y {
+		return "yes"
+	}
+	m, err1 := disksOf(x)
+	n, err2 := disksOf(y)
+	if err1 != nil || err2 != nil {
+		return "unknown"
+	}
+	for d := range m {
+		if n[d] {
+			return "yes"
+		}
+	}
+	return "no"
+}
+
+const ioctlVolumeGetDiskExtents = 0x560000
+
+// disksOf 는 이 칸이 놓인 물리 디스크의 번호들이다. 내용은 읽지 않으므로 권한이 필요 없다.
+func disksOf(guid string) (map[uint32]bool, error) {
+	n, err := win.UTF16PtrFromString(strings.TrimSuffix(guid, `\`))
+	if err != nil {
+		return nil, err
+	}
+	h, err := win.CreateFile(n, 0, win.FILE_SHARE_READ|win.FILE_SHARE_WRITE, nil, win.OPEN_EXISTING, 0, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer win.CloseHandle(h)
+	var b struct {
+		Count   uint32
+		Extents [64]struct {
+			Disk       uint32
+			Start, Len int64
+		}
+	}
+	var got uint32
+	if err := win.DeviceIoControl(h, ioctlVolumeGetDiskExtents, nil, 0, (*byte)(unsafe.Pointer(&b)), uint32(unsafe.Sizeof(b)), &got, nil); err != nil {
+		return nil, err
+	}
+	out := map[uint32]bool{}
+	for i := range min(b.Count, uint32(len(b.Extents))) {
+		out[b.Extents[i].Disk] = true
+	}
+	return out, nil
+}

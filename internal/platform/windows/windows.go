@@ -27,14 +27,8 @@ func (Windows) SaveSecret(string, []byte) error               { return platform.
 func (Windows) LoadSecret(string) ([]byte, error)             { return nil, platform.ErrNotYet }
 func (Windows) DeleteSecret(string) error                     { return platform.ErrNotYet }
 func (Windows) LiveDBPaths(context.Context) []platform.DBPath { return nil }
-func (Windows) Freeze(context.Context, string) (platform.Frozen, error) {
-	return platform.Frozen{}, platform.ErrNotYet
-}
 func (Windows) Sandbox(context.Context, platform.SandboxSpec) (proc.Result, error) {
 	return proc.Result{Code: -1}, platform.ErrNoIsolation
 }
 func (Windows) ListenLocal(string) (net.Listener, error)            { return nil, platform.ErrNotYet }
 func (Windows) DialLocal(context.Context, string) (net.Conn, error) { return nil, platform.ErrNotYet }
-func (Windows) FreeBytes(string) (int64, error)                     { return 0, platform.ErrNotYet }
-func (Windows) Forget(context.Context, string)                      {}
-func (Windows) SameDisk(string, string) string                      { return "unknown" }
