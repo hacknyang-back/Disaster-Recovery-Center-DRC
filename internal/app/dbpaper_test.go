@@ -75,7 +75,7 @@ func TestDBFromPaper(t *testing.T) {
 		_, err = x.Restore(ctx, q.ID, "", d, nil)
 		must(t, err)
 	}
-	m := regexp.MustCompile(`(?s)<pre id="pg">(.*?)</pre>`).FindStringSubmatch(page)
+	m := regexp.MustCompile(`(?s)<pre class="sh" id="pg">(.*?)</pre>`).FindStringSubmatch(page)
 	if m == nil {
 		t.Fatal("종이에 PostgreSQL을 켜는 명령이 없다")
 	}
@@ -91,6 +91,9 @@ func TestDBFromPaper(t *testing.T) {
 		t.Fatalf("종이의 명령: %v\n%s\n%s", err, out, b)
 	}
 	must(t, exec.Command(filepath.Join(w.pg.Bin, "pg_ctl"), "-D", data, "-m", "fast", "-w", "stop").Run())
+	if b, _ := os.ReadFile(filepath.Join(data, "postgresql.conf")); !strings.Contains(string(b), "\ntimezone = ") {
+		t.Errorf("원본의 시간대를 옮기지 않았다:\n%s", b)
+	}
 	if got := w.query(data, sumOf); got != last {
 		t.Errorf("종이의 명령으로: %s, 마지막 %s", got, last)
 	}

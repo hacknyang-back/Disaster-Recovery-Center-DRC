@@ -9,7 +9,7 @@ table { border-collapse: collapse; width: 100%; } td, th { border: .6pt solid #9
 .pw { font: 700 15pt/1.7 "JetBrains Mono", Consolas, monospace; letter-spacing: .06em; } .pw b { border: 1pt solid #111; padding: 0 1.5mm; margin-left: 3mm; }
 code, pre { font: 9pt/1.5 "JetBrains Mono", Consolas, monospace; } pre { border: .6pt solid #999; padding: 2mm; margin: 1.5mm 0; white-space: pre-wrap; word-break: break-all; }
 .top { display: flex; justify-content: space-between; gap: 6mm; align-items: flex-start; } .top img { width: 40mm; height: 40mm; image-rendering: pixelated; }
-.warn { border: 1.2pt solid #111; padding: 2mm 3mm; margin: 3mm 0; } .small { font-size: 9pt; color: #333; } section { break-inside: avoid; }
+.warn { border: 1.2pt solid #111; padding: 2mm 3mm; margin: 3mm 0; } .small { font-size: 9pt; color: #333; } section, pre, tr { break-inside: avoid; } .get th { width: auto; }
 </style></head><body>
 <div class="top"><div>
 <h1>복구 종이</h1>
@@ -37,55 +37,89 @@ code, pre { font: 9pt/1.5 "JetBrains Mono", Consolas, monospace; } pre { border:
 {{if .DB}}<li>DB가 들어 있습니다. 위에 적힌 것과 <b>주 버전이 같은 PostgreSQL</b>을 먼저 깔아 두세요. 정한 시각으로 되돌리려면 <code>--at "2026-12-25 02:59"</code>를 붙입니다(한국 시각). 노아는 되살린 DB를 꺼 두고, 켜는 명령을 알려 줍니다.</li>{{end}}</ol></section>
 
 <section><h2>4. 노아 없이 되살리기 (리눅스 64비트)</h2>
-<p class="small">노아가 없어져도 엔진(Kopia)만으로 꺼낼 수 있습니다. <b>새 컴퓨터나 새로 만든 계정에서 하세요.</b> 여기서는 노아가 하던 이름 확인과 비교를 하지 않습니다. 빈 줄로 나뉜 덩어리마다 한 번에 칩니다. 앞의 것이 안 되면 다음으로 넘어가지 마세요.</p>
-<pre># 엔진을 받아 바뀌지 않았는지 확인합니다. "성공" 또는 "OK"가 나와야 합니다
-mkdir -m 700 ~/noah && cd ~/noah && curl -fLO {{.P.Engine.URL | sh}} &&
-echo '{{.P.Engine.Archive}}  '"$(basename {{.P.Engine.URL | sh}})" | sha256sum -c &&
-tar -xzf "$(basename {{.P.Engine.URL | sh}})" --strip-components=1
-
-# 암호는 화면에 보이지 않게 넣습니다
-read -rsp '자료 암호 32글자: ' KOPIA_PASSWORD; export KOPIA_PASSWORD; echo
-{{if eq .P.Store.Kind "folder"}}./kopia --config-file ~/noah/c repository connect filesystem --readonly --no-persist-credentials --path {{.P.Store.Path | sh}}
-{{else}}read -rp '열쇠 이름: ' AWS_ACCESS_KEY_ID; read -rsp '열쇠 비밀값: ' AWS_SECRET_ACCESS_KEY; export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY; echo
-./kopia --config-file ~/noah/c repository connect s3 --readonly --no-persist-credentials --endpoint {{.P.Store.Endpoint | sh}} --bucket {{.P.Store.Bucket | sh}} --prefix {{.P.Store.Prefix | sh}}{{if .P.Store.Region}} --region {{.P.Store.Region | sh}}{{end}}{{if .P.Store.Insecure}} --disable-tls{{end}}
-# 목록이 비었거나 오류가 나면 누가 건드린 것일 수 있습니다. 위의 connect 줄 끝에 --point-in-time=2026-12-25T03:00:00+09:00 처럼
-# 그 전 시각을 붙여 다시 칩니다. 언제인지 모르면 하루씩 앞으로 갑니다. 사본이 보이면 그 시각이 맞습니다
-{{end}}
-# 사본 목록을 보고 되살릴 것의 번호(k로 시작)를 새 폴더에 풉니다. 아래의 "들어 있는 것" 번호로 찾습니다
-./kopia --config-file ~/noah/c snapshot list --all
-./kopia --config-file ~/noah/c snapshot restore --no-overwrite-files --no-overwrite-directories --no-overwrite-symlinks 번호 ~/noah/restored
-
-# 끝나면 이 컴퓨터에 남은 열쇠를 지웁니다
-unset KOPIA_PASSWORD AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY; rm -f ~/noah/c*</pre></section>
+<p class="small">노아가 없어져도 엔진(Kopia)만으로 꺼낼 수 있습니다. <b>새 컴퓨터나 새로 만든 계정에서, 창 하나로 끝까지 하세요.</b> 노아가 하던 이름 확인과 비교는 하지 않습니다. 한 줄씩 치고, 안 되면 다음으로 넘어가지 마세요. 줄 끝의 <code>\</code>는 다음 줄까지 한 명령이라는 뜻입니다.</p>
+<p><b>① 엔진을 받습니다.</b> "성공"이나 "OK"가 나와야 합니다. 아니면 받은 것을 쓰지 마세요.</p>
+<pre class="sh">mkdir -p -m 700 ~/noah; cd ~/noah
+U={{dir .P.Engine.URL | sh}}
+F={{base .P.Engine.URL | sh}}
+S={{.P.Engine.Archive | sh}}
+curl -fLO "$U/$F"
+echo "$S  $F" | sha256sum -c &amp;&amp; \
+  tar -xzf "$F" --strip-components=1</pre>
+<p><b>② 암호{{if ne .P.Store.Kind "folder"}}와 열쇠{{end}}를 넣습니다.</b> 한 줄을 칠 때마다 물어봅니다. {{if ne .P.Store.Kind "folder"}}암호와 비밀값은{{else}}암호는{{end}} 쳐도 화면에 보이지 않습니다.</p>
+<pre class="sh" id="keys">read -rsp '자료 암호 32글자: ' KOPIA_PASSWORD; export KOPIA_PASSWORD
+{{if ne .P.Store.Kind "folder"}}read -rp '열쇠 이름: ' AWS_ACCESS_KEY_ID; export AWS_ACCESS_KEY_ID
+read -rsp '열쇠 비밀값: ' AWS_SECRET_ACCESS_KEY; export AWS_SECRET_ACCESS_KEY
+{{end}}</pre>
+<p><b>③ 사본이 있는 곳을 엽니다.</b></p>
+<pre class="sh" id="open">k() { ~/noah/kopia --config-file ~/noah/c "$@"; }
+rm -rf ~/noah/c ~/noah/cache
+k repository connect {{if eq .P.Store.Kind "folder"}}filesystem{{else}}s3{{end}} --readonly --no-persist-credentials \
+  --cache-directory ~/noah/cache \
+{{if eq .P.Store.Kind "folder"}}  --path {{.P.Store.Path | sh}}
+{{else}}  --endpoint {{.P.Store.Endpoint | sh}} \
+  --bucket {{.P.Store.Bucket | sh}} \
+{{if .P.Store.Region}}  --region {{.P.Store.Region | sh}} \
+{{end}}{{if .P.Store.Insecure}}  --disable-tls \
+{{end}}  --prefix {{.P.Store.Prefix | sh}}
+{{end}}k snapshot list --all</pre>
+{{if ne .P.Store.Kind "folder"}}<p class="small">열리지 않거나 목록이 비었으면 누가 저장소를 건드린 것일 수 있습니다. <code>rm</code> 줄부터 다시 치되, <code>--readonly</code> 앞에 <code>--point-in-time=2026-12-25T03:00:00+09:00</code>처럼 그 전 시각을 넣습니다. 언제인지 모르면 하루씩 앞으로 갑니다. "not initialized"라고 나오면 저장소를 만들기도 전의 시각입니다.</p>
+{{end}}<p><b>④ 새 폴더에 풉니다.</b> 목록에서 아래 이름을 찾습니다. 한 이름 밑에서 <b>가장 아래 줄이 가장 새 사본</b>이고, 그 줄의 <code>k</code>로 시작하는 32글자쯤이 사본 번호입니다. <code>/drc-records</code>는 노아의 기록이니 두어도 됩니다.</p>
+<pre class="sh" id="get">get() { k snapshot restore --no-overwrite-files \
+  --no-overwrite-directories --no-overwrite-symlinks "$1" "$2"; }</pre>
+<table class="get"><tr><th>무엇</th><th>목록의 이름</th><th>칠 것 (사본번호 자리에 찾은 번호)</th></tr>
+{{range $i, $t := .P.Items}}{{if eq .Kind "folder"}}<tr><td>{{.Name}}</td><td><code>/{{.ID}}</code></td><td><code>get 사본번호 ~/noah/{{add $i 1}}</code></td></tr>
+{{else}}<tr><td>{{.Name}}<br><span class="small">DB 전체</span></td><td><code>/{{.ID}}</code></td><td><code>get 사본번호 ~/noah/db</code></td></tr>
+<tr><td>{{.Name}}<br><span class="small">그 뒤에 바뀐 것</span></td><td><code>/{{.ID}}/log</code></td><td><code>get 사본번호 ~/noah/log</code></td></tr>
+{{end}}{{end}}</table></section>
 {{if .DB}}
-<section><h2>노아 없이 PostgreSQL 켜기</h2>
-<p class="small">4번에서 목록에 <code>/항목번호</code>로 나온 것이 DB 전체이고 <code>/항목번호/log</code>로 나온 것이 변경 기록입니다. 둘 다 가장 새 것을 되살려 <code>~/noah/db</code>와 <code>~/noah/log</code>에 둔 다음 칩니다. 관리자(root)가 아닌 계정으로, 위에 적힌 주 버전의 PostgreSQL이 있어야 합니다.</p>
-<pre id="pg"># 되돌릴 시각이 있으면 적습니다(한국은 +09). 끝까지 되살리려면 비워 둡니다. 예: T='2026-12-25 02:59:00+09'
+<section><h2>⑤ PostgreSQL을 켭니다</h2>
+<p class="small">2번 표에 적힌 것과 주 버전이 같은 PostgreSQL을 깔고, 관리자(root)가 아닌 계정으로 합니다. DB가 여럿이면 하나를 끝낸 뒤 <code>~/noah/db</code>와 <code>~/noah/log</code>의 이름을 바꾸고 다음 것을 합니다. 틀렸으면 처음부터 다시 쳐도 됩니다.</p>
+<pre class="sh" id="pg"># 되돌릴 시각. 끝까지 되살리려면 비워 둡니다. 예: T='2026-12-25 02:59:00+09'
 T=''
-( set -e; cd ~/noah/db/data; D=$(cd ~/noah && pwd); chmod 700 .
-# 원본의 설정은 옆에 치워 두고, 이 컴퓨터의 내 계정에만 열리는 설정으로 켭니다
-for f in postgresql.conf postgresql.auto.conf pg_hba.conf; do if [ -e $f ]; then mv $f $f.origin; fi; done; touch pg_ident.conf
-# 표 공간을 새 자리로 잇고, 다 차지 않은 마지막 조각의 .partial을 뗍니다
-for l in pg_tblspc/*; do if [ -L "$l" ]; then ln -sfn "../../ts/${l##*/}" "$l"; fi; done
-for f in "$D"/log/wal/*.partial; do if [ -e "$f" ]; then mv -n "$f" "${f%.partial}"; fi; done
-echo 'local all all trust' > pg_hba.conf; touch recovery.signal
+V=$(cat ~/noah/db/data/PG_VERSION)
+PATH=/usr/lib/postgresql/$V/bin:/usr/pgsql-$V/bin:/usr/local/pgsql/bin:$PATH
+( set -e; cd ~/noah/db/data; D=$(cd ~/noah; pwd); chmod 700 .
+# 원본의 설정은 옆에 치워 둡니다
+for f in postgresql.conf postgresql.auto.conf pg_hba.conf; do
+  if [ -e $f ] &amp;&amp; [ ! -e $f.origin ]; then mv $f $f.origin; fi
+done
+touch pg_ident.conf
+# 표 공간을 새 자리로 잇고, 마지막 조각의 .partial을 뗍니다
+for l in pg_tblspc/*; do
+  if [ -L "$l" ]; then ln -sfn "../../ts/${l##*/}" "$l"; fi
+done
+for f in "$D"/log/wal/*.partial; do
+  if [ -e "$f" ]; then mv -n "$f" "${f%.partial}"; fi
+done
+# 이 컴퓨터의 내 계정에만 열리는 설정으로 켭니다
+echo 'local all all trust' > pg_hba.conf
+touch recovery.signal
 cat > postgresql.conf &lt;&lt;END
 listen_addresses = ''
 unix_socket_directories = '/tmp'
 unix_socket_permissions = 0700
 port = 5433
 hot_standby = off
+max_logical_replication_workers = 0
 restore_command = 'cp $D/log/wal/%f "%p"'
 recovery_target_action = 'promote'
-# 구독(SUBSCRIPTION)이 있으면 먼저 DROP SUBSCRIPTION 한 다음에 이 줄을 지웁니다. 그냥 켜면 운영이 보내는 자료를 가로챕니다
-max_logical_replication_workers = 0
 END
 if [ -n "$T" ]; then echo "recovery_target_time = '$T'" >> postgresql.conf; fi
-V=$(cat PG_VERSION); PATH=/usr/lib/postgresql/$V/bin:/usr/pgsql-$V/bin:/usr/local/pgsql/bin:$PATH
+grep -hs '^timezone *=' postgresql.conf.origin postgresql.auto.conf.origin \
+  >> postgresql.conf || true
 pg_ctl -D . -l ../db.log -t 86400 -w start
-# 변경 기록을 다시 돌리는 동안은 "rejecting"이라고 나옵니다. "accepting"이 나오면 끝난 것입니다
-while pg_isready -h /tmp -p 5433; [ $? = 1 ]; do sleep 2; done )
-# 들어가 봅니다: psql -h /tmp -p 5433 -U postgres</pre></section>
+# "rejecting"은 바뀐 것을 다시 돌리는 중, "accepting"은 끝난 것입니다
+while pg_isready -h /tmp -p 5433; [ $? = 1 ]; do sleep 2; done )</pre>
+<p class="small">켜지지 않으면 <code>~/noah/db/db.log</code>의 끝을 봅니다. 그 안의 <code>cp: cannot stat</code>와 <code>not accepting connections</code>는 괜찮은 말입니다.</p>
+<table><tr><th>DB 이름 보기</th><td><code>psql -h /tmp -p 5433 -U postgres -l</code> <span class="small">(postgres 자리에는 원래 쓰던 관리자 계정)</span></td></tr>
+<tr><th>들어가 보기</th><td><code>psql -h /tmp -p 5433 -U postgres -d DB이름</code></td></tr>
+<tr><th>끄기</th><td><code>pg_ctl -D ~/noah/db/data -w stop</code></td></tr>
+<tr><th>쓰기 전에</th><td class="small">원본의 설정은 <code>~/noah/db/data</code>의 <code>.origin</code> 파일에 있습니다. 필요한 것만 옮깁니다. 다른 DB의 자료를 받아 보던 것(SUBSCRIPTION)이 있으면 먼저 <code>DROP SUBSCRIPTION</code> 한 다음 <code>max_logical_replication_workers</code> 줄을 지웁니다. 그냥 켜면 운영이 받을 자료를 가로챕니다.</td></tr></table></section>
 {{end}}
+<section><h2>{{if .DB}}⑥{{else}}⑤{{end}} 다 되살린 다음</h2>
+<p class="small">몇 개가 있어야 하는지, 가장 새 자료가 언제 것인지 아는 사람과 함께 봅니다. 그다음 이 컴퓨터에 남은 열쇠를 지웁니다.</p>
+<pre class="sh" id="end">unset KOPIA_PASSWORD AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY
+rm -rf ~/noah/c ~/noah/c.* ~/noah/cache</pre></section>
 <section><h2>5. 연락할 사람</h2><table><tr><th>이름과 전화</th><td>&nbsp;<br>&nbsp;</td></tr><tr><th>종이를 둔 곳</th><td>&nbsp;</td></tr></table></section>
 </body></html>

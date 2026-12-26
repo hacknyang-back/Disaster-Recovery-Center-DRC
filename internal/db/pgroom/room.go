@@ -370,6 +370,8 @@ func Inside(root string) error {
 
 // Leave 는 되살린 DB를 끄고, 사람이 켤 수 있는 작은 설정을 남긴다. 원본의 설정은 .origin으로 옆에 있다.
 // 같은 컴퓨터의 같은 사용자만 소켓으로 들어올 수 있다. 밖에 여는 것은 사람이 확인하고 한다.
+var zone = regexp.MustCompile(`^[A-Za-z0-9_+/-]{1,64}$`)
+
 func (r *Room) Leave() error {
 	r.Stop()
 	if err := r.inside(); err != nil {
@@ -382,6 +384,9 @@ func (r *Room) Leave() error {
 		if n, err := strconv.Atoi(r.Srv.Settings[k]); err == nil && strings.HasPrefix(k, "max_") {
 			set += fmt.Sprintf("%s = %d\n", k, n)
 		}
+	}
+	if z := r.Srv.Settings["TimeZone"]; zone.MatchString(z) { // 원본과 다르면 같은 자료의 시각이 다르게 보인다
+		set += "timezone = '" + z + "'\n"
 	}
 	var err error
 	for n, s := range map[string]string{"postgresql.conf": set, "postgresql.auto.conf": "", "pg_hba.conf": "local all all trust\n", "pg_ident.conf": ""} {
