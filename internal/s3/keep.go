@@ -44,6 +44,7 @@ func Keep(ctx context.Context, r engine.Repo, read, lock engine.Secrets, days, b
 	if err != nil {
 		return
 	}
+	now = now.Add(c.Skew) // 잠금은 저장소의 시계로 풀린다. 이 컴퓨터의 시계가 늦으면 이미 풀린 것을 잠겼다고 보게 된다
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	ctx, stop := context.WithCancelCause(ctx)

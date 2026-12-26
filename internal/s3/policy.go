@@ -42,9 +42,13 @@ func doc(l []statement) string {
 }
 
 func statements(role, bucket, prefix string) []statement {
-	base := strings.TrimSuffix(prefix, "/")
+	// 자리와 그 옆의 우리 것만. "shop*"라고 적으면 옆 대상인 "shop2"까지 열린다
+	places := []string{"arn:aws:s3:::" + bucket + "/" + strings.TrimSuffix(prefix, "/") + "/*"}
+	for _, w := range []string{"check", "head", "done"} {
+		places = append(places, "arn:aws:s3:::"+bucket+"/"+Beside(prefix, w)+"*")
+	}
 	list := statement{Sid: role + "Bucket", Effect: "Allow", Action: bucketCan[role], Resource: []string{"arn:aws:s3:::" + bucket}}
-	return []statement{list, {Sid: role + "Object", Effect: "Allow", Action: objectCan[role], Resource: []string{"arn:aws:s3:::" + bucket + "/" + base + "*"}}}
+	return []statement{list, {Sid: role + "Object", Effect: "Allow", Action: objectCan[role], Resource: places}}
 }
 
 // UserPolicy 는 사람(IAM 사용자)에게 붙이는 권한 문서다. AWS에서 쓴다.

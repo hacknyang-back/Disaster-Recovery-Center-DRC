@@ -165,3 +165,20 @@ func TestLockKeeper(t *testing.T) {
 		t.Fatalf("처음 판을 지키지 않았다: %q %v %+v %v", b, err, l, err2)
 	}
 }
+
+// "shop"의 열쇠로 옆 대상인 "shop2"의 자리가 열리면 안 된다.
+func TestPolicyStopsAtThePlace(t *testing.T) {
+	for _, r := range s3.Roles {
+		p := s3.UserPolicy(r, "b", "noah/shop/")
+		for _, bad := range []string{`/noah/shop*"`, `/noah/shop-*"`, `/noah/*"`} {
+			if strings.Contains(p, bad) {
+				t.Errorf("%s 열쇠의 자리가 너무 넓다: %s", r, p)
+			}
+		}
+		for _, w := range []string{"shop/*", "shop-check/*", "shop-head/*", "shop-done/*"} {
+			if !strings.Contains(p, "arn:aws:s3:::b/noah/"+w+`"`) {
+				t.Errorf("%s 열쇠에 %s가 없다", r, w)
+			}
+		}
+	}
+}
