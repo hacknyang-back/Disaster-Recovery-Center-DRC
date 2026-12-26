@@ -492,9 +492,9 @@ func (a *App) suddenDB(past []core.Run, now core.Marks) bool {
 		next    int64 // 바로 뒤의 날에 센 줄 수
 		emptied int   // 차 있다가 빈 횟수
 	}
-	was, seen := map[string]map[string]*table{}, 0 // DB마다, 표마다 마지막으로 셀 수 있었던 때의 줄 수. 어제 못 셌으면 그제 것을 본다
-	known := map[string]bool{}                     // 가장 최근 사본에 있던 DB(못 센 것도). 그 전에 없앤 DB를 날마다 다시 묻지 않는다
-	for i := len(past) - 1; i >= 0 && seen < 10; i-- {
+	was, seen := map[string]map[string]*table{}, 0     // DB마다, 표마다 마지막으로 셀 수 있었던 때의 줄 수. 어제 못 셌으면 그제 것을 본다
+	known := map[string]bool{}                         // 가장 최근 사본에 있던 DB(못 센 것도). 그 전에 없앤 DB를 날마다 다시 묻지 않는다
+	for i := len(past) - 1; i >= 0 && seen < 60; i-- { // 주마다 비우는 표를 알아보려면 길게 봐야 한다
 		var m core.Marks
 		if past[i].Snapshot == "" || pgroom.ReadJSON(a.marks(past[i].Snapshot), core.FormatMarks, &m) != nil {
 			continue
@@ -549,7 +549,7 @@ func (a *App) suddenDB(past []core.Run, now core.Marks) bool {
 		}
 		for t, q := range l {
 			r, there := rows[t]
-			if !q.settled || r.Why != "" {
+			if !q.settled || r.Why != "" || r.Rows == 0 && q.emptied > 1 { // 요즘 두 번 넘게 비었던 표는 비었다 찼다 하는 표다
 				continue
 			}
 			before, after = before+q.rows, after+r.Rows
@@ -560,7 +560,7 @@ func (a *App) suddenDB(past []core.Run, now core.Marks) bool {
 				k := min(left, q.rows)
 				after, fresh[shape] = after+k, left-k
 			}
-			if r.Rows == 0 && q.emptied < 2 && !old { // 요즘 두 번 넘게 비었던 표는 비었다 찼다 하는 표다
+			if r.Rows == 0 && !old {
 				emptied = max(emptied, q.rows)
 			}
 		}
@@ -707,6 +707,35 @@ func (a *App) putLog(ctx context.Context, x engine.Session, it core.Item, src pg
 func (a *App) SaveLog(ctx context.Context, it core.Item) (r core.Run, err error) {
 	a.logs.Lock()
 	defer a.logs.Unlock()
+	return a.saveLog(ctx, it)
+}
+
+// lastLog 는 보관할 곳을 바꾸기 전에 옛 곳에 마지막으로 담아 본다. 옛 곳이 멈춰서 옮기는 것일 수 있으므로, 얼마 기다리다가 그냥 옮긴다.
+func (a *App) lastLog(ctx context.Context, it core.Item, wait time.Duration) {
+	ctx, stop := context.WithTimeout(ctx, wait)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer stop()
+		for !a.logs.TryLock() {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(100 * time.Millisecond):
+			}
+		}
+		defer a.logs.Unlock()
+		if ctx.Err() == nil {
+			_, _ = a.saveLog(ctx, it)
+		}
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
+}
+
+func (a *App) saveLog(ctx context.Context, it core.Item) (r core.Run, err error) {
 	s, err := a.store("")
 	if err != nil {
 		return

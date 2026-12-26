@@ -200,7 +200,7 @@ func run(ctx context.Context, cmd string, args []string) error {
 			return err
 		}
 		fmt.Fprintln(out1, "보관할 곳을 바꿨습니다:", id.ID)
-		fmt.Fprintln(out1, "옛 폴더는 그대로 두었습니다. 옛 종이로는 새 폴더를 열 수 없으니 drc backup을 하고 drc paper로 종이를 다시 만드세요")
+		fmt.Fprintln(out1, "옛 폴더는 그대로 두었습니다. 옛 종이로는 새 폴더를 열 수 없으니 drc backup을 하고 drc paper로 종이를 다시 만드세요. DB는 그 백업이 끝날 때까지의 시각으로는 되돌릴 수 없습니다")
 	case "reset-records":
 		var m struct{ Moved string }
 		if err := c.post(ctx, "/api/records/reset", nil, &m); err != nil {

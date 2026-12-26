@@ -109,6 +109,20 @@ func TestSuddenDB(t *testing.T) {
 	if !a.suddenDB(g, load("g9")) {
 		t.Error("만든 날 비어 있던 표라고, 통째로 비어도 묻지 않는다")
 	}
+	// 주마다 비우는 표는 처음 몇 번만 묻는다
+	var wk []core.Run
+	weekly := 0
+	for i := range 70 {
+		id := fmt.Sprint("wk", 100+i)
+		r := daySum(t, a, id, nil, sums{"public.rest": 1000, "public.week": int64(i%7) * 200})
+		if a.suddenDB(wk, load(id)) {
+			weekly++
+		}
+		wk = append(wk, r)
+	}
+	if weekly > 2 {
+		t.Errorf("주마다 비우는 표를 70일 동안 %d번 묻는다", weekly)
+	}
 	// DB를 없앤 일은 한 번만 묻는다
 	two := core.Marks{Format: core.FormatMarks, Marks: []core.Mark{{Name: "x", DBs: []core.DBSum{{Name: "shop", Tables: []core.TableSum{{Name: "public.orders", Rows: 1000}}}, {Name: "old", Tables: []core.TableSum{{Name: "public.x", Rows: 5000}}}}}}}
 	b, _ := json.Marshal(two)
@@ -300,6 +314,21 @@ func TestFolderToAnotherDisk(t *testing.T) {
 	if r := w.backup(); r.Result != core.ResOK {
 		t.Errorf("%+v", r.Problems)
 	}
+}
+
+// 옛 곳이 멈춰서 옮기는 것일 수 있다. 마지막 담기를 끝없이 기다리면 가장 필요한 때에 옮기지 못한다.
+func TestMoveDoesNotWaitForever(t *testing.T) {
+	w := newDB(t)
+	w.backup()
+	it, err := w.a.item(w.item)
+	must(t, err)
+	w.a.logs.Lock() // 5분마다 도는 담기가 멈춘 저장소를 기다리고 있다
+	t0 := time.Now()
+	w.a.lastLog(ctx, it, time.Second)
+	if d := time.Since(t0); d > 5*time.Second {
+		t.Errorf("%s 기다렸다", d)
+	}
+	w.a.logs.Unlock()
 }
 
 // 보관할 곳을 바꿀 때, 그때까지의 변경 기록은 짝이 있는 옛 곳에 담는다.

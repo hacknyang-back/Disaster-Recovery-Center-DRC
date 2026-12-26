@@ -622,7 +622,7 @@ func (a *App) office(ctx context.Context, path string, move bool) (id string, er
 	}
 	for _, it := range t.Items { // 옛 곳의 사본은 그대로 남는다. 지금까지의 변경 기록도 짝이 있는 그곳에 마지막으로 담는다
 		if move && it.DB != nil {
-			_, _ = a.SaveLog(ctx, it) // 옛 곳이 고장 나서 옮기는 것일 수 있다. 안 돼도 옮긴다
+			a.lastLog(ctx, it, 30*time.Second)
 		}
 	}
 	return s.ID, a.change(func(t *core.Target) error {

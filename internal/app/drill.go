@@ -38,7 +38,7 @@ func (a *App) Drill(item, store, snap string) *Job {
 			Isolation: core.Isolation{Network: "open", ProdWrite: "unknown"}, Range: it.Scope}
 		d.From.Where = s.Where()
 		t0 := time.Now()
-		run, done := a.spare(ctx, a.path("work"))
+		run, done := a.spare(ctx, "", a.path("work"))
 		err = done(a.drill(run, j, it, s, &d))
 		if d.Seconds.Total == 0 {
 			d.Seconds.Total = time.Since(t0).Seconds()

@@ -237,13 +237,19 @@ func ahead(dir string, l pgsum.LSN) []pgsum.LSN {
 // 서버가 옛 모습으로 돌아간 뒤 다시 붙으면 pg_receivewal은 마지막 조각을 처음부터 덮어쓴다. 그러면 앞은 새 역사, 뒤는 옛 역사인 조각이 되는데,
 // 뒤쪽만 읽어서는 옛 이름표가 그대로 보인다.
 func Seal(dir string, l core.LogHead) (string, error) {
+	sum, _, err := seal(dir, l)
+	return sum, err
+}
+
+// seal은 그 조각의 시간줄도 준다.
+func seal(dir string, l core.LogHead) (sum, timeline string, err error) {
 	at, err := pgsum.ParseLSN(l.LSN)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	list, err := os.ReadDir(dir)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	name, n := "", int64(0)
 	for _, e := range list { // 이름 순서이므로, 같은 자리면 새 시간줄의 것이 남는다
@@ -259,18 +265,19 @@ func Seal(dir string, l core.LogHead) (string, error) {
 		}
 	}
 	if name == "" {
-		return "", fmt.Errorf("%w\n마지막으로 담은 조각이 없습니다", ErrLogBroken)
+		return "", "", fmt.Errorf("%w\n마지막으로 담은 조각이 없습니다", ErrLogBroken)
 	}
 	f, err := os.Open(filepath.Join(dir, name))
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	defer f.Close()
 	h := sha256.New()
 	if _, err := io.CopyN(h, f, n); err != nil {
-		return "", err
+		return "", "", err
 	}
-	return hex.EncodeToString(h.Sum(nil)), nil
+	tli, err := strconv.ParseUint(name[:8], 16, 32)
+	return hex.EncodeToString(h.Sum(nil)), strconv.FormatUint(tli, 10), err
 }
 
 // ErrNoLog 는 마지막으로 담은 뒤에 새로 끝난 작업이 없는 것이다.
@@ -279,18 +286,19 @@ var ErrNoLog = errors.New("새로 담을 변경 기록이 없습니다")
 var commitLine = regexp.MustCompile(`^rmgr: Transaction .*?lsn: ([0-9A-F]+/[0-9A-F]+), .*desc: COMMIT(?:_PREPARED \d+:)? (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)?) UTC`)
 
 // Tail 은 끊긴 줄에 받아 둔 것 가운데, 마지막으로 담은 끝(last) 뒤로 이어지는 마지막 작업까지를 찾는다. 서버가 없어도 된다.
-// seal은 last를 담을 때 적어 둔 Seal이다. 바이트가 하나라도 다르면 다른 역사가 섞인 것이라 쓰지 않는다.
-func (s Source) Tail(ctx context.Context, dir string, last core.LogHead, seal string) (h core.LogHead, err error) {
+// sum은 last를 담을 때 적어 둔 Seal이다. 바이트가 하나라도 다르면 다른 역사가 섞인 것이라 쓰지 않는다.
+func (s Source) Tail(ctx context.Context, dir string, last core.LogHead, sum string) (h core.LogHead, err error) {
 	a, err := pgsum.ParseLSN(last.LSN)
 	if err != nil || last.Name == "" {
 		return h, ErrNoLog
 	}
-	if now, err := Seal(dir, last); err != nil {
+	now, tli, err := seal(dir, last) // 그 조각의 시간줄로 읽는다. 뒤의 조각에서 서버가 승격해 시간줄이 바뀌었어도, 바뀌기 전까지는 읽힌다
+	if err != nil {
 		return h, err
-	} else if now != seal {
+	} else if now != sum {
 		return h, fmt.Errorf("%w\n마지막으로 담은 것과 다른 역사가 섞였습니다", ErrLogBroken)
 	}
-	d, tli, err := plain(dir)
+	d, _, err := plain(dir)
 	if err != nil {
 		return h, err
 	}
@@ -317,35 +325,46 @@ func (s Source) Tail(ctx context.Context, dir string, last core.LogHead, seal st
 	if err = read(a, "Transaction", done); err != nil {
 		return h, err
 	}
-	if done.lsn == "" {
+	if len(done.all) == 0 {
 		return h, ErrNoLog
 	}
-	// 두 단계 작업의 이름은 DB 계정이 짓는다. 그 안에 이런 줄을 흉내 낼 수 있으므로, 그 자리에 정말 그 작업이 있는지 하나만 다시 읽는다
-	at, err := pgsum.ParseLSN(done.lsn)
-	if err != nil || at < a {
-		return h, fmt.Errorf("%w\n마지막 작업을 확인하지 못했습니다", ErrLogBroken)
+	// 두 단계 작업의 이름은 DB 계정이 짓는다. 그 안에 이런 줄을 흉내 낼 수 있으므로, 그 자리에 정말 그 작업이 있는지 하나만 다시 읽는다. 아니면 그 앞의 것을 본다
+	var end commit
+	for _, c := range slices.Backward(done.all) {
+		at, err := pgsum.ParseLSN(c.lsn)
+		if err != nil || at < a {
+			continue
+		}
+		sure := &commits{}
+		if err = read(at, "Transaction", sure, "--limit=1"); err != nil {
+			return h, err
+		}
+		if len(sure.all) > 0 && sure.all[0].lsn == c.lsn && sure.all[0].at.Equal(c.at) {
+			end = c
+			break
+		}
 	}
-	sure := &commits{}
-	if err = read(at, "Transaction", sure, "--limit=1"); err != nil {
-		return h, err
-	}
-	if sure.lsn != done.lsn || !sure.at.Equal(done.at) {
+	if end.lsn == "" {
 		return h, fmt.Errorf("%w\n마지막 작업을 확인하지 못했습니다", ErrLogBroken)
 	}
 	h = last
 	// 되돌릴 때는 정한 시각 뒤에 끝난 작업을 봐야 멈춘다. 마지막 작업은 그 표지로 쓴다
-	h.Name, h.LSN, h.End, h.At = "", done.lsn, done.lsn, done.at.Add(-time.Millisecond).Truncate(time.Millisecond)
+	h.Name, h.LSN, h.End, h.At = "", end.lsn, end.lsn, end.at.Add(-time.Millisecond).Truncate(time.Millisecond)
 	if !h.At.After(last.At) {
 		return h, ErrNoLog
 	}
 	return h, nil
 }
 
-// commits 는 흘러가는 pg_waldump의 글에서 마지막으로 끝난 작업만 외운다.
+type commit struct {
+	lsn string
+	at  time.Time
+}
+
+// commits 는 흘러가는 pg_waldump의 글에서 마지막으로 끝난 작업 예순네 개만 외운다.
 type commits struct {
 	rest []byte
-	lsn  string
-	at   time.Time
+	all  []commit
 }
 
 func (c *commits) Write(p []byte) (int, error) {
@@ -358,7 +377,9 @@ func (c *commits) Write(p []byte) (int, error) {
 		if b = rest; bytes.Contains(l, []byte("desc: COMMIT")) {
 			if m := commitLine.FindSubmatch(l); m != nil {
 				if t, err := time.Parse("2006-01-02 15:04:05.999999", string(m[2])); err == nil {
-					c.lsn, c.at = string(m[1]), t
+					if c.all = append(c.all, commit{string(m[1]), t}); len(c.all) > 64 {
+						c.all = c.all[1:]
+					}
 				}
 			}
 		}

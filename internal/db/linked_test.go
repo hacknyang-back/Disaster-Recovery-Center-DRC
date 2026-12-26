@@ -156,5 +156,28 @@ func TestTailIsNotFooled(t *testing.T) {
 		if err == nil || h.At.Year() == 2030 {
 			t.Errorf("이름에 속았다: %+v %v", h, err)
 		}
+		// 진짜로 끝난 작업이 앞에 있으면 가짜 하나 때문에 그것까지 버리지 않는다
+		h, err = try(fmt.Sprint("both", i), func() {
+			s.SQL("postgres", `insert into a values(1)`)
+			s.SQL("postgres", `begin;;insert into a values(3);;prepare transaction E'y`+strconv.Itoa(i)+`\n`+line+`\n'`)
+		}, false)
+		if err != nil || h.LSN == "" || h.At.Year() == 2030 {
+			t.Errorf("가짜 앞의 진짜 작업을 못 찾았다: %+v %v", h, err)
+		}
+	}
+	// 뒤의 조각에서 시간줄이 바뀌었어도, 바뀌기 전의 것은 담는다
+	last, err := src.Stamp(ctx, "drc_tli", 20*time.Second)
+	must(t, err)
+	time.Sleep(20 * time.Millisecond)
+	s.SQL("postgres", `insert into a values(9);;select pg_switch_wal();;insert into a values(10)`)
+	time.Sleep(3 * time.Second)
+	into := filepath.Join(d, "tli")
+	_, err = pgsrc.Collect(wal, into)
+	must(t, err)
+	seal, err := pgsrc.Seal(into, last)
+	must(t, err)
+	must(t, os.WriteFile(filepath.Join(into, "0000000200000000000000FE"), make([]byte, 16<<20), 0o600))
+	if h, err := src.Tail(ctx, into, last, seal); err != nil || h.LSN == "" {
+		t.Errorf("시간줄이 바뀌었다고 버린다: %+v %v", h, err)
 	}
 }
