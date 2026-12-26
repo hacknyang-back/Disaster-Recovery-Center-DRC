@@ -242,7 +242,7 @@ func here(setup, out string) {
 	drill := func(what string, want core.State) core.Cell {
 		v := as[core.Drill](me.job("/api/drill", map[string]string{"item": item, "store": store}).Result)
 		c := cell(me.state(), item, store)
-		check(c.State == want && (c.Color == "green") == (want == core.Proven), what, fmt.Sprintf("%s(%s) %+v %+v", c.State, c.Color, v.Files, v.Problems))
+		check(c.State == want && (c.Color == "green") == (want == core.Proven), what, fmt.Sprintf("%s(%s) %+v %+v %+v", c.State, c.Color, v.Files, v.Problems, v.Isolation))
 		return c
 	}
 	restore := func(who *person, snap, sub string) (app.Restored, app.Job) {
@@ -292,6 +292,7 @@ func here(setup, out string) {
 				liveItem = i.ID
 			}
 		}
+		need(os.WriteFile(filepath.Join(live, "가만히 있는 것.txt"), []byte("바뀌지 않는다"), 0o644)) // 견줄 수 있는 것이 하나는 있어야 "일부만"과 "모름"을 가린다
 		stop, done := make(chan bool), make(chan int64)
 		go func() { // 0, 1, 2, …를 여덟 바이트씩 이어 쓴다. 어느 순간에 붙잡아도 앞에서부터 빠짐이 없어야 한다
 			f, err := os.Create(filepath.Join(live, "일지.bin"))
@@ -542,10 +543,15 @@ func here(setup, out string) {
 		store = s.Target.Stores[len(s.Target.Stores)-1].ID
 		r := as[core.Run](me.job("/api/backup", map[string]string{"item": item}).Result)
 		check(r.Snapshot != "", "권한이 없는 디스크에도 백업된다", fmt.Sprintf("%+v", r))
-		drill("exFAT의 사본을 되살려 본다", core.Partial)
+		// exFAT에는 권한이 없어서 떼어 놓은 칸에서도 보관하는 곳이 보인다. 떼어 놓지 못했으니 견준 결과가 어떻든 "모름"이어야 한다
+		drill("exFAT에서는 떼어 놓지 못했다고 말하고 모름으로 둔다", core.Unknown)
+		ds := me.state().Drills
+		last := ds[len(ds)-1]
+		check(last.From.Store == store && slices.ContainsFunc(last.Problems, func(p core.Problem) bool { return p.Code == core.ProbNoIsolation }), "모름의 까닭이 떼어 놓지 못한 것이다", fmt.Sprintf("%+v", last))
 		x, j := restore(me, r.Snapshot, "")
 		g := key.Mark(x.Path)
 		check(j.Error == "" && g.Perfect(), "exFAT에서 되살린 것이 정답지와 같다", j.Error, g)
+		need(pull("V")) // 꽂혀 있으면 다른 곳의 사본을 되살려 볼 때도 칸에서 보인다
 	})
 
 	part("공유 폴더", func() {
@@ -598,7 +604,9 @@ func here(setup, out string) {
 		r := as[core.Run](j.Result)
 		c := cell(me.state(), item, store)
 		check(j.Error != "" && r.Snapshot == "" && c.Color != "green", "가득 차면 실패라고 말한다", fmt.Sprintf("%s %+v %s", j.Error, r, c.State))
-		check(slices.ContainsFunc(r.Problems, func(p core.Problem) bool { return p.Code == core.ProbNoSpace }), "까닭을 자리가 모자란다고 말한다", j.Error, " ", j.Detail)
+		rs := me.state().Runs
+		last := rs[len(rs)-1]
+		check(last.Item == item && last.Snapshot == "" && slices.ContainsFunc(last.Problems, func(p core.Problem) bool { return p.Code == core.ProbNoSpace }), "기록에도 자리가 모자란다고 적었다", fmt.Sprintf("%+v", last))
 		fmt.Println("  화면의 말:", j.Error)
 	})
 

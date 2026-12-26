@@ -194,6 +194,7 @@ var words = [][2]string{
 	{`예: /media/me/새디스크/노아`, `예: F:\\노아`},
 	{`이름의 글자가 깨져 있어 그대로 되살릴 수 없는 파일`, `이름을 Windows가 다르게 읽어(CON, 끝의 점, 크기만 다른 같은 이름) 담지 않은 것`},
 	{`소켓이나 장치라 백업할 내용이 없는 파일`, `다른 곳을 가리키는 링크나 정션이라 담지 않은 것`},
+	{`시험 칸이 운영 자료와 떨어져 있었는지 확인하지 못했습니다`, `시험 칸이 운영 자료와 떨어져 있었는지 확인하지 못했습니다. 지키는 폴더나 보관하는 곳이 exFAT나 FAT32 디스크에 있으면 늘 그렇습니다(그 디스크에는 권한이 없습니다). NTFS 디스크를 쓰세요`},
 	{`특수 파일`, `링크나 정션`},
 	{`이름의 글자가 깨짐`, `담지 않은 이름`},
 	{`터미널에서 drc ui를 치고, 나온 주소로 여세요.`, `시작 메뉴에서 노아를 여세요.`},
@@ -341,7 +342,16 @@ func (d *desk) store(r *http.Request, who *windows.Caller, p *string, body func(
 	if *p == "" || filepath.Dir(at) == at {
 		return nil, errors.New(`드라이브 맨 위가 아니라 폴더 이름까지 적어 주세요. 노아가 새로 만듭니다. 예: E:\노아`)
 	}
-	g, err := who.Writable(filepath.Dir(at))
+	writable := who.Writable
+	if windows.ShareOf(at) != "" {
+		if err := d.a.joinShare(at); err != nil {
+			return nil, err
+		}
+		if windows.IsSystem() { // 계정을 맡지 않은 공유 폴더는 위에서 이미 거절했다
+			writable = windows.ShareWritable
+		}
+	}
+	g, err := writable(filepath.Dir(at))
 	if err != nil {
 		return nil, err
 	}
@@ -351,16 +361,13 @@ func (d *desk) store(r *http.Request, who *windows.Caller, p *string, body func(
 		if !st.IsDir() {
 			return nil, fmt.Errorf("폴더가 아닙니다: %s", at)
 		}
-		own, err := who.Writable(at) // 이미 있는 폴더면 그 안에도 쓸 수 있는 사람이어야 한다
+		own, err := writable(at) // 이미 있는 폴더면 그 안에도 쓸 수 있는 사람이어야 한다
 		if err != nil {
 			return nil, err
 		}
 		at = own.Path
 		_ = own.Close()
 	} else if !errors.Is(err, fs.ErrNotExist) {
-		return nil, err
-	}
-	if err := d.a.joinShare(at); err != nil {
 		return nil, err
 	}
 	*p = at

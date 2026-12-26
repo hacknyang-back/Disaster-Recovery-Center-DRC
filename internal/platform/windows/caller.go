@@ -166,7 +166,23 @@ type Grip struct {
 func (g *Grip) Close() error { return win.CloseHandle(g.h) }
 
 // Writable 은 부탁한 사람이 이 폴더 안에 새 폴더를 만들 수 있는지 보고 붙잡는다.
-func (c *Caller) Writable(p string) (*Grip, error) {
+func (c *Caller) Writable(p string) (*Grip, error) { return writable(p, c.Do, c.system) }
+
+// ShareWritable 은 맡긴 계정이 공유 폴더의 이 자리에 새 폴더를 만들 수 있는지 보고 붙잡는다.
+// 부탁한 사람의 로그인에는 그 계정이 없으므로 그 사람의 권한으로 물으면 늘 안 된다고 나온다. 여기서는 맡긴 계정이 할 수 있는 것이 전부다.
+func ShareWritable(p string) (*Grip, error) {
+	if ShareOf(p) == "" {
+		return nil, errors.New("공유 폴더가 아닙니다")
+	}
+	return writable(p, func(f func() error) error { return f() }, func(at string) error {
+		if ShareOf(at) == "" {
+			return errors.New("공유 폴더가 아닙니다")
+		}
+		return nil
+	})
+}
+
+func writable(p string, do func(func() error) error, allowed func(string) error) (*Grip, error) {
 	if err := full(p); err != nil {
 		return nil, err
 	}
@@ -175,7 +191,7 @@ func (c *Caller) Writable(p string) (*Grip, error) {
 		return nil, err
 	}
 	g := &Grip{}
-	if err := c.Do(func() error {
+	if err := do(func() error {
 		const add = win.FILE_APPEND_DATA | win.FILE_LIST_DIRECTORY | win.FILE_READ_ATTRIBUTES // 폴더에서 0x4는 "안에 폴더 만들기"다
 		if g.h, err = win.CreateFile(n, add, win.FILE_SHARE_READ|win.FILE_SHARE_WRITE, nil, win.OPEN_EXISTING, win.FILE_FLAG_BACKUP_SEMANTICS, 0); err != nil {
 			return refused(p, err)
@@ -186,7 +202,7 @@ func (c *Caller) Writable(p string) (*Grip, error) {
 	}
 	if g.Path, err = finalOf(g.h); err == nil {
 		if err = straight(p, g.Path); err == nil {
-			err = c.system(g.Path)
+			err = allowed(g.Path)
 		}
 	}
 	if err != nil {
@@ -205,7 +221,7 @@ func full(p string) error {
 
 // straight 는 고른 경로와 진짜 경로가 같은지다. 링크, 정션, 연결한 드라이브(Z:)는 나중에 다른 곳을 가리킬 수 있고, 서비스에는 그 드라이브가 보이지 않는다.
 func straight(p, at string) error {
-	if strings.EqualFold(filepath.Clean(p), at) {
+	if strings.EqualFold(strings.TrimRight(filepath.Clean(p), `\`), strings.TrimRight(at, `\`)) { // 공유 폴더의 맨 위는 끝에 \가 붙기도 하고 안 붙기도 한다
 		return nil
 	}
 	return fmt.Errorf("이 경로는 다른 곳을 가리킵니다(링크이거나 연결한 드라이브이거나 줄인 이름). 진짜 경로를 골라 주세요: %s", at)

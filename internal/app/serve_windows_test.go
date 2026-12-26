@@ -67,7 +67,7 @@ func TestWindowsWords(t *testing.T) {
 	js, err := web.Files.ReadFile("static/app.js")
 	must(t, err)
 	code := js
-	for _, f := range []string{"web.go", "app.go", "../core/words.go", "../manifest/manifest.go"} {
+	for _, f := range []string{"web.go", "app.go", "../core/words.go", "../core/judge.go", "../manifest/manifest.go"} {
 		b, err := os.ReadFile(f)
 		must(t, err)
 		code = append(slices.Clone(code), b...)

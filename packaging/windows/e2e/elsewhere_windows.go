@@ -88,7 +88,7 @@ func elsewhere(zipFile, from string) {
 			f := strings.Fields(l)
 			plain += strings.Join(f[:4], "")
 		}
-		pick := `(& $k --config-file "$HOME\noah\c" snapshot list --all --json | ConvertFrom-Json | Where-Object { $_.stats.fileCount -gt 50 } | Sort-Object startTime | Select-Object -Last 1).rootEntry.obj`
+		pick := `((& $k --config-file "$HOME\noah\c" snapshot list --all --json | ConvertFrom-Json) | Where-Object { $_.stats.fileCount -gt 50 } | Sort-Object startTime | Select-Object -Last 1).rootEntry.obj`
 		if !strings.Contains(cmds, "no-overwrite-symlinks 번호") {
 			need(fmt.Errorf("종이의 명령이 바뀌었다"))
 		}
