@@ -1,0 +1,12 @@
+{
+ "format": "drc-manifest/1",
+ "item": "i_up",
+ "as_of": "2026-12-25T18:00:02Z",
+ "scope": {
+  "path": "/srv/upload"
+ },
+ "host": "t_7k2m9q",
+ "os": "linux",
+ "entries": 2,
+ "bytes": 12
+}

@@ -1,0 +1,15 @@
+{
+ "ErrPartial":       {"code": "partial",        "retry": true,  "means": "일부 파일을 못 읽음. 사본도 함께 온다"},
+ "ErrWrongPassword": {"code": "wrong_password", "retry": false, "means": "자료 암호가 틀림"},
+ "ErrDenied":        {"code": "denied",         "retry": false, "means": "열쇠에 권한이 없음"},
+ "ErrUnreachable":   {"code": "unreachable",    "retry": true,  "means": "저장소에 닿지 않음. 1분, 5분, 15분, 1시간 뒤에 다시"},
+ "ErrFull":          {"code": "full",           "retry": false, "means": "저장소가 가득 참"},
+ "ErrCorrupt":       {"code": "corrupt",        "retry": false, "means": "읽은 내용이 깨짐. 곧바로 빨강"},
+ "ErrConflict":      {"code": "conflict",       "retry": false, "means": "복사할 곳의 같은 이름이 다름, 또는 이미 복사한 조각이 바뀜. 복사를 멈춘다"},
+ "ErrRepoExists":    {"code": "repo_exists",    "retry": false, "means": "이미 저장소가 있음. 덮지 않는다"},
+ "ErrNoRepo":        {"code": "no_repo",        "retry": false, "means": "저장소가 없음"},
+ "ErrTooNew":        {"code": "too_new",        "retry": false, "means": "더 새 형식"},
+ "ErrEngineChanged": {"code": "engine_changed", "retry": false, "means": "엔진 파일의 SHA-256이 정해 둔 것과 다름. 실행하지 않는다"},
+ "ErrNotEmpty":      {"code": "not_empty",      "retry": false, "means": "되살릴 폴더가 비어 있지 않거나 링크임"},
+ "ErrUnknown":       {"code": "unknown",        "retry": false, "means": "나누지 못함. 성공으로 넘기지 않는다"}
+}

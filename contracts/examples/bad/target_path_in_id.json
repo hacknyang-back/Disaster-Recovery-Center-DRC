@@ -1,0 +1,96 @@
+{
+ "format": "drc-target/1",
+ "id": "../etc",
+ "name": "쇼핑몰 서버",
+ "os": "linux",
+ "always_on": true,
+ "paper_id": "p_01abc",
+ "items": [
+  {
+   "id": "i_db",
+   "name": "쇼핑몰 DB",
+   "kind": "postgres",
+   "rank": 1,
+   "scope": {
+    "must": [
+     "shop.public.orders"
+    ]
+   },
+   "goal": {
+    "rpo_min": 15,
+    "rto_min": 60
+   },
+   "schedule": {
+    "full": "daily@02:00",
+    "log_every_min": 5
+   },
+   "tests": {
+    "office_days": 9,
+    "far_days": 92
+   },
+   "db": {
+    "bin_dir": "/usr/lib/postgresql/18/bin",
+    "host": "/var/run/postgresql",
+    "port": 5432,
+    "user": "drc_backup"
+   }
+  },
+  {
+   "id": "i_up",
+   "name": "첨부 폴더",
+   "kind": "folder",
+   "rank": 2,
+   "scope": {
+    "path": "/srv/upload",
+    "exclude": [
+     "cache"
+    ],
+    "volatile": [
+     "logs/*.log"
+    ],
+    "must": [
+     "contracts"
+    ]
+   },
+   "goal": {},
+   "schedule": {
+    "full": "daily@03:00"
+   },
+   "tests": {
+    "office_days": 92,
+    "far_days": 92
+   }
+  }
+ ],
+ "keep": {
+  "daily": 30,
+  "weekly": 8,
+  "monthly": 12
+ },
+ "stores": [
+  {
+   "id": "s_nas",
+   "place": "office",
+   "kind": "folder",
+   "path": "/mnt/nas/drc/t_7k2m9q"
+  },
+  {
+   "id": "s_far",
+   "place": "far",
+   "kind": "s3",
+   "endpoint": "s3.example.com",
+   "bucket": "drc-backup",
+   "prefix": "t_7k2m9q/",
+   "region": "kr",
+   "lock": {
+    "mode": "compliance",
+    "days": 30,
+    "extend_below": 20
+   }
+  }
+ ],
+ "engine": {
+  "name": "kopia",
+  "version": "0.23.1"
+ }
+}

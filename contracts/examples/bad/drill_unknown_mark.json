@@ -1,0 +1,61 @@
+{
+ "format": "drc-drill/1",
+ "id": "d_01j",
+ "target": "t_7k2m9q",
+ "item": "i_db",
+ "kind": "db",
+ "scope": "full",
+ "from": {
+  "store": "s_far",
+  "place": "far",
+  "snapshot": "a0630357",
+  "as_of": "2026-12-24T17:00:00Z",
+  "office_hidden": true
+ },
+ "start": "2026-12-25T01:00:00Z",
+ "end": "2026-12-25T01:04:41Z",
+ "isolation": {
+  "network": "none",
+  "prod_write": "denied",
+  "proved": true
+ },
+ "seconds": {
+  "fetch": 190,
+  "start": 14,
+  "replay": 46,
+  "compare": 31,
+  "total": 281
+ },
+ "machine": {
+  "cpus": 4,
+  "memory_mb": 16000,
+  "os": "linux",
+  "link": "network"
+ },
+ "data": {
+  "bytes": 4500000000,
+  "rows": 500000
+ },
+ "range": {},
+ "db": {
+  "mark": "almost",
+  "marks_tried": 3,
+  "marks_got": 1,
+  "reached": true,
+  "tables": 42,
+  "content_equal": 42,
+  "count_only": 0,
+  "skipped": 0,
+  "volatile": 0,
+  "mismatch": 0,
+  "schema_equal": true,
+  "index_check": "not_needed"
+ },
+ "goal": {
+  "rto_min": 60
+ },
+ "result": "ok",
+ "by": "schedule",
+ "seq": 77,
+ "prev": "sha256:02"
+}

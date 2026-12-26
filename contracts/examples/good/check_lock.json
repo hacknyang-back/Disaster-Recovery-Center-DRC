@@ -1,0 +1,15 @@
+{
+ "format": "drc-check/1",
+ "id": "c_01j",
+ "target": "t_7k2m9q",
+ "store": "s_far",
+ "what": "lock_floor",
+ "at": "2026-12-25T18:00:00Z",
+ "value": {
+  "floor": "2027-01-14T18:00:00Z",
+  "objects": 5012,
+  "ok": true
+ },
+ "seq": 3,
+ "prev": "sha256:03"
+}

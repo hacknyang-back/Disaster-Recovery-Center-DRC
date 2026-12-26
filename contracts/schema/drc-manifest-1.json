@@ -1,0 +1,86 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "additionalProperties": false,
+ "properties": {
+  "as_of": {
+   "format": "date-time",
+   "type": "string"
+  },
+  "bytes": {
+   "type": "integer"
+  },
+  "entries": {
+   "type": "integer"
+  },
+  "format": {
+   "const": "drc-manifest/1"
+  },
+  "host": {
+   "type": "string"
+  },
+  "item": {
+   "type": "string"
+  },
+  "os": {
+   "type": "string"
+  },
+  "scope": {
+   "additionalProperties": false,
+   "properties": {
+    "exclude": {
+     "items": {
+      "type": "string"
+     },
+     "type": [
+      "array",
+      "null"
+     ]
+    },
+    "must": {
+     "items": {
+      "type": "string"
+     },
+     "type": [
+      "array",
+      "null"
+     ]
+    },
+    "path": {
+     "type": "string"
+    },
+    "volatile": {
+     "items": {
+      "type": "string"
+     },
+     "type": [
+      "array",
+      "null"
+     ]
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "skipped": {
+   "items": {
+    "type": "string"
+   },
+   "type": [
+    "array",
+    "null"
+   ]
+  }
+ },
+ "required": [
+  "format",
+  "item",
+  "as_of",
+  "scope",
+  "host",
+  "os",
+  "entries",
+  "bytes"
+ ],
+ "title": "drc-manifest/1",
+ "type": "object"
+}

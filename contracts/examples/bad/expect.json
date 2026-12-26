@@ -1,0 +1,16 @@
+{
+ "newer_version.json": "too_new",
+ "unknown_kind.json": "bad_data",
+ "no_format.json": "bad_data",
+ "unknown_field.json": "bad_data",
+ "unknown_result.json": "bad_data",
+ "string_count.json": "bad_data",
+ "trailing.json": "bad_data",
+ "not_json.json": "bad_data",
+ "truncated.json": "bad_data",
+ "drill_unknown_mark.json": "bad_data",
+ "target_bad_schedule.json": "bad_data",
+ "target_path_in_id.json": "bad_data",
+ "target_same_id.json": "bad_data",
+ "target_negative_goal.json": "bad_data"
+}

@@ -1,0 +1,301 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "additionalProperties": false,
+ "properties": {
+  "always_on": {
+   "type": "boolean"
+  },
+  "engine": {
+   "additionalProperties": false,
+   "properties": {
+    "name": {
+     "type": "string"
+    },
+    "version": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "name",
+    "version"
+   ],
+   "type": "object"
+  },
+  "format": {
+   "const": "drc-target/1"
+  },
+  "id": {
+   "type": "string"
+  },
+  "items": {
+   "items": {
+    "additionalProperties": false,
+    "properties": {
+     "db": {
+      "additionalProperties": false,
+      "properties": {
+       "bin_dir": {
+        "type": "string"
+       },
+       "databases": {
+        "items": {
+         "type": "string"
+        },
+        "type": [
+         "array",
+         "null"
+        ]
+       },
+       "host": {
+        "type": "string"
+       },
+       "port": {
+        "type": "integer"
+       },
+       "user": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "bin_dir",
+       "host",
+       "port",
+       "user"
+      ],
+      "type": "object"
+     },
+     "goal": {
+      "additionalProperties": false,
+      "properties": {
+       "rpo_min": {
+        "type": "integer"
+       },
+       "rto_min": {
+        "type": "integer"
+       }
+      },
+      "required": [],
+      "type": "object"
+     },
+     "id": {
+      "type": "string"
+     },
+     "kind": {
+      "enum": [
+       "folder",
+       "postgres",
+       "mariadb",
+       "mysql"
+      ],
+      "type": "string"
+     },
+     "name": {
+      "type": "string"
+     },
+     "rank": {
+      "type": "integer"
+     },
+     "schedule": {
+      "additionalProperties": false,
+      "properties": {
+       "full": {
+        "type": "string"
+       },
+       "log_every_min": {
+        "type": "integer"
+       }
+      },
+      "required": [
+       "full"
+      ],
+      "type": "object"
+     },
+     "scope": {
+      "additionalProperties": false,
+      "properties": {
+       "exclude": {
+        "items": {
+         "type": "string"
+        },
+        "type": [
+         "array",
+         "null"
+        ]
+       },
+       "must": {
+        "items": {
+         "type": "string"
+        },
+        "type": [
+         "array",
+         "null"
+        ]
+       },
+       "path": {
+        "type": "string"
+       },
+       "volatile": {
+        "items": {
+         "type": "string"
+        },
+        "type": [
+         "array",
+         "null"
+        ]
+       }
+      },
+      "required": [],
+      "type": "object"
+     },
+     "tests": {
+      "additionalProperties": false,
+      "properties": {
+       "far_days": {
+        "type": "integer"
+       },
+       "office_days": {
+        "type": "integer"
+       }
+      },
+      "required": [
+       "office_days",
+       "far_days"
+      ],
+      "type": "object"
+     }
+    },
+    "required": [
+     "id",
+     "kind",
+     "rank",
+     "scope",
+     "goal",
+     "schedule",
+     "tests"
+    ],
+    "type": "object"
+   },
+   "type": [
+    "array",
+    "null"
+   ]
+  },
+  "keep": {
+   "additionalProperties": false,
+   "properties": {
+    "daily": {
+     "type": "integer"
+    },
+    "monthly": {
+     "type": "integer"
+    },
+    "weekly": {
+     "type": "integer"
+    }
+   },
+   "required": [
+    "daily",
+    "weekly",
+    "monthly"
+   ],
+   "type": "object"
+  },
+  "name": {
+   "type": "string"
+  },
+  "os": {
+   "type": "string"
+  },
+  "paper_id": {
+   "type": "string"
+  },
+  "stores": {
+   "items": {
+    "additionalProperties": false,
+    "properties": {
+     "bucket": {
+      "type": "string"
+     },
+     "endpoint": {
+      "type": "string"
+     },
+     "id": {
+      "type": "string"
+     },
+     "insecure": {
+      "type": "boolean"
+     },
+     "kind": {
+      "enum": [
+       "folder",
+       "s3"
+      ],
+      "type": "string"
+     },
+     "lock": {
+      "additionalProperties": false,
+      "properties": {
+       "days": {
+        "type": "integer"
+       },
+       "extend_below": {
+        "type": "integer"
+       },
+       "mode": {
+        "enum": [
+         "compliance"
+        ],
+        "type": "string"
+       }
+      },
+      "required": [
+       "mode",
+       "days",
+       "extend_below"
+      ],
+      "type": "object"
+     },
+     "path": {
+      "type": "string"
+     },
+     "place": {
+      "enum": [
+       "office",
+       "far"
+      ],
+      "type": "string"
+     },
+     "prefix": {
+      "type": "string"
+     },
+     "region": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "place",
+     "kind"
+    ],
+    "type": "object"
+   },
+   "type": [
+    "array",
+    "null"
+   ]
+  }
+ },
+ "required": [
+  "format",
+  "id",
+  "name",
+  "os",
+  "always_on",
+  "items",
+  "keep",
+  "stores",
+  "engine"
+ ],
+ "title": "drc-target/1",
+ "type": "object"
+}

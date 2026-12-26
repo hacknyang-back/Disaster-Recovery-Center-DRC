@@ -1,0 +1,458 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "additionalProperties": false,
+ "properties": {
+  "by": {
+   "enum": [
+    "schedule",
+    "person",
+    "disaster"
+   ],
+   "type": "string"
+  },
+  "data": {
+   "additionalProperties": false,
+   "properties": {
+    "bytes": {
+     "type": "integer"
+    },
+    "files": {
+     "type": "integer"
+    },
+    "rows": {
+     "type": "integer"
+    }
+   },
+   "required": [
+    "bytes"
+   ],
+   "type": "object"
+  },
+  "db": {
+   "additionalProperties": false,
+   "properties": {
+    "content_equal": {
+     "type": "integer"
+    },
+    "count_only": {
+     "type": "integer"
+    },
+    "index_check": {
+     "enum": [
+      "not_needed",
+      "ok",
+      "failed",
+      "not_done"
+     ],
+     "type": "string"
+    },
+    "mark": {
+     "enum": [
+      "exact",
+      "not_comparable",
+      "none"
+     ],
+     "type": "string"
+    },
+    "marks_got": {
+     "type": "integer"
+    },
+    "marks_tried": {
+     "type": "integer"
+    },
+    "mismatch": {
+     "type": "integer"
+    },
+    "names": {
+     "items": {
+      "type": "string"
+     },
+     "type": [
+      "array",
+      "null"
+     ]
+    },
+    "reached": {
+     "type": "boolean"
+    },
+    "schema_equal": {
+     "type": "boolean"
+    },
+    "skipped": {
+     "type": "integer"
+    },
+    "tables": {
+     "type": "integer"
+    },
+    "volatile": {
+     "type": "integer"
+    }
+   },
+   "required": [
+    "mark",
+    "marks_tried",
+    "marks_got",
+    "reached",
+    "tables",
+    "content_equal",
+    "count_only",
+    "skipped",
+    "volatile",
+    "mismatch",
+    "schema_equal",
+    "index_check"
+   ],
+   "type": "object"
+  },
+  "end": {
+   "format": "date-time",
+   "type": "string"
+  },
+  "files": {
+   "additionalProperties": false,
+   "properties": {
+    "changing": {
+     "type": "integer"
+    },
+    "extra": {
+     "type": "integer"
+    },
+    "hash_equal": {
+     "type": "integer"
+    },
+    "meta_diff": {
+     "type": "integer"
+    },
+    "mismatch": {
+     "type": "integer"
+    },
+    "missing": {
+     "type": "integer"
+    },
+    "names": {
+     "items": {
+      "type": "string"
+     },
+     "type": [
+      "array",
+      "null"
+     ]
+    },
+    "size_only": {
+     "type": "integer"
+    },
+    "special": {
+     "type": "integer"
+    },
+    "total": {
+     "type": "integer"
+    },
+    "unreadable": {
+     "type": "integer"
+    },
+    "volatile": {
+     "type": "integer"
+    }
+   },
+   "required": [
+    "total",
+    "hash_equal",
+    "size_only",
+    "changing",
+    "unreadable",
+    "special",
+    "volatile",
+    "missing",
+    "mismatch",
+    "extra",
+    "meta_diff"
+   ],
+   "type": "object"
+  },
+  "format": {
+   "const": "drc-drill/1"
+  },
+  "from": {
+   "additionalProperties": false,
+   "properties": {
+    "as_of": {
+     "format": "date-time",
+     "type": "string"
+    },
+    "office_hidden": {
+     "type": "boolean"
+    },
+    "opened_at": {
+     "format": "date-time",
+     "type": "string"
+    },
+    "place": {
+     "enum": [
+      "office",
+      "far"
+     ],
+     "type": "string"
+    },
+    "snapshot": {
+     "type": "string"
+    },
+    "store": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "store",
+    "place",
+    "snapshot",
+    "as_of",
+    "office_hidden"
+   ],
+   "type": "object"
+  },
+  "goal": {
+   "additionalProperties": false,
+   "properties": {
+    "rpo_min": {
+     "type": "integer"
+    },
+    "rto_min": {
+     "type": "integer"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "id": {
+   "type": "string"
+  },
+  "isolation": {
+   "additionalProperties": false,
+   "properties": {
+    "network": {
+     "enum": [
+      "none",
+      "not_needed",
+      "open"
+     ],
+     "type": "string"
+    },
+    "prod_write": {
+     "enum": [
+      "denied",
+      "allowed",
+      "unknown"
+     ],
+     "type": "string"
+    },
+    "proved": {
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "network",
+    "prod_write",
+    "proved"
+   ],
+   "type": "object"
+  },
+  "item": {
+   "type": "string"
+  },
+  "kind": {
+   "enum": [
+    "folder",
+    "db"
+   ],
+   "type": "string"
+  },
+  "machine": {
+   "additionalProperties": false,
+   "properties": {
+    "cpus": {
+     "type": "integer"
+    },
+    "link": {
+     "enum": [
+      "same_machine",
+      "network",
+      "unknown"
+     ],
+     "type": "string"
+    },
+    "memory_mb": {
+     "type": "integer"
+    },
+    "os": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "cpus",
+    "memory_mb",
+    "os",
+    "link"
+   ],
+   "type": "object"
+  },
+  "must_missing": {
+   "items": {
+    "type": "string"
+   },
+   "type": [
+    "array",
+    "null"
+   ]
+  },
+  "prev": {
+   "type": "string"
+  },
+  "problems": {
+   "items": {
+    "additionalProperties": false,
+    "properties": {
+     "code": {
+      "type": "string"
+     },
+     "count": {
+      "type": "integer"
+     },
+     "sample": {
+      "items": {
+       "type": "string"
+      },
+      "type": [
+       "array",
+       "null"
+      ]
+     }
+    },
+    "required": [
+     "code"
+    ],
+    "type": "object"
+   },
+   "type": [
+    "array",
+    "null"
+   ]
+  },
+  "range": {
+   "additionalProperties": false,
+   "properties": {
+    "exclude": {
+     "items": {
+      "type": "string"
+     },
+     "type": [
+      "array",
+      "null"
+     ]
+    },
+    "must": {
+     "items": {
+      "type": "string"
+     },
+     "type": [
+      "array",
+      "null"
+     ]
+    },
+    "path": {
+     "type": "string"
+    },
+    "volatile": {
+     "items": {
+      "type": "string"
+     },
+     "type": [
+      "array",
+      "null"
+     ]
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "result": {
+   "enum": [
+    "ok",
+    "partial",
+    "mismatch",
+    "corrupt",
+    "failed",
+    "interrupted",
+    "not_run"
+   ],
+   "type": "string"
+  },
+  "scope": {
+   "enum": [
+    "full",
+    "sample",
+    "rank1"
+   ],
+   "type": "string"
+  },
+  "seconds": {
+   "additionalProperties": false,
+   "properties": {
+    "compare": {
+     "type": "number"
+    },
+    "fetch": {
+     "type": "number"
+    },
+    "replay": {
+     "type": "number"
+    },
+    "start": {
+     "type": "number"
+    },
+    "total": {
+     "type": "number"
+    }
+   },
+   "required": [
+    "fetch",
+    "start",
+    "replay",
+    "compare",
+    "total"
+   ],
+   "type": "object"
+  },
+  "seq": {
+   "type": "integer"
+  },
+  "start": {
+   "format": "date-time",
+   "type": "string"
+  },
+  "target": {
+   "type": "string"
+  }
+ },
+ "required": [
+  "format",
+  "id",
+  "target",
+  "item",
+  "kind",
+  "scope",
+  "from",
+  "start",
+  "end",
+  "isolation",
+  "seconds",
+  "machine",
+  "data",
+  "range",
+  "goal",
+  "result",
+  "by",
+  "seq",
+  "prev"
+ ],
+ "title": "drc-drill/1",
+ "type": "object"
+}

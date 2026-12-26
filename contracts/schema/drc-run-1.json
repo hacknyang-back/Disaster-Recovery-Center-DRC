@@ -1,0 +1,203 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "additionalProperties": false,
+ "properties": {
+  "as_of": {
+   "format": "date-time",
+   "type": "string"
+  },
+  "bytes": {
+   "type": "integer"
+  },
+  "changed": {
+   "type": "integer"
+  },
+  "end": {
+   "format": "date-time",
+   "type": "string"
+  },
+  "files": {
+   "type": "integer"
+  },
+  "format": {
+   "const": "drc-run/1"
+  },
+  "holds": {
+   "items": {
+    "additionalProperties": false,
+    "properties": {
+     "as_of": {
+      "format": "date-time",
+      "type": "string"
+     },
+     "item": {
+      "type": "string"
+     },
+     "kind": {
+      "type": "string"
+     },
+     "snapshot": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "item",
+     "snapshot",
+     "as_of"
+    ],
+    "type": "object"
+   },
+   "type": [
+    "array",
+    "null"
+   ]
+  },
+  "id": {
+   "type": "string"
+  },
+  "item": {
+   "type": "string"
+  },
+  "job": {
+   "enum": [
+    "backup",
+    "log",
+    "copy",
+    "extend_locks",
+    "prune"
+   ],
+   "type": "string"
+  },
+  "marks": {
+   "additionalProperties": false,
+   "properties": {
+    "got": {
+     "type": "integer"
+    },
+    "tried": {
+     "type": "integer"
+    }
+   },
+   "required": [
+    "tried",
+    "got"
+   ],
+   "type": "object"
+  },
+  "prev": {
+   "type": "string"
+  },
+  "problems": {
+   "items": {
+    "additionalProperties": false,
+    "properties": {
+     "code": {
+      "type": "string"
+     },
+     "count": {
+      "type": "integer"
+     },
+     "sample": {
+      "items": {
+       "type": "string"
+      },
+      "type": [
+       "array",
+       "null"
+      ]
+     }
+    },
+    "required": [
+     "code"
+    ],
+    "type": "object"
+   },
+   "type": [
+    "array",
+    "null"
+   ]
+  },
+  "result": {
+   "enum": [
+    "ok",
+    "partial",
+    "mismatch",
+    "corrupt",
+    "failed",
+    "interrupted",
+    "not_run"
+   ],
+   "type": "string"
+  },
+  "scope": {
+   "additionalProperties": false,
+   "properties": {
+    "exclude": {
+     "items": {
+      "type": "string"
+     },
+     "type": [
+      "array",
+      "null"
+     ]
+    },
+    "must": {
+     "items": {
+      "type": "string"
+     },
+     "type": [
+      "array",
+      "null"
+     ]
+    },
+    "path": {
+     "type": "string"
+    },
+    "volatile": {
+     "items": {
+      "type": "string"
+     },
+     "type": [
+      "array",
+      "null"
+     ]
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "seq": {
+   "type": "integer"
+  },
+  "snapshot": {
+   "type": "string"
+  },
+  "start": {
+   "format": "date-time",
+   "type": "string"
+  },
+  "store": {
+   "type": "string"
+  },
+  "sudden_change": {
+   "type": "boolean"
+  },
+  "target": {
+   "type": "string"
+  }
+ },
+ "required": [
+  "format",
+  "id",
+  "target",
+  "job",
+  "store",
+  "start",
+  "end",
+  "result",
+  "seq",
+  "prev"
+ ],
+ "title": "drc-run/1",
+ "type": "object"
+}

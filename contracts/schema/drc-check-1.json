@@ -1,0 +1,159 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "additionalProperties": false,
+ "properties": {
+  "at": {
+   "format": "date-time",
+   "type": "string"
+  },
+  "format": {
+   "const": "drc-check/1"
+  },
+  "id": {
+   "type": "string"
+  },
+  "prev": {
+   "type": "string"
+  },
+  "seq": {
+   "type": "integer"
+  },
+  "store": {
+   "type": "string"
+  },
+  "target": {
+   "type": "string"
+  },
+  "value": {
+   "additionalProperties": false,
+   "properties": {
+    "bad": {
+     "type": "integer"
+    },
+    "by": {
+     "type": "string"
+    },
+    "confirmed": {
+     "type": "boolean"
+    },
+    "engine_only": {
+     "type": "boolean"
+    },
+    "fit": {
+     "items": {
+      "additionalProperties": false,
+      "properties": {
+       "name": {
+        "type": "string"
+       },
+       "note": {
+        "type": "string"
+       },
+       "result": {
+        "enum": [
+         "ok",
+         "bad",
+         "unknown"
+        ],
+        "type": "string"
+       }
+      },
+      "required": [
+       "name",
+       "result"
+      ],
+      "type": "object"
+     },
+     "type": [
+      "array",
+      "null"
+     ]
+    },
+    "floor": {
+     "format": "date-time",
+     "type": "string"
+    },
+    "hidden": {
+     "type": "integer"
+    },
+    "lock": {
+     "enum": [
+      "direct",
+      "indirect",
+      "none",
+      "unknown"
+     ],
+     "type": "string"
+    },
+    "objects": {
+     "type": "integer"
+    },
+    "of": {
+     "type": "integer"
+    },
+    "ok": {
+     "type": "boolean"
+    },
+    "opened": {
+     "type": "boolean"
+    },
+    "paper_id": {
+     "type": "string"
+    },
+    "part": {
+     "type": "integer"
+    },
+    "reason": {
+     "type": "string"
+    },
+    "run": {
+     "type": "string"
+    },
+    "second": {
+     "type": "integer"
+    },
+    "skew_sec": {
+     "type": "integer"
+    },
+    "unextended": {
+     "type": "integer"
+    },
+    "unlocked": {
+     "type": "integer"
+    },
+    "until": {
+     "format": "date-time",
+     "type": "string"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "what": {
+   "enum": [
+    "read_part",
+    "store_fit",
+    "lock_floor",
+    "paper",
+    "clock",
+    "heartbeat",
+    "ack",
+    "notify",
+    "mark"
+   ],
+   "type": "string"
+  }
+ },
+ "required": [
+  "format",
+  "id",
+  "target",
+  "what",
+  "at",
+  "value",
+  "seq",
+  "prev"
+ ],
+ "title": "drc-check/1",
+ "type": "object"
+}

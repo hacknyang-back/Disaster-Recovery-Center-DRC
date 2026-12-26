@@ -1,0 +1,65 @@
+{
+ "format": "drc-drill/1",
+ "id": "d_02j",
+ "target": "t_7k2m9q",
+ "item": "i_up",
+ "kind": "folder",
+ "scope": "full",
+ "from": {
+  "store": "s_far",
+  "place": "far",
+  "snapshot": "a0630357",
+  "as_of": "2026-12-24T17:00:00Z",
+  "office_hidden": true
+ },
+ "start": "2026-12-25T01:00:00Z",
+ "end": "2026-12-25T01:04:41Z",
+ "isolation": {
+  "network": "not_needed",
+  "prod_write": "denied",
+  "proved": true
+ },
+ "seconds": {
+  "fetch": 190,
+  "start": 14,
+  "replay": 46,
+  "compare": 31,
+  "total": 281
+ },
+ "machine": {
+  "cpus": 4,
+  "memory_mb": 16000,
+  "os": "linux",
+  "link": "network"
+ },
+ "data": {
+  "bytes": 4500000000,
+  "rows": 500000
+ },
+ "range": {
+  "path": "/srv/upload",
+  "volatile": [
+   "logs/*.log"
+  ]
+ },
+ "goal": {
+  "rto_min": 60
+ },
+ "result": "ok",
+ "by": "schedule",
+ "seq": 77,
+ "prev": "sha256:02",
+ "files": {
+  "total": 30412,
+  "hash_equal": 30398,
+  "size_only": 0,
+  "changing": 0,
+  "unreadable": 0,
+  "special": 0,
+  "volatile": 14,
+  "missing": 0,
+  "mismatch": 0,
+  "extra": 0,
+  "meta_diff": 0
+ }
+}

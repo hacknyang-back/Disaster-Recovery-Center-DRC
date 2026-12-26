@@ -1,0 +1,19 @@
+{
+ "format": "drc-done/1",
+ "target": "t_7k2m9q",
+ "at": "2026-12-25T18:04:41Z",
+ "blobs": 812,
+ "bytes": 3312000231,
+ "holds": [
+  {
+   "item": "i_up",
+   "snapshot": "2e718c52",
+   "as_of": "2026-12-25T18:00:02Z",
+   "kind": "folder"
+  }
+ ],
+ "engine": {
+  "name": "kopia",
+  "version": "0.23.1"
+ }
+}

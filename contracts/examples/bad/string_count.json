@@ -1,0 +1,30 @@
+{
+ "format": "drc-run/1",
+ "id": "r_01j",
+ "target": "t_7k2m9q",
+ "item": "i_up",
+ "job": "backup",
+ "store": "s_nas",
+ "start": "2026-12-25T18:00:02Z",
+ "end": "2026-12-25T18:00:41Z",
+ "result": "partial",
+ "snapshot": "2e718c52",
+ "as_of": "2026-12-25T18:00:02Z",
+ "files": "많음",
+ "bytes": 3312000231,
+ "changed": 212,
+ "scope": {
+  "path": "/srv/upload"
+ },
+ "problems": [
+  {
+   "code": "file_unreadable",
+   "count": 3,
+   "sample": [
+    "회계/마감.xlsx"
+   ]
+  }
+ ],
+ "seq": 1841,
+ "prev": "sha256:00"
+}

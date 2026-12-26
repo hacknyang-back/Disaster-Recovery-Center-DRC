@@ -1,0 +1,79 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "additionalProperties": false,
+ "properties": {
+  "at": {
+   "format": "date-time",
+   "type": "string"
+  },
+  "blobs": {
+   "type": "integer"
+  },
+  "bytes": {
+   "type": "integer"
+  },
+  "engine": {
+   "additionalProperties": false,
+   "properties": {
+    "name": {
+     "type": "string"
+    },
+    "version": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "name",
+    "version"
+   ],
+   "type": "object"
+  },
+  "format": {
+   "const": "drc-done/1"
+  },
+  "holds": {
+   "items": {
+    "additionalProperties": false,
+    "properties": {
+     "as_of": {
+      "format": "date-time",
+      "type": "string"
+     },
+     "item": {
+      "type": "string"
+     },
+     "kind": {
+      "type": "string"
+     },
+     "snapshot": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "item",
+     "snapshot",
+     "as_of"
+    ],
+    "type": "object"
+   },
+   "type": [
+    "array",
+    "null"
+   ]
+  },
+  "target": {
+   "type": "string"
+  }
+ },
+ "required": [
+  "format",
+  "target",
+  "at",
+  "blobs",
+  "bytes",
+  "holds",
+  "engine"
+ ],
+ "title": "drc-done/1",
+ "type": "object"
+}
