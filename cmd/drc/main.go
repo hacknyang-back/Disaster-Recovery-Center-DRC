@@ -464,6 +464,9 @@ func (c *client) status(ctx context.Context) error {
 	if len(s.Target.Items) > 0 {
 		fmt.Fprintln(out1, "  지금 할 일:", s.Verdict.Answer.Next.Text)
 	}
+	if s.Broken {
+		fmt.Fprintln(out1, "  기록장이 깨졌습니다. drc reset-records로 새로 시작하세요. 사본은 그대로입니다")
+	}
 	names := map[string]string{}
 	for _, it := range s.Target.Items {
 		names[it.ID] = it.Label()

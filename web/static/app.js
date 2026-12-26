@@ -107,7 +107,7 @@ function answer(v) {
   let act = null;
   if (n.code === 'drill' && it) act = button(n.text, () => drillNow(it, n.store), '.primary');
   else if (n.code === 'backup' && it) act = button(n.text, () => backupNow(it), '.primary');
-  else if (n.code === 'reset_records') act = h('div.drc-stack', h('p.drc-note', '기록장이 깨져서 무엇이 되살아났는지 알 수 없습니다. 새로 시작하면 깨진 기록장은 옆에 옮겨 두고, 사본은 그대로 둡니다. 다시 되살려 볼 때까지는 모두 "모름"입니다.'), h('div.drc-row', button(n.text, () => post('/api/records/reset').then(refresh).then(() => good('기록장', '새로 시작했습니다. 곧 다시 되살려 봅니다')), '.primary')));
+  else if (n.code === 'reset_records') act = h('p.drc-note', '아래에서 기록장을 새로 시작하세요');
   else if (ACT[n.code]) act = h('a.hn-btn.primary', { href: ACT[n.code] }, plain(n.text));
   else if (n.code === 'see') act = h('p.drc-note', '아래에서 까닭을 보세요');
   return h('section.hn-panel.drc-answer', h('div.drc-row', h('h2.grow', '사무실이 통째로 사라져도 살릴 수 있나?'), ask('place')),
@@ -128,11 +128,11 @@ function home(box) {
   const v = state.verdict;
   if (!state.target.items.length || !state.target.stores.length) return hello(box);
   const sudden = state.runs.filter(r => r.sudden_change && !state.checks.some(c => c.what === 'ack' && c.value.run === r.id));
-  box.append(h('div.drc', out, progress(), ...(v.alarms || []).map(a => h('section.hn-panel.drc-pad', badge('red', '경보'), ' ', plain(a.text))), answer(v),
+  box.append(h('div.drc', out, progress(), state.broken ? panel('기록장이 깨졌습니다', h('p', '무엇이 되살아났는지 알 수 없어 모두 "모름"입니다. 백업은 정한 시각에 계속합니다. 새로 시작하면 깨진 기록장은 옆에 옮겨 두고, 사본은 그대로 둡니다.'), h('div.drc-row', button('기록장을 새로 시작하기', () => post('/api/records/reset').then(refresh).then(() => { show(at); good('기록장', '새로 시작했습니다. 곧 다시 백업하고 되살려 봅니다'); }), '.primary'))) : null, ...(v.alarms || []).map(a => h('section.hn-panel.drc-pad', badge('red', '경보'), ' ', plain(a.text))), answer(v),
     ...sudden.slice(-1).map(r => { const why = input('', { placeholder: '예: 사진을 정리해서 옮겼음', 'aria-label': '무엇을 했는지' }); return panel('갑자기 많이 바뀌었습니다', h('p', `${label(itemOf(r.item))}: ${when(r.as_of)} 백업에서 파일 ${num(r.files)}개 가운데 ${num(r.changed)}개가 바뀌었습니다. 랜섬웨어일 수도 있고, 이사나 프로그램 업데이트일 수도 있습니다.`), h('div.drc-row', h('div.grow', why), button('내가 한 일이 맞음', () => post('/api/ack', { run: r.id, reason: why.value }).then(refresh).then(() => good('확인', '기록에 남겼습니다'))))); }),
     h('div.drc-cols', state.target.items.map(it => panel(label(it), ...v.cells.filter(c => c.item === it.id).map(c => cell(c)),
       h('div.drc-row', button('지금 백업', () => backupNow(it)), button('지금 되살려 보기', () => drillNow(it)), h('a.hn-btn.ghost', { href: '#/items' }, '고치기')),
-      h('p.drc-note', state.next[it.id] ? `다음 백업: ${when(state.next[it.id])}` : '백업할 시각을 정하지 않았습니다')))),
+      h('p.drc-note', state.next[it.id] ? `다음 백업: ${when(state.next[it.id])}` : it.schedule.full === 'manual' ? '사람이 누를 때만 백업합니다' : '곧 백업합니다')))),
     panel('복구 종이', h('div.drc-row', h('p.grow', plain(v.paper.text)), v.paper.state === 'ok' ? badge('green', '확인함') : h('a.hn-btn', { href: '#/paper' }, plain(v.paper.fix || '보기'))))));
 }
 

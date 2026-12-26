@@ -35,4 +35,3 @@ func TestWrittenThroughMemory(t *testing.T) {
 		t.Fatal("초록인데 사본에는 옛 내용이 들어 있다")
 	}
 }
-

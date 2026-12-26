@@ -218,12 +218,15 @@ func (a *App) closeGap() {
 // mute 는 결과를 기록장에 적을 수 없는 때다. a.mu를 잡고 부른다.
 func (a *App) mute() bool { return a.ledger == nil || a.unsaid }
 
+// broken 은 기록장이 깨져 새로 시작할 수 있는지다. a.mu를 잡고 부른다.
+func (a *App) broken() bool { return a.ledger == nil || core.Unreadable(a.target, a.evs) }
+
 // ResetRecords 는 깨진 기록장을 옆으로 옮겨 두고 새로 시작한다. 멀쩡한 기록장에는 하지 않는다: 나쁜 결과를 지우는 단추가 되면 안 된다.
 // 사본은 그대로 있다. 다시 되살려 볼 때까지 모두 "모름"이다.
 func (a *App) ResetRecords() (moved string, err error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.ledger != nil && !core.Unreadable(a.target, a.evs) {
+	if !a.broken() {
 		return "", errors.New("기록장이 깨지지 않았습니다. 새로 시작할 까닭이 없습니다")
 	}
 	led := a.path("ledger.jsonl")

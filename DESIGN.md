@@ -86,6 +86,7 @@
 | 화면의 열쇠 (11.3) | 쿠키가 아니라 요청의 머리글 | 쿠키는 같은 주소의 **다른 포트**에도 간다. 같은 컴퓨터의 다른 프로그램이 받을 수 있다 |
 | 되살릴 때 폴더 밖을 가리키는 이름은 그 파일만 빼고 센다 (11.2) | 하나라도 있으면 **사본 전체를 풀지 않는다** | 그런 이름은 실수로 생기지 않는다. 엔진은 사본에 적힌 이름을 그대로 믿고 폴더 밖에 썼다 [시험]. 되살리기 앞에서 이름을 모두 보고, 엔진을 켤 때 커널의 쓰기 울타리(Landlock)도 친다 |
 | 시험한 결과만 보고 판정 (3) | 시험한 사본이 지금도 그 자리에 있는지, 그 사본을 뜰 때 무엇을 빠뜨렸는지, 기록이 빠진 적이 없는지도 본다 | 발행 전 점검에서 여기로 거짓 초록이 나왔다(3.9) |
+| 보관할 곳은 한 번 정하면 끝 (7.1) | `drc move`로 바꾼다. 새 저장소가 되고 증거는 옮겨 붙이지 않는다 | 깨진 저장소는 다시 백업해도 낫지 않는다. 바꿀 길이 없으면 영영 빨강이다 |
 | 링크로 고른 폴더는 가리키는 곳을 지킨다 | 링크가 든 경로는 받지 않고 진짜 경로를 알려 준다 | 링크(`current` → `v1`)가 나중에 `v2`를 가리켜도 `v1`만 계속 백업했다 |
 | `kopia sync-to`로 복사 (4.4, 7.2) | 0.4에서 노아가 직접 올린다 | 덮지 않기, 이어 보내기, 속도 제한, 변경 기록이 먼저 가기를 확실히 하려고 |
 
@@ -247,7 +248,7 @@ func Judge(t Target, ev []Evidence, now time.Time) Verdict
 
 ### 3.9 시험은 통과했는데 초록이면 안 되는 때 [시험]
 
-0.1을 내기 전에 "초록이 거짓말하게 만들어 보라"고 따로 시켰다. 아래는 모두 정말로 초록이 나왔던 길이고, 하나마다 시험을 두었다(`internal/core/judge_gap_test.go`, `internal/app/holes_test.go`).
+0.1을 내기 전에 "초록이 거짓말하게 만들어 보라"고 따로 시켰다. 아래는 모두 정말로 초록이 나왔던 길이고, 하나마다 시험을 두었다(`internal/core/judge_gap_test.go`, `internal/app/holes_test.go`, `holes2_test.go`).
 
 | 거짓이 되던 까닭 | 지금의 규칙 |
 |---|---|
@@ -811,7 +812,7 @@ pg_ctl -D ./db -l ./db.log start
 **시험 기록** `drc-drill/1`: `scope`는 `full`, `sample`, `rank1` 가운데 하나.
 ```json
 {"format":"drc-drill/1","id":"d_01J…","target":"t_7k2m9q","item":"i_db","kind":"db","scope":"full",
- "from":{"store":"s_far","place":"far","snapshot":"a0630357…","as_of":"2026-12-24T17:00:00Z","office_hidden":true},
+ "from":{"store":"s_far","place":"far","where":"s3:…/버킷/이름","snapshot":"a0630357…","as_of":"2026-12-24T17:00:00Z","office_hidden":true},
  "isolation":{"network":"none","prod_write":"denied","proved":true},
  "seconds":{"fetch":190,"scan":0,"start":14,"replay":46,"compare":31,"total":281},
  "db":{"mark":"exact","tables":42,"content_equal":42,"count_only":0,"skipped":0,"mismatch":0,"index_check":"not_needed"},
@@ -824,7 +825,7 @@ pg_ctl -D ./db -l ./db.log start
 | `what` | `value` |
 |---|---|
 | `read_part` | 몇 번째 조각 묶음인지, 전체 몇 묶음인지, 깨진 수. 읽지도 못했으면 `reason`에 오류의 이름 |
-| `present` | 있다고 알던 사본 가운데 없는 것(`gone`), 다시 보이는 것(`back`) |
+| `present` | 있다고 알던 사본 가운데 없는 것(`gone`), 다시 보이는 것(`back`), 저장소에는 있는데 우리 기록에는 없는 것(`new`) |
 | `ledger` | 기록이 빠진 까닭. `torn`(쓰다가 꺼짐), `cut`(뒤가 없어짐), `lost`(쓰지 못함) |
 | `store_fit` | 적합성 검사 일곱 줄의 결과 |
 | `lock_floor` | 가장 먼저 풀리는 시각, 늘리지 못한 수, 두 번째 판의 수 |
@@ -1174,14 +1175,17 @@ type Platform interface {
     DialLocal(ctx context.Context, stateDir string) (net.Conn, error)
     FreeBytes(path string) (int64, error)
     SameDisk(a, b string) string // yes, no, unknown
+    Forget(dir string)           // 이 폴더의 파일을 메모리에서 내보낸다. 시험이 디스크에서 정말 읽게 한다
 }
+
+type Bind struct{ Host, In string } // 바깥의 자리와, 칸 안에서 부를 이름
 
 type SandboxSpec struct {
     Program  string
     Args     []string
     Stdin    []byte   // 비밀은 이리로만 준다
-    ReadOnly []string // 보이지만 쓸 수 없는 것
-    Writable []string // 시험 폴더뿐
+    ReadOnly []Bind   // 보이지만 쓸 수 없는 것
+    Writable []Bind   // 시험 폴더뿐
     Network  bool     // 받기에만 켠다
     Probe    Probe    // 안에서 일부러 해 볼 것. Network가 꺼져 있으면 문 두드리기가 저절로 더해진다
 }
