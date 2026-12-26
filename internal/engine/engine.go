@@ -133,7 +133,10 @@ type VerifyResult struct{ Checked, Bad int64 }
 type CopyStats struct{ Blobs, Bytes, Already int64 }
 type PruneStats struct{ Removed int64 }
 type Limits struct{ UploadBytesPerSec int64 }
-type KeepRule struct{ Daily, Weekly, Monthly int }
+type KeepRule struct {
+	Daily, Weekly, Monthly int
+	Always                 []string // 규칙과 상관없이 남길 사본. 되살려 본 사본이 여기에 든다
+}
 
 // Progress 는 1초에 두 번을 넘지 않게 부른다. 전체를 모르면 total은 0이다.
 type Progress func(done, total int64)

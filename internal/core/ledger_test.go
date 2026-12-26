@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -95,5 +96,73 @@ func TestLedgerRefusesForeignWriter(t *testing.T) {
 	f.Close()
 	if err := l.Append(&Evidence{Check: &Check{Target: "t_1", What: "heartbeat", At: time.Now()}}); !errors.Is(err, ErrLedgerBroken) {
 		t.Fatalf("남이 고친 기록장에 이어 썼다: %v", err)
+	}
+}
+
+// 사슬은 가운데가 바뀐 것만 알려 준다. 뒤를 잘라 낸 것, 쓰다가 꺼진 것은 따로 적어 둔 표시로 안다. 두 번 다시 켜도 잊지 않아야 한다.
+func TestLedgerNoticesALostTail(t *testing.T) {
+	gap := func(p string) string {
+		t.Helper()
+		l, err := OpenLedger(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return l.Gap()
+	}
+	p := filled(t)
+	if g := gap(p); g != "" {
+		t.Fatalf("멀쩡한데 빠졌다고 한다: %s", g)
+	}
+	data, _ := os.ReadFile(p)
+	lines := bytes.SplitAfter(data, []byte("\n"))
+	for name, c := range map[string]struct {
+		data []byte
+		want string
+	}{
+		"반만 쓴 마지막 줄":  {data[:len(data)-20], GapTorn},
+		"마지막 줄을 지움":   {bytes.Join(lines[:len(lines)-2], nil), GapCut},
+		"첫 줄만 남김":     {lines[0], GapCut},
+		"통째로 비움":      {nil, GapCut},
+		"다른 기록장으로 바꿈": {nil, GapCut},
+	} {
+		p := filled(t)
+		_ = os.WriteFile(p, c.data, 0o600)
+		if name == "다른 기록장으로 바꿈" {
+			_ = os.Remove(p)
+		}
+		for range 2 {
+			if g := gap(p); g != c.want {
+				t.Errorf("%s: %q", name, g)
+			}
+		}
+		l, _ := OpenLedger(p)
+		if err := l.Append(&Evidence{Check: &Check{Target: "t_1", What: "ledger", At: t0, Value: CheckValue{Reason: l.Gap()}}}); err != nil {
+			t.Fatal(err)
+		}
+		l.CloseGap()
+		if g := gap(p); g != "" {
+			t.Errorf("%s: 적은 뒤에도 %q", name, g)
+		}
+	}
+}
+
+func TestLongNamesDoNotHideTheResult(t *testing.T) {
+	p := filled(t)
+	l, _ := OpenLedger(p)
+	var many []string
+	for range 5000 {
+		many = append(many, strings.Repeat("\x01가", 1500))
+	}
+	d := *green().find("d_up_s_nas").Drill
+	d.Result, d.Missing, d.Problems = ResMismatch, many, []Problem{{Code: "corrupt", Sample: many}}
+	d.Files = &FileCompare{Total: 1, Mismatch: 1, Names: many}
+	if err := l.Append(&Evidence{Drill: &d}); err != nil {
+		t.Fatalf("실패한 결과를 적지 못했다: %v", err)
+	}
+	if evs, _ := ReadLedger(p); evs[len(evs)-1].Drill == nil || evs[len(evs)-1].Drill.Files.Mismatch != 1 {
+		t.Error("적은 것을 다시 읽지 못한다")
+	}
+	if len(many[0]) < 1000 {
+		t.Error("부르는 쪽의 이름까지 잘랐다")
 	}
 }

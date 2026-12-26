@@ -9,6 +9,7 @@ var kst = time.FixedZone("KST", 9*3600)
 
 // Expired 는 보관 규칙에 맞지 않아 지워도 되는 사본의 번호다. 날마다, 주마다, 달마다 가장 새 것을 남긴다.
 // 항목마다 가장 새 사본과 그 앞 48시간의 사본은 규칙과 상관없이 남긴다. 규칙이 모두 0이면 아무것도 지우지 않는다.
+// 되살려 본 사본(Always)도 남긴다. 초록의 근거가 사라지면 안 된다.
 // 기록표 사본(이름표 for)은 주인 사본과 함께 남고 함께 사라진다.
 func Expired(all []Snapshot, k KeepRule) (out []string) {
 	if k.Daily <= 0 && k.Weekly <= 0 && k.Monthly <= 0 {
@@ -27,7 +28,7 @@ func Expired(all []Snapshot, k KeepRule) (out []string) {
 		slices.SortFunc(ss, func(a, b Snapshot) int { return b.Start.Compare(a.Start) })
 		keep := map[string]bool{}
 		for _, s := range ss {
-			if ss[0].Start.Sub(s.Start) <= 48*time.Hour {
+			if ss[0].Start.Sub(s.Start) <= 48*time.Hour || slices.Contains(k.Always, s.ID) {
 				keep[s.ID] = true
 			}
 		}

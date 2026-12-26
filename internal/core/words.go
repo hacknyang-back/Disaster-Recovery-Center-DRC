@@ -56,7 +56,7 @@ var problemWords = map[string]string{
 	ProbBadName:       "이름의 글자가 깨져 있어 그대로 되살릴 수 없는 파일",
 	ProbSkippedDB:     "켜진 DB의 폴더라 뺀 것",
 	ProbSilentChange:  "크기와 시각은 그대로인데 내용이 바뀐 파일",
-	ProbMustMissing:   "꼭 있어야 하는데 없는 것",
+	ProbMustMissing:   "꼭 있어야 하는데 없거나 빈 것",
 	ProbUnreachable:   "저장소에 닿지 않음",
 	ProbSourceChanged: "사무실 저장소의 자료 조각이 처음과 달라져 복사를 멈춤",
 	ProbSourceMissing: "사무실 저장소의 자료 조각이 사라짐",
@@ -82,6 +82,7 @@ var problemWords = map[string]string{
 	"wal_level":       "DB의 변경 기록 설정이 모자람",
 	"slot_lost":       "변경 기록이 끊겨 전체를 다시 떠야 함",
 	"cleanup":         "시험 폴더를 지우지 못함",
+	"root_is_link":    "지킬 폴더가 링크로 바뀜",
 }
 
 // ProblemText 는 문제들을 한 줄로 쓴다.

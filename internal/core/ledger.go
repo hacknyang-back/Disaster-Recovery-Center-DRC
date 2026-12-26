@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 )
@@ -22,9 +24,36 @@ type Ledger struct {
 	seq  int64
 	prev string
 	size int64 // 우리가 마지막으로 쓴 곳. 다르면 남이 건드린 것이다
+	gap  string
 }
 
-const maxLine = 1 << 20
+const (
+	maxLine = 1 << 20
+	maxName = 200 // 기록에 적는 이름 하나의 길이
+)
+
+// 기록이 빠진 까닭. 빠진 줄에 나쁜 결과가 있었을 수 있으므로, 그 뒤에 다시 되살려 봐야 초록이 된다.
+const (
+	GapTorn = "torn" // 마지막 줄을 쓰다가 꺼졌다
+	GapCut  = "cut"  // 뒤의 줄이 없어졌다
+	GapLost = "lost" // 결과를 쓰지 못했다
+)
+
+// ledgerHead 는 어디까지 썼는지 따로 적어 두는 것이다. 기록장의 뒤를 잘라 내면 사슬만으로는 알 수 없다.
+type ledgerHead struct {
+	Seq  int64  `json:"seq"`
+	Hash string `json:"hash"`
+}
+
+func headPath(path string) string { return path + ".head" }
+func gapPath(path string) string  { return path + ".gap" }
+
+// MarkGap 은 기록이 빠졌다는 표시를 옆에 남긴다. 다시 켰을 때 잊지 않으려는 것이다.
+func (l *Ledger) MarkGap(why string) { _ = os.WriteFile(gapPath(l.path), []byte(why), 0o600) }
+
+// Gap 은 열 때 알게 된 빠진 기록이다. 부르는 쪽이 기록장에 적고 나서 CloseGap을 부른다.
+func (l *Ledger) Gap() string { return l.gap }
+func (l *Ledger) CloseGap()   { l.gap = ""; _ = os.Remove(gapPath(l.path)) }
 
 // ErrLedgerBroken 은 사슬이 끊긴 기록장이다. 여기에 덧붙이지 않는다.
 var ErrLedgerBroken = errors.New("기록장의 사슬이 끊겼습니다")
@@ -33,17 +62,21 @@ var ErrLedgerBroken = errors.New("기록장의 사슬이 끊겼습니다")
 func OpenLedger(path string) (*Ledger, error) {
 	l := &Ledger{path: path}
 	data, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return l, nil
-	}
-	if err != nil {
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
+	}
+	if b, err := os.ReadFile(gapPath(path)); err == nil {
+		if l.gap = string(b); l.gap != GapTorn && l.gap != GapCut {
+			l.gap = GapLost
+		}
 	}
 	if i := bytes.LastIndexByte(data, '\n') + 1; i < len(data) {
 		torn := fmt.Sprintf("%s.torn-%d", path, time.Now().UnixNano())
 		if err := os.WriteFile(torn, data[i:], 0o600); err != nil {
 			return nil, err
 		}
+		l.gap = GapTorn
+		l.MarkGap(GapTorn)
 		if err := os.Truncate(path, int64(i)); err != nil {
 			return nil, err
 		}
@@ -54,7 +87,46 @@ func OpenLedger(path string) (*Ledger, error) {
 		return nil, fmt.Errorf("%w: %s", ErrLedgerBroken, bad)
 	}
 	l.seq, l.prev, l.size = seq, prev, int64(len(data))
+	if l.gap == "" && !reaches(headPath(path), data, seq) {
+		l.gap = GapCut
+		l.MarkGap(GapCut)
+	}
 	return l, nil
+}
+
+// reaches 는 기록장이 전에 쓴 곳까지 그대로 있는지 본다.
+func reaches(path string, data []byte, seq int64) bool {
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) && seq == 0 {
+		return true
+	}
+	var h ledgerHead
+	if err != nil || json.Unmarshal(b, &h) != nil || h.Seq > seq || h.Seq < 1 {
+		return false
+	}
+	for n := int64(1); ; n++ {
+		line, rest, _ := bytes.Cut(data, []byte{'\n'})
+		if n == h.Seq {
+			return hash(line) == h.Hash
+		}
+		data = rest
+	}
+}
+
+// trim 은 이름을 잘라 한 줄이 한도를 넘지 않게 한다. 이름이 길다고 실패한 결과를 못 적으면 실패가 숨는다.
+func trim(l *[]string, most int) {
+	*l = slices.Clone((*l)[:min(len(*l), most)])
+	for i, s := range *l {
+		if len(s) > maxName {
+			(*l)[i] = strings.ToValidUTF8(s[:maxName], "") + "…"
+		}
+	}
+}
+
+func trimProblems(ps []Problem) {
+	for i := range ps {
+		trim(&ps[i].Sample, 20)
+	}
 }
 
 // ReadLedger 는 모든 증거를 읽는다. 사슬이 끊겼으면 읽은 것 뒤에 Bad를 붙인다. 그러면 아무것도 초록이 되지 않는다.
@@ -124,6 +196,7 @@ func (l *Ledger) Append(e *Evidence) error {
 	var v any
 	switch {
 	case e.Run != nil:
+		trimProblems(e.Run.Problems)
 		e.Run.Format, e.Run.Seq, e.Run.Prev = FormatRun, l.seq+1, l.prev
 		e.Run.Start, e.Run.End, e.Run.AsOf = e.Run.Start.UTC(), e.Run.End.UTC(), e.Run.AsOf.UTC()
 		if e.Run.ID == "" {
@@ -131,6 +204,14 @@ func (l *Ledger) Append(e *Evidence) error {
 		}
 		v = e.Run
 	case e.Drill != nil:
+		trimProblems(e.Drill.Problems)
+		trim(&e.Drill.Missing, 50)
+		if e.Drill.Files != nil {
+			trim(&e.Drill.Files.Names, 50)
+		}
+		if e.Drill.DB != nil {
+			trim(&e.Drill.DB.Names, 50)
+		}
 		e.Drill.Format, e.Drill.Seq, e.Drill.Prev = FormatDrill, l.seq+1, l.prev
 		e.Drill.Start, e.Drill.End = e.Drill.Start.UTC(), e.Drill.End.UTC()
 		if e.Drill.ID == "" {
@@ -172,7 +253,22 @@ func (l *Ledger) Append(e *Evidence) error {
 		return err
 	}
 	l.seq, l.prev, l.size = l.seq+1, hash(line), l.size+int64(len(line))+1
+	l.saveHead()
 	return nil
+}
+
+// saveHead 가 실패해도 기록은 됐다. 옛 머리가 남으면 그 뒤로 잘린 것만 알아채지 못한다.
+func (l *Ledger) saveHead() {
+	b, _ := json.Marshal(ledgerHead{l.seq, l.prev})
+	f, err := os.OpenFile(headPath(l.path)+".new", os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return
+	}
+	_, err = f.Write(b)
+	err = errors.Join(err, f.Sync(), f.Close())
+	if err == nil {
+		_ = os.Rename(f.Name(), headPath(l.path))
+	}
 }
 
 // NewID 는 다시 쓰지 않는 번호다. 앞은 시각, 뒤는 무작위라서 적은 차례대로 늘어선다.

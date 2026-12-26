@@ -154,15 +154,18 @@ func TestReuseAndSilentChange(t *testing.T) {
 	st, _ := os.Stat(p)
 	put(t, src, map[string]string{"a.txt": "히나"})
 	_ = os.Chtimes(p, st.ModTime(), st.ModTime())
-	found := 0
-	for r := range rounds { // 한 바퀴 안에 꼭 한 번 찾는다
+	found, want := 0, rounds // 상태가 바뀐 시각(ctime)은 되돌리지 못하므로 언제나 바로 찾는다
+	if ctime(st) == 0 {
+		want = 1 // 그것을 모르는 운영체제에서는 한 바퀴 안에 꼭 한 번
+	}
+	for r := range rounds {
 		_, n := build(t, src, core.Scope{}, Options{Prev: first, Round: r})
 		if n.Changed != 0 {
 			t.Fatalf("크기와 시각이 같은데 바뀌었다고 한다")
 		}
 		found += len(n.Silent)
 	}
-	if found != 1 {
+	if found != want {
 		t.Errorf("말없이 바뀐 파일을 한 바퀴에 %d번 찾았다", found)
 	}
 }
@@ -194,7 +197,7 @@ func TestDBFoldersAreNotCopied(t *testing.T) {
 }
 
 func TestRulesStayInside(t *testing.T) {
-	for _, bad := range []string{"../x", "/etc", "", "a/../../b", "[", "."} {
+	for _, bad := range []string{"../x", "/etc", "", "a/../../b", "[", ".", "a/../b", "a/", "a//b", "./a"} {
 		if CheckScope(core.Scope{Exclude: []string{bad}}) == nil {
 			t.Errorf("%q를 받았다", bad)
 		}
@@ -214,11 +217,16 @@ func TestDamagedManifest(t *testing.T) {
 	put(t, src, files)
 	tb, _ := build(t, src, core.Scope{}, Options{})
 	_ = tb.Settle(src, nil)
-	tb.Head.Entries++ // 한 줄이 빠진 것처럼
 	p := filepath.Join(t.TempDir(), "m.gz")
-	_ = tb.Write(p)
-	if _, err := Read(p); err == nil {
-		t.Error("줄이 빠진 기록표를 받았다")
+	for _, d := range []int64{1, -1} { // 한 줄이 빠지거나 남는 기록표. 쓸 때 스스로 읽어 보고 알아야 한다
+		tb.Head.Entries += d
+		if err := tb.Write(p); err == nil {
+			t.Error("줄 수가 안 맞는 기록표를 썼다")
+		}
+		tb.Head.Entries -= d
+	}
+	if err := tb.Write(p); err != nil {
+		t.Fatal(err)
 	}
 	b, _ := os.ReadFile(p)
 	_ = os.WriteFile(p, b[:len(b)/2], 0o600)

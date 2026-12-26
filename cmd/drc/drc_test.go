@@ -193,7 +193,7 @@ func TestPaperAloneIsEnough(t *testing.T) {
 		_ = os.WriteFile(filepath.Join(noah, "kopia"), b, 0o755)
 		_, cmds, _ := strings.Cut(words, "# 암호는 화면에 보이지 않게 넣습니다")
 		cmds, _, _ = strings.Cut(cmds, "5. 연락할 사람")
-		cmds = strings.Replace(cmds, "snapshot restore 번호", `snapshot restore "$(./kopia --config-file ~/noah/c snapshot list --all | grep -A1 /i_ | grep -o ' k[0-9a-f]\{32\}' | tail -1 | tr -d ' ')"`, 1)
+		cmds = strings.Replace(cmds, "symlinks 번호", `symlinks "$(./kopia --config-file ~/noah/c snapshot list --all | grep -A1 /i_ | grep -o ' k[0-9a-f]\{32\}' | tail -1 | tr -d ' ')"`, 1)
 		cmds = strings.Replace(cmds, "# 끝나면", "cp -a ~/noah/restored ~/ok #", 1)
 		x := exec.Command("/bin/bash", "-euc", "cd ~/noah\n"+cmds)
 		x.Env = []string{"HOME=" + k.home, "PATH=/usr/bin:/bin"}

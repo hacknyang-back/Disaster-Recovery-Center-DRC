@@ -2,6 +2,7 @@
 package kopia
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -10,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -214,14 +216,19 @@ func (x *session) run(ctx context.Context, args ...string) ([]byte, error) {
 
 // run2 는 엔진이 곁말(표준 오류)로 한 말도 함께 준다.
 func (x *session) run2(ctx context.Context, args ...string) ([]byte, string, error) {
+	return x.start1(ctx, proc.Cmd{Args: args})
+}
+
+func (x *session) start1(ctx context.Context, c proc.Cmd) ([]byte, string, error) {
 	if x.closed {
 		return nil, "", errors.New("닫은 세션입니다")
 	}
 	global := []string{"--config-file=" + filepath.Join(x.dir, "c.json"), "--log-dir=" + filepath.Join(x.dir, "log"),
 		"--no-use-keyring", "--no-persist-credentials", "--disable-file-logging", "--disable-content-log", "--no-progress"}
-	r, err := proc.Run(ctx, proc.Cmd{Path: x.e.Path, Args: append(global, args...), Dir: x.dir, Env: []string{
-		"HOME=" + x.dir, "TMPDIR=" + x.dir, "TZ=UTC", "LC_ALL=C.UTF-8", "KOPIA_CHECK_FOR_UPDATES=false", "SSL_CERT_DIR=/etc/ssl/certs",
-		"KOPIA_PASSWORD=" + x.sec.Password.Reveal(), "AWS_ACCESS_KEY_ID=" + x.sec.AccessKey, "AWS_SECRET_ACCESS_KEY=" + x.sec.SecretKey.Reveal()}})
+	c.Path, c.Args, c.Dir = x.e.Path, append(global, c.Args...), x.dir
+	c.Env = []string{"HOME=" + x.dir, "TMPDIR=" + x.dir, "TZ=UTC", "LC_ALL=C.UTF-8", "KOPIA_CHECK_FOR_UPDATES=false", "SSL_CERT_DIR=/etc/ssl/certs",
+		"KOPIA_PASSWORD=" + x.sec.Password.Reveal(), "AWS_ACCESS_KEY_ID=" + x.sec.AccessKey, "AWS_SECRET_ACCESS_KEY=" + x.sec.SecretKey.Reveal()}
+	r, err := proc.Run(ctx, c)
 	said := x.hide(r.Stderr)
 	if err != nil {
 		return nil, said, err
@@ -361,7 +368,7 @@ func (x *session) Backup(ctx context.Context, b engine.BackupSpec, p engine.Prog
 // ignorePattern 은 상대 경로 하나를 그 자리의 것만 가리키는 규칙으로 바꾼다. 특별한 뜻이 있는 글자는 글자 그대로 본다.
 func ignorePattern(rel string) string {
 	rel = strings.Trim(filepath.ToSlash(rel), "/")
-	return "/" + strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`, `]`, `\]`, `!`, `\!`, `#`, `\#`).Replace(rel)
+	return "/" + strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`, `]`, `\]`, `!`, `\!`, `#`, `\#`, ` `, `\ `).Replace(rel) // 끝의 빈칸은 그냥 두면 Kopia가 잘라 옆의 폴더가 빠진다
 }
 
 func lastJSON(b []byte) []byte {
@@ -411,14 +418,86 @@ func (x *session) Restore(ctx context.Context, id, sub string, into engine.Empty
 	if os.Geteuid() != 0 {
 		args = append(args, "--skip-owners")
 	}
+	if err := x.safeNames(ctx, src); err != nil {
+		return st, err
+	}
+	pour := func(to string) error {
+		_, _, err := x.start1(ctx, proc.Cmd{Args: append(slices.Clone(args), "--", src, to), Write: []string{x.dir, into.Path()}})
+		return err
+	}
 	stop := watch(into.Path(), p)
-	_, err := x.run(ctx, append(args, "--", src, into.Path())...)
+	err := pour(into.Path())
 	if err != nil && sub != "" && strings.Contains(err.Error(), "already exists") && into.Recheck() == nil {
 		// 폴더가 아니라 파일 하나였다. Kopia는 파일이 될 이름을 달라고 한다. 폴더는 아직 비어 있다
-		_, err = x.run(ctx, append(args, "--", src, filepath.Join(into.Path(), filepath.Base(filepath.FromSlash(sub))))...)
+		err = pour(filepath.Join(into.Path(), filepath.Base(filepath.FromSlash(sub))))
 	}
 	stop()
+	if e := os.Chmod(into.Path(), 0o700); err == nil { // 엔진이 원본 폴더의 권한으로 바꿔 둔다. 새 폴더는 나만 본다
+		err = e
+	}
 	return st, err
+}
+
+// safeNames 는 되살리기 앞에서 사본 속 이름을 모두 본다. 엔진은 사본에 적힌 이름을 그대로 믿으므로, 저장소 암호를 아는 사람이
+// "../../.ssh/authorized_keys" 같은 이름을 넣어 두면 되살릴 폴더 밖에 쓴다. 하나라도 이상하면 아무것도 풀지 않는다.
+func (x *session) safeNames(ctx context.Context, src string) error {
+	n := &names{prefix: src + "/", seen: map[[16]byte]bool{}}
+	_, _, err := x.start1(ctx, proc.Cmd{Args: []string{"ls", "-r", "--", src}, Out: n})
+	if err != nil && len(n.seen) == 0 && !n.have && len(n.buf) == 0 && strings.Contains(err.Error(), "is not a directory object") {
+		return nil // 파일 하나다. 이름은 우리가 정한다
+	}
+	n.line()
+	if n.bad != "" {
+		return engine.Detail(engine.ErrCorrupt, fmt.Sprintf("사본 속 이름이 되살릴 폴더 밖을 가리킵니다: %.200q", n.bad))
+	}
+	return err
+}
+
+// names 는 "번호/폴더/", "번호/폴더/파일" 꼴의 목록을 흘려 읽는다.
+// 이름에 줄바꿈이 있으면 다음 줄이 앞부분(prefix) 없이 온다. 그런 줄은 앞 이름에 이어 붙인다.
+type names struct {
+	prefix string
+	buf    []byte // 아직 끝나지 않은 줄
+	now    string // 다음 줄이 이어지는지 볼 때까지 들고 있는 이름
+	have   bool
+	seen   map[[16]byte]bool // 이름의 해시 → 폴더인가
+	bad    string
+}
+
+func (n *names) Write(p []byte) (int, error) {
+	n.buf = append(n.buf, p...)
+	for {
+		i := bytes.IndexByte(n.buf, '\n')
+		if i < 0 {
+			return len(p), nil
+		}
+		s := string(n.buf[:i])
+		n.buf = n.buf[i+1:]
+		if n.have && !strings.HasPrefix(s, n.prefix) {
+			n.now += "\n" + s
+			continue
+		}
+		n.line()
+		n.now, n.have = s, true
+	}
+}
+
+// line 은 이름 하나를 본다: 폴더 밖을 가리키지 않고, 같은 이름이 두 번 나오지 않고, 윗폴더가 (링크가 아니라) 폴더로 먼저 나왔어야 한다.
+func (n *names) line() {
+	if !n.have || n.bad != "" {
+		return
+	}
+	n.have = false
+	rel, ok := strings.CutPrefix(n.now, n.prefix)
+	name, dir := strings.CutSuffix(rel, "/")
+	key := func(s string) (k [16]byte) { h := sha256.Sum256([]byte(s)); copy(k[:], h[:]); return }
+	up := path.Dir(name)
+	_, twice := n.seen[key(name)]
+	if !ok || name == "" || path.Clean(name) != name || !filepath.IsLocal(filepath.FromSlash(name)) || twice || up != "." && !n.seen[key(up)] {
+		n.bad = n.now
+		return
+	}
+	n.seen[key(name)] = dir
 }
 
 // watch 는 되살아난 크기를 1초에 한 번 센다.
@@ -522,6 +601,9 @@ func (x *session) Prune(ctx context.Context, keep engine.KeepRule) (engine.Prune
 		return st, err
 	}
 	for _, id := range engine.Expired(all, keep) {
+		if !hexID.MatchString(id) {
+			return st, fmt.Errorf("%w: 사본 번호의 모양이 아닙니다", engine.ErrUnknown)
+		}
 		if _, err := x.run(ctx, "snapshot", "delete", id, "--delete"); err != nil {
 			return st, err
 		}

@@ -20,6 +20,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/core"
@@ -38,6 +39,7 @@ var (
 	// ErrIsDB 는 고른 폴더가 켜진 DB의 폴더일 때다. 그냥 복사하면 되살렸을 때 켜지지 않을 수 있다.
 	ErrIsDB    = errors.New("이 폴더는 DB의 폴더입니다. 그냥 복사하면 되살렸을 때 안 켜질 수 있습니다. DB로 백업하세요")
 	ErrBadRule = errors.New("정해 둔 이름이 폴더 밖을 가리키거나 비어 있습니다")
+	ErrTooMany = errors.New("파일이 너무 많습니다. 폴더를 나눠서 지켜 주세요")
 )
 
 // 해시를 적지 못한 까닭.
@@ -46,6 +48,13 @@ const (
 	WhyUnreadable = "unreadable"
 	WhySpecial    = "special"
 	WhyBadName    = "bad_name"
+)
+
+// 한도. 기록표는 저장소에서도 오므로 끝없이 읽지 않는다.
+const (
+	maxEntries = 10_000_000
+	maxLine    = 4 << 20
+	maxSize    = 4 << 30
 )
 
 const rounds = 30 // 바뀌지 않은 파일도 30번에 한 번은 다시 읽는다
@@ -57,15 +66,16 @@ type Options struct {
 }
 
 type Notes struct {
-	Changed int64    // 지난번과 달라진 파일 수
+	Changed int64    // 지난번과 달라지거나 없어진 파일 수
 	Silent  []string // 크기와 시각은 그대로인데 내용이 달라진 파일
+	Unsure  bool     // 크기와 시각은 그대로인데 지난번 내용을 모르는 파일이 있다
 }
 
 // CheckScope 는 정해 둔 이름이 폴더 안을 가리키는지 본다.
 func CheckScope(s core.Scope) error {
 	for _, l := range [][]string{s.Exclude, s.Volatile, s.Must} {
 		for _, p := range l {
-			if p == "" || p == "." || !filepath.IsLocal(filepath.FromSlash(p)) || strings.ContainsRune(p, 0) {
+			if p == "" || p == "." || path.Clean(p) != p || !filepath.IsLocal(filepath.FromSlash(p)) || strings.ContainsRune(p, 0) {
 				return fmt.Errorf("%w: %.80q", ErrBadRule, p)
 			}
 			if _, err := path.Match(p, "x"); err != nil {
@@ -78,7 +88,6 @@ func CheckScope(s core.Scope) error {
 
 func excluded(rules []string, rel string) bool {
 	return slices.ContainsFunc(rules, func(r string) bool {
-		r = path.Clean(filepath.ToSlash(r))
 		return rel == r || strings.HasPrefix(rel, r+"/")
 	})
 }
@@ -87,7 +96,7 @@ func excluded(rules []string, rel string) bool {
 func Match(rules []string, rel string) bool {
 	for _, r := range rules {
 		deep := strings.HasPrefix(r, "**/")
-		r = path.Clean(strings.TrimPrefix(r, "**/"))
+		r = strings.TrimPrefix(r, "**/")
 		for p := rel; ; p = path.Dir(p) {
 			if ok, _ := path.Match(r, p); ok {
 				return true
@@ -178,17 +187,28 @@ func Name(e Entry) string {
 	return e.Path
 }
 
-func hashFile(p string) (string, error) {
-	f, err := os.Open(p)
+// hashFile 은 보통 파일만 읽는다. 훑은 뒤에 이름이 파이프나 링크로 바뀌어 있으면 읽지 않는다. 파이프는 영영 끝나지 않는다.
+func hashFile(ctx context.Context, p string) (string, error) {
+	f, err := openPlain(p)
 	if err != nil {
 		return "", err
 	}
 	defer f.Close()
-	h := sha256.New()
-	if _, err := io.CopyBuffer(h, f, make([]byte, 1<<20)); err != nil {
-		return "", err
+	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() {
+		return "", errors.New("보통 파일이 아닙니다")
 	}
-	return hex.EncodeToString(h.Sum(nil)), nil
+	h, buf := sha256.New(), make([]byte, 1<<20)
+	for ctx.Err() == nil {
+		n, err := f.Read(buf)
+		h.Write(buf[:n])
+		if err == io.EOF {
+			return hex.EncodeToString(h.Sum(nil)), nil
+		}
+		if err != nil {
+			return "", err
+		}
+	}
+	return "", ctx.Err()
 }
 
 func hashText(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
@@ -212,12 +232,15 @@ func Build(ctx context.Context, root string, head core.ManifestHead, o Options) 
 	t := &Table{Head: head, ctime: map[string]int64{}}
 	t.Head.Format = core.FormatManifest
 	prev := map[string]Entry{}
+	var racy int64
 	if o.Prev != nil {
+		racy = o.Prev.Head.AsOf.Add(-2 * time.Second).UnixNano() // 지난 백업과 거의 같은 때에 바뀐 파일은 그 뒤에 또 바뀌었어도 시각이 같을 수 있다
 		for _, e := range o.Prev.Entries {
 			prev[Name(e)] = e
 		}
 	}
 	var todo []int
+	was := map[int]string{} // 크기와 시각이 그대로인데 다시 읽는 파일의 지난 해시
 	err = walk(root, head.Scope, o.LiveDBs, func(rel, abs string, i fs.FileInfo, err error) {
 		if err != nil {
 			t.Entries = append(t.Entries, Entry{Path: strings.ToValidUTF8(rel, "?"), Type: "f", Why: WhyUnreadable})
@@ -225,7 +248,11 @@ func Build(ctx context.Context, root string, head core.ManifestHead, o Options) 
 		}
 		e := entryOf(rel, i)
 		t.ctime[rel] = ctime(i)
+		if e.Type != "d" {
+			e.Chg = ctime(i)
+		}
 		old, had := prev[rel]
+		delete(prev, rel)
 		if !had || old.Size != e.Size || old.Mod != e.Mod || old.Type != e.Type {
 			if e.Type != "d" {
 				n.Changed++
@@ -243,20 +270,31 @@ func Build(ctx context.Context, root string, head core.ManifestHead, o Options) 
 				e.Why = WhyUnreadable
 			}
 		case e.Type == "f":
-			if had && old.Hash != "" && turn(rel) != o.Round%rounds {
+			if had && old.Hash != "" && old.Chg == e.Chg && e.Chg < racy && turn(rel) != o.Round%rounds {
 				e.Hash = old.Hash
-			} else {
-				todo = append(todo, len(t.Entries))
+				break
 			}
+			if had {
+				was[len(t.Entries)] = old.Hash
+			}
+			todo = append(todo, len(t.Entries))
 		}
 		t.Entries = append(t.Entries, e)
 	}, func(rel string) { t.Head.Skipped = append(t.Head.Skipped, rel) })
 	if err != nil {
 		return nil, n, err
 	}
+	if len(t.Entries) > maxEntries {
+		return nil, n, ErrTooMany
+	}
+	for rel, e := range prev { // 없어진 것도 바뀐 것이다. 사람이 범위에서 뺀 것은 세지 않는다
+		if e.Type != "d" && !excluded(head.Scope.Exclude, rel) {
+			n.Changed++
+		}
+	}
 	err = each(ctx, todo, func(i int) {
 		e := &t.Entries[i]
-		h, err := hashFile(filepath.Join(root, filepath.FromSlash(Name(*e))))
+		h, err := hashFile(ctx, filepath.Join(root, filepath.FromSlash(Name(*e))))
 		if err != nil {
 			e.Why = WhyUnreadable
 			return
@@ -266,12 +304,16 @@ func Build(ctx context.Context, root string, head core.ManifestHead, o Options) 
 	if err != nil {
 		return nil, n, err
 	}
-	for _, i := range todo {
-		e := t.Entries[i]
-		if old, ok := prev[Name(e)]; ok && old.Hash != "" && e.Hash != "" && old.Size == e.Size && old.Mod == e.Mod && old.Hash != e.Hash {
+	for i, h := range was {
+		switch e := t.Entries[i]; {
+		case e.Hash == "":
+		case h == "":
+			n.Unsure = true // 엔진도 크기와 시각만 보고 옛 내용을 이어 쓸 수 있다
+		case h != e.Hash:
 			n.Silent = append(n.Silent, e.Path)
 		}
 	}
+	slices.Sort(n.Silent)
 	return t, n, nil
 }
 
@@ -320,6 +362,9 @@ func (t *Table) Settle(root string, live []string) error {
 			return
 		}
 		e := entryOf(rel, i)
+		if e.Type != "d" {
+			e.Chg = ctime(i)
+		}
 		if !ok { // 백업하는 사이에 생겼다. 사본에 들었는지 알 수 없다
 			if e.Why == "" {
 				if e.Vol = Match(t.Head.Scope.Volatile, rel) && e.Type != "d"; !e.Vol {
@@ -338,7 +383,7 @@ func (t *Table) Settle(root string, live []string) error {
 		return err
 	}
 	for i := range seen {
-		if o := &t.Entries[i]; !seen[i] && !o.Vol && o.Why == "" {
+		if o := &t.Entries[i]; !seen[i] && o.Why == "" {
 			o.Hash, o.Why = "", WhyChanging // 백업하는 사이에 없어졌다
 		}
 	}
@@ -405,22 +450,46 @@ func (t *Table) Problems(n Notes, missing []string) (out []core.Problem) {
 	return
 }
 
-// Missing 은 꼭 있어야 하는 것 가운데 없는 것이다. 폴더가 비어 있으면 없는 것으로 본다.
+// Missing 은 꼭 있어야 하는 것 가운데 없는 것이다. 빈 파일과, 내용 있는 파일이 하나도 없는 폴더도 없는 것이다.
+// 폴더 밖을 가리키는 링크도 없는 것이다. 사본에는 링크만 들어가고, 되살린 자리에서는 엉뚱한 곳의 파일을 있다고 보게 된다.
 func Missing(root string, must []string) (out []string) {
+	home, _ := filepath.EvalSymlinks(root)
 	for _, m := range must {
 		p := filepath.Join(root, filepath.FromSlash(m))
-		st, err := os.Stat(p)
-		if err == nil && st.IsDir() {
-			ents, rerr := os.ReadDir(p)
-			if rerr != nil || len(ents) == 0 {
-				err = fs.ErrNotExist
-			}
-		}
-		if !filepath.IsLocal(filepath.FromSlash(m)) || err != nil {
+		if !filepath.IsLocal(filepath.FromSlash(m)) || !hasContent(home, p) {
 			out = append(out, m)
 		}
 	}
 	return
+}
+
+func hasContent(home, p string) bool {
+	p, err := filepath.EvalSymlinks(p)
+	if err != nil {
+		return false
+	}
+	if rel, err := filepath.Rel(home, p); err != nil || !filepath.IsLocal(rel) {
+		return false
+	}
+	st, err := os.Stat(p)
+	if err != nil || !st.IsDir() {
+		return err == nil && st.Size() > 0
+	}
+	found := errors.New("있다")
+	return filepath.WalkDir(p, func(_ string, d fs.DirEntry, err error) error {
+		if err != nil || !d.Type().IsRegular() {
+			return nil
+		}
+		if i, err := d.Info(); err == nil && i.Size() > 0 {
+			return found
+		}
+		return nil
+	}) == found
+}
+
+// linkOut 은 링크가 폴더 밖을 가리키는지다. 전체 경로를 적은 링크는 되살린 뒤에 원래 자리를 가리키므로 밖이다.
+func linkOut(name, to string) bool {
+	return filepath.IsAbs(to) || !filepath.IsLocal(filepath.Join(filepath.Dir(filepath.FromSlash(name)), to))
 }
 
 // Under 는 기록표에서 폴더나 파일 하나에 해당하는 부분만 떼어 낸다. 파일 하나면 one이 참이다.
@@ -493,6 +562,9 @@ func (t *Table) Compare(ctx context.Context, dir string) (c core.FileCompare, mi
 			c.Total++
 		}
 		switch {
+		case e.Vol && !ok && e.Why == "": // 내용은 안 보기로 했어도, 사본에 아예 없는 것은 말한다
+			c.Unreadable++
+			note(&unsure, "사본에 없음(늘 바뀌는 파일)", e.Path)
 		case e.Vol:
 			c.Volatile++
 		case e.Why == WhyChanging:
@@ -546,16 +618,21 @@ func (t *Table) Compare(ctx context.Context, dir string) (c core.FileCompare, mi
 		e := t.Entries[i]
 		p := filepath.Join(dir, filepath.FromSlash(Name(e)))
 		var h string
+		out := false
 		var err error
 		if e.Type == "l" {
 			if h, err = os.Readlink(p); err == nil {
+				out = linkOut(Name(e), h)
 				h = hashText(h)
 			}
 		} else {
-			h, err = hashFile(p)
+			h, err = hashFile(ctx, p)
 		}
 		mu.Lock()
 		defer mu.Unlock()
+		if out {
+			c.LinksOut++
+		}
 		if err != nil || h != e.Hash {
 			c.Mismatch++
 			note(&bad, "내용이 다름", e.Path)
@@ -570,6 +647,10 @@ func (t *Table) Compare(ctx context.Context, dir string) (c core.FileCompare, mi
 		}
 		c.Extra++
 		note(&unsure, "기록표에 없음", strings.ToValidUTF8(name, "?"))
+	}
+	for _, s := range t.Head.Skipped {
+		c.SkippedDB++
+		note(&unsure, "DB의 폴더라 뺌", s)
 	}
 	slices.Sort(bad)
 	slices.Sort(unsure)
@@ -601,6 +682,9 @@ func (t *Table) Write(p string) error {
 	if err != nil {
 		return err
 	}
+	if _, err := Read(f.Name()); err != nil { // 되살릴 때 못 읽을 기록표는 지금 알아야 한다
+		return fmt.Errorf("쓴 기록표를 다시 읽지 못했습니다: %w", err)
+	}
 	return os.Rename(f.Name(), p)
 }
 
@@ -615,8 +699,8 @@ func Read(p string) (*Table, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: 기록표를 풀지 못했습니다", core.ErrBadData)
 	}
-	sc := bufio.NewScanner(z)
-	sc.Buffer(make([]byte, 64<<10), 1<<20)
+	sc := bufio.NewScanner(io.LimitReader(z, maxSize))
+	sc.Buffer(make([]byte, 64<<10), maxLine)
 	t := &Table{}
 	if !sc.Scan() {
 		return nil, fmt.Errorf("%w: 빈 기록표입니다", core.ErrBadData)
@@ -624,7 +708,13 @@ func Read(p string) (*Table, error) {
 	if err := core.Strict(sc.Bytes(), core.FormatManifest, &t.Head); err != nil {
 		return nil, err
 	}
+	if t.Head.Entries < 0 || t.Head.Entries > maxEntries {
+		return nil, fmt.Errorf("%w: 기록표에 적힌 수가 있을 수 없는 값입니다", core.ErrBadData)
+	}
 	for sc.Scan() {
+		if int64(len(t.Entries)) >= t.Head.Entries { // 작은 압축 파일이 메모리를 다 쓰지 못하게 한다
+			return nil, fmt.Errorf("%w: 기록표가 적힌 수보다 깁니다", core.ErrBadData)
+		}
 		var e Entry
 		if err := json.Unmarshal(sc.Bytes(), &e); err != nil || e.Path == "" || !slices.Contains([]string{"f", "d", "l", "s"}, e.Type) {
 			return nil, fmt.Errorf("%w: 기록표의 줄을 읽지 못했습니다", core.ErrBadData)

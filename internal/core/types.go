@@ -277,8 +277,10 @@ type FileCompare struct {
 	Volatile   int64    `json:"volatile"` // 백업하기 전에 사람이 정해 둔 것
 	Missing    int64    `json:"missing"`
 	Mismatch   int64    `json:"mismatch"`
-	Extra      int64    `json:"extra"`     // 기록표에 없는데 되살아난 것. Total에 들지 않는다
-	MetaDiff   int64    `json:"meta_diff"` // 권한이나 시각을 옮기지 못함. 내용은 같다
+	Extra      int64    `json:"extra"`      // 기록표에 없는데 되살아난 것. Total에 들지 않는다
+	SkippedDB  int64    `json:"skipped_db"` // 켜진 DB의 폴더라 백업할 때 뺀 폴더. Total에 들지 않는다
+	LinksOut   int64    `json:"links_out"`  // 폴더 밖을 가리키는 링크. 링크만 있고 가리키는 내용은 사본에 없다
+	MetaDiff   int64    `json:"meta_diff"`  // 권한이나 시각을 옮기지 못함. 내용은 같다
 	Names      []string `json:"names,omitempty"`
 }
 
@@ -304,7 +306,7 @@ type Check struct {
 	ID     string     `json:"id"`
 	Target string     `json:"target"`
 	Store  string     `json:"store,omitempty"`
-	What   string     `json:"what" enum:"read_part,store_fit,lock_floor,paper,clock,heartbeat,ack,notify,mark"` // 확인한 것의 이름
+	What   string     `json:"what" enum:"read_part,store_fit,lock_floor,paper,clock,heartbeat,ack,notify,mark,present,ledger"` // 확인한 것의 이름
 	At     time.Time  `json:"at"`
 	Value  CheckValue `json:"value"`
 	Seq    int64      `json:"seq"`
@@ -316,6 +318,9 @@ type CheckValue struct {
 	Part int `json:"part,omitempty"` // read_part
 	Of   int `json:"of,omitempty"`
 	Bad  int `json:"bad,omitempty"`
+
+	Gone []string `json:"gone,omitempty"` // present: 있다고 알던 사본 가운데 저장소에 없는 것
+	Back []string `json:"back,omitempty"` // present: 없다가 다시 보이는 것
 
 	Lock  string    `json:"lock,omitempty" enum:"direct,indirect,none,unknown"` // store_fit: direct, indirect, none, unknown
 	Fit   []FitLine `json:"fit,omitempty"`
@@ -336,8 +341,8 @@ type CheckValue struct {
 
 	SkewSec int64 `json:"skew_sec,omitempty"` // clock
 
-	Run    string `json:"run,omitempty"` // ack
-	Reason string `json:"reason,omitempty"`
+	Run    string `json:"run,omitempty"`    // ack
+	Reason string `json:"reason,omitempty"` // ack: 사람이 적은 까닭. read_part: 읽지 못한 오류의 이름. ledger: 기록이 빠진 까닭
 	By     string `json:"by,omitempty"`
 }
 

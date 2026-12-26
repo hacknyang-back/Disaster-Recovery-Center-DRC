@@ -6,4 +6,5 @@
 
 - 약속 시험 C1~C6, C10~C12 (`go test ./contracts/tests`)
 - Windows용 Kopia의 주소와 SHA-256 (`third_party/engine.json`에 아직 없다)
+- 되살리는 엔진의 쓰기 울타리, 파일의 ChangeTime, 사본 속 Windows식 위험한 이름(할 일은 STATUS.md)
 - 되살린 폴더의 비교에서 빼야 할 것(권한, 대체 데이터 흐름, 짧은 이름)

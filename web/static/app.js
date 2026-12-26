@@ -142,7 +142,7 @@ function restore(box) {
   if (!state.target.items.length) return box.append(h('div.drc', head('되살리기'), HN.block('empty', { title: '아직 지키는 것이 없습니다' })));
   async function browse(snap, dir = '') {
     const r = await get('/api/files?' + q({ item: pick.value, store: store.value, snapshot: snap.id, dir })), to = input(state.home, { class: 'drc-path' });
-    const go = sub => post('/api/restore', { item: pick.value, store: store.value, snapshot: snap.id, sub, parent: to.value.trim() }).then(j => follow(j, '되살리기', x => good('되살리기', `${plain(x.result.path)} 에 두었습니다. 파일 ${num(x.result.files.hash_equal)}개의 내용이 원본 기록과 같습니다`)));
+    const go = sub => post('/api/restore', { item: pick.value, store: store.value, snapshot: snap.id, sub, parent: to.value.trim() }).then(j => follow(j, '되살리기', x => good('되살리기', `${plain(x.result.path)} 에 두었습니다. ${plain(x.result.text)}`)));
     files.replaceChildren(panel(`${when(snap.as_of)} 사본 ${dir ? '· ' + plain(dir) : ''}`, field('되살릴 곳 (이 안에 새 폴더를 만듭니다. 있던 파일은 덮지 않습니다)', to),
       h('div.drc-row', button(dir ? '이 폴더 되살리기' : '전부 되살리기', () => go(dir), '.primary'), dir ? button('윗폴더로', () => browse(snap, dir.includes('/') ? dir.slice(0, dir.lastIndexOf('/')) : '')) : null),
       h('div.hn-table-wrap', h('table.hn-table', h('thead', h('tr', h('th', '이름'), h('th.num', '크기'), h('th', '바뀐 때'), h('th', ''))), h('tbody', r.files.map(f => { const path = dir ? dir + '/' + f.name : f.name; return h('tr', h('td', f.dir ? h('button.hn-btn.ghost', { type: 'button', onclick: () => browse(snap, path).catch(e => fail('폴더 열기', e)) }, icon('box'), ' ' + plain(f.name)) : plain(f.name)), h('td.num', f.dir ? '' : size(f.size)), h('td', f.dir ? '' : when(f.mod)), h('td', button('되살리기', () => go(path)))); })))),
@@ -177,7 +177,7 @@ function drills(box) {
 }
 
 // ── 지킬 것
-const lines = a => (a || []).join('\n'), unlines = e => e.value.split('\n').map(s => s.trim()).filter(Boolean);
+const lines = a => (a || []).join('\n'), unlines = e => e.value.split('\n').map(s => s.replace(/\r$/, '')).filter(s => s.trim());
 function items(box) {
   const add = folderInput('', '예: /srv/shop/uploads'), name = input('', { placeholder: '안 적으면 폴더 이름' });
   box.append(h('div.drc', head('지킬 것', '무엇을 백업하고, 얼마나 잃어도 되는지 정합니다.'), out, progressBox(), state.target.items.map(it => {
@@ -196,7 +196,7 @@ function items(box) {
 // ── 보관하는 곳
 function stores(box) {
   const l = state.target.stores, add = folderInput('', '예: /media/me/외장디스크/노아');
-  box.append(h('div.drc', head('보관하는 곳', '사본이 어디에 있고, 믿을 수 있는지.', ask('place')), out, progressBox(), l.map(s => { const last = [...state.checks].reverse().filter(c => c.what === 'read_part' && c.store === s.id), bad = last.find((c, i) => c.value.bad > 0 && last.findIndex(d => (d.value.part || 0) === (c.value.part || 0)) === i);
+  box.append(h('div.drc', head('보관하는 곳', '사본이 어디에 있고, 믿을 수 있는지.', ask('place')), out, progressBox(), l.map(s => { const last = [...state.checks].reverse().filter(c => c.what === 'read_part' && c.store === s.id && !c.value.reason), bad = last.find((c, i) => c.value.bad > 0 && last.findIndex(d => (d.value.part || 0) === (c.value.part || 0)) === i);
     return panel(s.place === 'far' ? '다른 장소' : '가까운 곳', h('p.drc-path', plain(s.path || `${s.endpoint}/${s.bucket}/${s.prefix || ''}`)),
       h('dl.drc-axes', s.kind === 'folder' ? [h('dt', '남은 자리'), h('dd', state.free[s.id] != null ? size(state.free[s.id]) : '알 수 없음(뽑혀 있나요?)')] : null, state.verdict.locks[s.id] ? [h('dt', '잠금'), h('dd', plain(state.verdict.locks[s.id].text))] : null,
         s.place === 'office' ? [h('dt', '자료 읽어 보기'), h('dd', last.length ? `${when(last[0].at)}에 ${(last[0].value.part || 0) + 1}번째 묶음(모두 ${last[0].value.of}묶음)을 읽음. ${bad ? '깨진 것이 있습니다' : '깨진 것 없음'}` : '아직 하지 않았습니다. 날마다 1/30씩 읽습니다')] : null),
@@ -217,10 +217,10 @@ function paper(box) {
     confirmBox();
   }, made ? '' : '.primary');
   async function confirmBox() {
-    const x = await post('/api/paper/ask'), a = input('', { maxlength: '4' }), b = input('', { maxlength: '4' }), nth = n => `자료 암호 ${n < 4 ? 1 : 2}줄의 ${n % 4 + 1}번째 묶음`;
-    const pw = [input('', { type: 'password' }), input('', { type: 'password' })], far = state.target.stores.some(s => s.place === 'far'), acc = input(''), sec = input('', { type: 'password' });
-    test.replaceChildren(h('div.drc-cols', panel('1. 인쇄가 제대로 됐나요', h('p.drc-note', '종이를 보고 네 글자씩 쳐 주세요.'), field(nth(x[0]), a), field(nth(x[1]), b), h('div.drc-row', button('확인', () => post('/api/paper/confirm', { first: a.value, second: b.value }).then(refresh).then(() => good('종이 확인', '글자가 맞습니다. 이제 종이로 열어 보세요'), e => confirmBox().then(() => { throw e; }))))),
-      panel('2. 종이만 보고 정말 열리나요', h('p.drc-note', '이 컴퓨터에 저장된 암호를 쓰지 않고, 지금 친 글자만으로 열어 봅니다.'), field('자료 암호 1줄 (확인 글자까지)', pw[0]), field('자료 암호 2줄 (확인 글자까지)', pw[1]), far ? [field('열쇠 이름', acc), field('열쇠 비밀값', sec)] : null, h('div.drc-row', button('종이로 열어 보기', () => post('/api/paper/open', { password: pw.map(e => e.value).join(' '), access: acc.value, secret: sec.value }).then(async r => { await refresh(); show(at); good('종이로 열어 보기', `열렸습니다. 사본 ${num(r.copies)}개가 보입니다`); }), '.primary')))));
+    const x = await post('/api/paper/ask'), a = input('', { maxlength: '4' }), b = input('', { maxlength: '4' }), id = input('', { maxlength: '4' }), nth = n => `자료 암호 ${n < 4 ? 1 : 2}줄의 ${n % 4 + 1}번째 묶음`;
+    const pid = input('', { maxlength: '4' }), pw = [input('', { type: 'password' }), input('', { type: 'password' })], far = state.target.stores.some(s => s.place === 'far'), acc = input(''), sec = input('', { type: 'password' });
+    test.replaceChildren(h('div.drc-cols', panel('1. 인쇄가 제대로 됐나요', h('p.drc-note', '종이를 보고 네 글자씩 쳐 주세요. 종이 번호는 제목 아래에 있습니다.'), field('종이 번호의 끝 네 글자', id), field(nth(x[0]), a), field(nth(x[1]), b), h('div.drc-row', button('확인', () => post('/api/paper/confirm', { first: a.value, second: b.value, id: id.value }).then(refresh).then(() => good('종이 확인', '글자가 맞습니다. 이제 종이로 열어 보세요'), e => confirmBox().then(() => { throw e; }))))),
+      panel('2. 종이만 보고 정말 열리나요', h('p.drc-note', '이 컴퓨터에 저장된 암호를 쓰지 않고, 지금 친 글자만으로 열어 봅니다.'), field('종이 번호의 끝 네 글자', pid), field('자료 암호 1줄 (확인 글자까지)', pw[0]), field('자료 암호 2줄 (확인 글자까지)', pw[1]), far ? [field('열쇠 이름', acc), field('열쇠 비밀값', sec)] : null, h('div.drc-row', button('종이로 열어 보기', () => post('/api/paper/open', { id: pid.value, password: pw.map(e => e.value).join(' '), access: acc.value, secret: sec.value }).then(async r => { await refresh(); show(at); good('종이로 열어 보기', `열렸습니다. 사본 ${num(r.copies)}개가 보입니다`); }), '.primary')))));
   }
   tellNow();
   box.append(h('div.drc', head('복구 종이', '컴퓨터가 사라져도 이 종이와 사본만 있으면 되살립니다.', ask('paper')), out,
@@ -231,9 +231,9 @@ function paper(box) {
 // ── 기록
 function history(box) {
   const jobs = { backup: '백업', log: '변경 기록 저장', copy: '다른 장소로 복사', extend_locks: '잠금 늘리기', prune: '정리' }, res = { ok: ['green', '됨'], partial: ['yellow', '일부만'], failed: ['red', '실패'], corrupt: ['red', '깨짐'], mismatch: ['red', '다름'], interrupted: ['gray', '멈춤'], not_run: ['gray', '못 함'] };
-  const whats = { read_part: '저장한 자료 읽어 보기', store_fit: '보관하는 곳 검사', lock_floor: '잠금 확인', paper: '복구 종이', clock: '시계', ack: '사람이 확인함', mark: '기준점' };
+  const whats = { read_part: '저장한 자료 읽어 보기', store_fit: '보관하는 곳 검사', lock_floor: '잠금 확인', paper: '복구 종이', clock: '시계', ack: '사람이 확인함', mark: '기준점', present: '사본이 그대로 있는지 봄', ledger: '빠진 기록' };
   const rows = [...state.runs.map(r => [r.start, jobs[r.job] || r.job, label(itemOf(r.item)), res[r.result], [r.files ? `파일 ${num(r.files)}개, 바뀐 것 ${num(r.changed)}개` : '', ...(r.problems || []).map(p => `${p.code}${p.count ? ' ' + p.count + '개' : ''}${p.sample ? ': ' + p.sample.slice(0, 3).map(plain).join(', ') : ''}`)].filter(Boolean).join(' · ')]),
-    ...state.drills.map(d => [d.start, '되살려 보기', label(itemOf(d.item)), res[d.result], `${PLACE[d.from.place]}, ${span(d.seconds.total)}`]), ...state.checks.map(c => [c.at, whats[c.what] || c.what, '', c.value.bad > 0 ? res.corrupt : res.ok, c.what === 'ack' ? plain(c.value.reason) : c.what === 'paper' ? (c.value.opened ? '종이로 열어 봄' : '글자를 확인함') : ''])].sort((a, b) => new Date(b[0]) - new Date(a[0])).slice(0, 200);
+    ...state.drills.map(d => [d.start, '되살려 보기', label(itemOf(d.item)), res[d.result], `${PLACE[d.from.place]}, ${span(d.seconds.total)}`]), ...state.checks.map(c => [c.at, whats[c.what] || c.what, '', c.value.bad > 0 ? res.corrupt : c.what !== 'ack' && c.value.reason ? res.failed : (c.value.gone || []).length ? ['yellow', '없어짐'] : res.ok, c.what === 'ack' ? plain(c.value.reason) : c.what === 'present' ? [(c.value.gone || []).length ? `없는 사본 ${num(c.value.gone.length)}개(정리한 것도 셈)` : '', (c.value.back || []).length ? `다시 보이는 사본 ${num(c.value.back.length)}개` : ''].filter(Boolean).join(', ') : c.what === 'ledger' ? '기록이 빠진 적이 있어 다시 되살려 봐야 합니다' : c.what === 'read_part' && c.value.reason ? '저장소를 읽지 못함: ' + plain(c.value.reason) : c.what === 'paper' ? (c.value.opened ? '종이로 열어 봄' : '글자를 확인함') : ''])].sort((a, b) => new Date(b[0]) - new Date(a[0])).slice(0, 200);
   box.append(h('div.drc', head('기록', '언제 무엇을 했나. 실패한 것도 지우지 않습니다.'), out, progressBox(), rows.length ? h('section.hn-panel', h('div.hn-table-wrap', h('table.hn-table.stack', h('thead', h('tr', ['때', '한 일', '무엇을', '결과', '자세히'].map(t => h('th', t)))), h('tbody', rows.map(([t, w, i, [c, r], d]) => h('tr', h('td', { 'data-label': '때' }, when(t)), h('td', { 'data-label': '한 일' }, w), h('td', { 'data-label': '무엇을' }, i === '없앤 항목' ? '' : i), h('td', { 'data-label': '결과' }, badge(c, r)), h('td', { 'data-label': '자세히' }, d))))))) : HN.block('empty', { title: '아직 기록이 없습니다' })));
 }
 function learn(box) {

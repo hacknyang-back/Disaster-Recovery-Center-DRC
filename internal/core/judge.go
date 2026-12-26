@@ -140,6 +140,8 @@ type book struct {
 	checks []Check
 	broken []Reason // 하나라도 있으면 아무것도 초록이 될 수 없다
 	alarms []Reason
+	gap    int64                      // 기록이 빠진 것을 안 자리. 이보다 앞의 시험은 믿지 않는다
+	gone   map[string]map[string]bool // 저장소 → 있다고 알던 사본 가운데 지금 없는 것
 }
 
 func (b *book) read(evs []Evidence) {
@@ -170,6 +172,23 @@ func (b *book) read(evs []Evidence) {
 			}
 			future = future || e.Check.At.After(limit)
 			b.checks = append(b.checks, *e.Check)
+			switch c := e.Check; c.What {
+			case "ledger":
+				b.gap = c.Seq
+			case "present":
+				if b.gone == nil {
+					b.gone = map[string]map[string]bool{}
+				}
+				if b.gone[c.Store] == nil {
+					b.gone[c.Store] = map[string]bool{}
+				}
+				for _, id := range c.Value.Gone {
+					b.gone[c.Store][id] = true
+				}
+				for _, id := range c.Value.Back {
+					delete(b.gone[c.Store], id)
+				}
+			}
 		}
 	}
 	if future {
@@ -205,26 +224,32 @@ func soft(r Run) bool {
 
 // trouble 은 한 가지 일의 마지막 결과들을 보고 실패인지 말한다. 뒤에 성공이 있으면 풀린다.
 func trouble(runs []Run, word string) (out []Reason) {
-	n := 0
+	n, far := 0, false
 	for i := len(runs) - 1; i >= 0 && soft(runs[i]); i-- {
 		n++
+		far = far || runs[i].Result != ResInterrupted
 	}
 	if n >= strikes {
 		return []Reason{{Fail, "unreachable", fmt.Sprintf("%s가 %d번 이어서 끊겼습니다", word, n), nil}}
 	}
+	if far { // 아직 빨강은 아니지만, 사본이 거기 그대로 있는지 모르므로 초록도 아니다
+		out = append(out, unreached)
+	}
 	i := len(runs) - 1 - n
 	if i < 0 {
-		return nil
+		return
 	}
 	switch r := runs[i]; r.Result {
 	case ResOK, ResPartial, ResNotRun:
 	case ResFailed, ResCorrupt, ResMismatch:
-		return []Reason{{Fail, first(r.Problems, r.Result), fmt.Sprintf("마지막 %s가 실패했습니다: %s", word, ProblemText(r.Problems)), sample(r.Problems)}}
+		out = append(out, Reason{Fail, first(r.Problems, r.Result), fmt.Sprintf("마지막 %s가 실패했습니다: %s", word, ProblemText(r.Problems)), sample(r.Problems)})
 	default:
-		return []Reason{{Unknown, "bad_record", "모르는 결과가 적혀 있습니다: " + r.Result, nil}}
+		out = append(out, Reason{Unknown, "bad_record", "모르는 결과가 적혀 있습니다: " + r.Result, nil})
 	}
-	return nil
+	return
 }
+
+var unreached = Reason{Due, ProbUnreachable, "보관하는 곳에 닿지 않습니다. 연결됐는지 확인하세요. 사본이 그대로 있는지 지금은 모릅니다", nil}
 
 func (b *book) cell(it Item, s Store) Cell {
 	c := Cell{Item: it.ID, Store: s.ID, Place: s.Place}
@@ -327,7 +352,7 @@ func (b *book) held(it Item, s Store, backups []Run) (out []SnapRef) {
 	if s.Place == PlaceOffice {
 		for _, job := range [][]Run{backups, b.jobs("log", it.ID, s.ID)} {
 			for _, r := range job {
-				if r.Snapshot != "" && !r.AsOf.IsZero() && (r.Result == ResOK || r.Result == ResPartial) {
+				if r.Snapshot != "" && !b.gone[s.ID][r.Snapshot] && !r.AsOf.IsZero() && (r.Result == ResOK || r.Result == ResPartial) {
 					out = append(out, SnapRef{it.ID, r.Snapshot, r.AsOf, r.Job})
 				}
 			}
@@ -339,7 +364,7 @@ func (b *book) held(it Item, s Store, backups []Run) (out []SnapRef) {
 			continue
 		}
 		for _, h := range r.Holds {
-			if h.Item == it.ID && !h.AsOf.IsZero() && !slices.ContainsFunc(out, func(o SnapRef) bool { return o.Snapshot == h.Snapshot }) {
+			if h.Item == it.ID && !b.gone[s.ID][h.Snapshot] && !h.AsOf.IsZero() && !slices.ContainsFunc(out, func(o SnapRef) bool { return o.Snapshot == h.Snapshot }) {
 				out = append(out, h)
 			}
 		}
@@ -364,7 +389,7 @@ func (b *book) acked(run string) bool {
 func (b *book) readPart(s Store) []Reason {
 	bad := map[[2]int]int{}
 	for _, c := range b.checks {
-		if c.What == "read_part" && c.Store == s.ID {
+		if c.What == "read_part" && c.Store == s.ID && c.Value.Reason == "" {
 			bad[[2]int{c.Value.Part, c.Value.Of}] = c.Value.Bad
 		}
 	}
@@ -375,7 +400,39 @@ func (b *book) readPart(s Store) []Reason {
 	if n > 0 {
 		return []Reason{{Fail, "corrupt", fmt.Sprintf("보관한 자료를 읽어 보니 깨진 것이 %d개 있습니다", n), nil}}
 	}
+	// 읽어 보지도 못했으면 그 까닭을 말한다. 그 뒤에 백업이나 시험이 됐으면 풀린다
+	c := b.lastCheck("read_part", s.ID)
+	if c == nil || c.Value.Reason == "" ||
+		slices.ContainsFunc(b.runs, func(r Run) bool {
+			return r.Store == s.ID && r.Seq > c.Seq && (r.Result == ResOK || r.Result == ResPartial)
+		}) ||
+		slices.ContainsFunc(b.drills, func(d Drill) bool { return d.From.Store == s.ID && d.Seq > c.Seq && d.Result == ResOK }) {
+		return nil
+	}
+	if c.Value.Reason == ProbUnreachable {
+		return []Reason{unreached}
+	}
+	return []Reason{{Fail, c.Value.Reason, "보관한 자료를 읽지 못했습니다: " + ProblemText([]Problem{{Code: c.Value.Reason}}), nil}}
+}
+
+// made 는 그 사본을 만든 백업 기록이다.
+func (b *book) made(item, snapshot string) *Run {
+	for i := range b.runs {
+		if r := &b.runs[i]; r.Job == "backup" && r.Item == item && r.Snapshot == snapshot && snapshot != "" {
+			return r
+		}
+	}
 	return nil
+}
+
+// since 는 이 사본이 이 저장소에 있다고 처음 적힌 자리다.
+func (b *book) since(s Store, h SnapRef) int64 {
+	for _, r := range b.runs {
+		if r.Store == s.ID && (r.Snapshot == h.Snapshot || slices.ContainsFunc(r.Holds, func(o SnapRef) bool { return o.Snapshot == h.Snapshot })) {
+			return r.Seq
+		}
+	}
+	return 0
 }
 
 func (b *book) drillsOf(item, store string) (full []Drill, others []Drill) {
@@ -425,13 +482,43 @@ func (b *book) judgeDrills(it Item, s Store, full, others []Drill, c *Cell) (out
 	}
 	d := full[len(full)-1]
 	truth := Truth(d)
+	// 새 사본의 실패는 그 사본이나 더 새 사본이 되살아나야 풀린다. 옛 사본을 되살려 봤다고 풀리지 않는다
+	var bad []Drill
+	best := d
+	for _, e := range full {
+		t := Truth(e)
+		if len(t) > 0 && t[0].State == Fail {
+			bad = append(bad, e)
+		} else if len(t) == 0 || t[0].State != Unknown {
+			bad = slices.DeleteFunc(bad, func(x Drill) bool { return !x.From.AsOf.After(e.From.AsOf) })
+		}
+		// 옛 사본을 나중에 되살려 봤어도, 근거로는 더 새 사본의 시험을 쓴다
+		if len(truth) == 0 && len(t) == 0 && e.Seq > b.gap && !b.gone[s.ID][e.From.Snapshot] && e.From.AsOf.After(best.From.AsOf) {
+			best = e
+		}
+	}
 	out = append(out, truth...)
+	if len(bad) > 0 && (len(truth) == 0 || truth[0].State != Fail) {
+		x := bad[len(bad)-1]
+		out = append(out, Reason{Fail, "newer_failed", fmt.Sprintf("%s 사본은 되살아나지 않았습니다. 새로 백업하고 다시 되살려 보세요", Stamp(x.From.AsOf)[5:16]), append(slices.Clone(names(x)), x.Missing...)})
+	}
+	d = best
+	if d.Seq <= b.gap && b.gap > 0 {
+		out = append(out, Reason{Unknown, "record_gap", "기록이 빠진 적이 있습니다. 그 뒤로는 되살려 보지 않았습니다", nil})
+	}
+	if len(truth) == 0 && b.gone[s.ID][d.From.Snapshot] {
+		out = append(out, Reason{Unknown, "copy_gone", "되살려 봤던 사본이 지금 보관하는 곳에 없습니다", nil})
+	}
+	// 그 사본을 뜰 때 빠뜨린 것이 있으면, 있는 것끼리 같아도 일부만이다
+	if r := b.made(it.ID, d.From.Snapshot); r != nil && len(truth) == 0 {
+		out = append(out, problems(r.Problems, "되살려 본 사본")...)
+	}
 	if s.Place == PlaceFar && !d.From.OfficeHidden && d.Result != ResNotRun {
 		out = append(out, Reason{Unknown, "office_not_hidden", "사무실 사본을 쓰지 않았다는 것을 확인하지 못했습니다", nil})
 	}
 	c.Declared = declared(d)
 	for _, h := range b.held(it, s, b.jobs("backup", it.ID, b.officeOf(s))) {
-		if h.AsOf.After(d.From.AsOf) && h.Snapshot != d.From.Snapshot {
+		if h.Snapshot != d.From.Snapshot && (h.AsOf.After(d.From.AsOf) || b.since(s, h) > d.Seq && d.Seq > 0) { // 시계가 뒤로 갔어도 센다
 			c.Untested++
 		}
 	}
@@ -445,8 +532,12 @@ func (b *book) judgeDrills(it Item, s Store, full, others []Drill, c *Cell) (out
 	if s.Place == PlaceFar {
 		days = it.Tests.FarDays
 	}
-	if age := b.now.Sub(d.End); days <= 0 || age > time.Duration(days)*24*time.Hour {
-		out = append(out, Reason{Due, "test_old", fmt.Sprintf("되살려 본 지 %d일 됐습니다", int(age.Hours()/24)), nil})
+	seen := d.End
+	if d.From.AsOf.Before(seen) && !d.From.AsOf.IsZero() { // 오래된 사본을 오늘 되살려 본 것은 오늘의 자료를 되살린 것이 아니다
+		seen = d.From.AsOf
+	}
+	if age := b.now.Sub(seen); days <= 0 || age > time.Duration(days)*24*time.Hour {
+		out = append(out, Reason{Due, "test_old", fmt.Sprintf("되살려 본 사본이 %d일 전 것입니다", int(age.Hours()/24)), nil})
 	}
 	if t := b.tampered(s.ID); t.After(time.Time{}) && !d.Start.After(t) {
 		out = append(out, Reason{Unknown, "tampered", "저장소가 건드려진 뒤로는 되살려 보지 않았습니다", nil})
@@ -479,6 +570,9 @@ func Truth(d Drill) (out []Reason) {
 	if d.From.Snapshot == "" || d.From.AsOf.IsZero() || d.From.Store == "" || d.End.Before(d.Start) || d.End.IsZero() || d.Start.IsZero() {
 		add(Unknown, "bad_record", "어느 사본을 언제 되살렸는지 적혀 있지 않습니다")
 	}
+	if s := d.Seconds.Total; !(s >= 0 && s < 1e8) {
+		add(Unknown, "bad_record", "걸린 시간이 있을 수 없는 값입니다")
+	}
 	if !d.Isolation.Proved || d.Isolation.ProdWrite != "denied" ||
 		(d.Isolation.Network != "none" && !(d.Kind == "folder" && d.Isolation.Network == "not_needed")) {
 		add(Unknown, ProbNoIsolation, "시험 칸이 운영 자료와 떨어져 있었는지 확인하지 못했습니다")
@@ -502,7 +596,7 @@ func filesTruth(d Drill, f FileCompare, add func(State, string, string, ...strin
 		add(Fail, ResMismatch, fmt.Sprintf("원본과 다릅니다: 내용이 다른 파일 %d개, 없는 파일 %d개", f.Mismatch, f.Missing), f.Names...)
 	}
 	sum := f.HashEqual + f.SizeOnly + f.Changing + f.Unreadable + f.Special + f.Volatile + f.Missing + f.Mismatch
-	if min(f.Total, f.HashEqual, f.SizeOnly, f.Changing, f.Unreadable, f.Special, f.Volatile, f.Missing, f.Mismatch, f.Extra) < 0 || sum != f.Total {
+	if min(f.Total, f.HashEqual, f.SizeOnly, f.Changing, f.Unreadable, f.Special, f.Volatile, f.Missing, f.Mismatch, f.Extra, f.SkippedDB, f.LinksOut) < 0 || sum != f.Total {
 		add(Unknown, "bad_record", "비교한 수가 서로 맞지 않습니다")
 	}
 	if f.HashEqual == 0 {
@@ -512,6 +606,24 @@ func filesTruth(d Drill, f FileCompare, add func(State, string, string, ...strin
 	if n := f.SizeOnly + f.Changing + f.Unreadable + f.Special + f.Extra; n > 0 {
 		add(Partial, "not_compared", fmt.Sprintf("파일 %d개를 비교하지 못했습니다", n), f.Names...)
 	}
+	if f.SkippedDB > 0 {
+		add(Partial, ProbSkippedDB, fmt.Sprintf("켜진 DB의 폴더 %d개는 사본에 없습니다", f.SkippedDB), f.Names...)
+	}
+}
+
+// CopyState 는 사본 하나의 판정이다. 시험의 결과와, 그 사본을 뜰 때 알게 된 문제를 함께 본다.
+func CopyState(d Drill, made *Run) State {
+	rs := Truth(d)
+	if made != nil {
+		rs = append(rs, problems(made.Problems, "")...)
+	}
+	s := Proven
+	for _, r := range rs {
+		if rank[r.State] < rank[s] {
+			s = r.State
+		}
+	}
+	return s
 }
 
 func dbTruth(d Drill, m DBCompare, add func(State, string, string, ...string)) {
@@ -565,6 +677,27 @@ func problems(ps []Problem, where string) (out []Reason) {
 	return
 }
 
+// FilesText 는 되살린 폴더의 결과를 한 줄로 말한다. 모두 같을 때만 ok다. 사본에 없는 것은 ok여도 함께 말한다.
+func FilesText(f FileCompare, missing []string, scope Scope) (ok bool, text string) {
+	switch n := f.SizeOnly + f.Changing + f.Unreadable + f.Special + f.Extra; {
+	case f.Mismatch+f.Missing > 0 || len(missing) > 0:
+		text = fmt.Sprintf("원본 기록과 다릅니다: 내용이 다른 파일 %d개, 없는 파일 %d개, 꼭 있어야 하는데 없거나 빈 것 %d개", f.Mismatch, f.Missing, len(missing))
+	case f.HashEqual == 0:
+		text = "내용까지 비교한 파일이 하나도 없습니다"
+	case n > 0:
+		text = fmt.Sprintf("파일 %d개는 내용이 같습니다. %d개는 비교하지 못했습니다", f.HashEqual, n)
+	default:
+		ok, text = f.SkippedDB == 0, fmt.Sprintf("파일 %d개의 내용이 백업할 때와 모두 같습니다", f.HashEqual)
+	}
+	if f.SkippedDB > 0 {
+		text += fmt.Sprintf(". 켜진 DB의 폴더 %d개는 사본에 없습니다", f.SkippedDB)
+	}
+	for _, s := range declared(Drill{Files: &f, Range: scope}) {
+		text += ". " + s
+	}
+	return
+}
+
 func declared(d Drill) (out []string) {
 	if f := d.Files; f != nil && f.Volatile > 0 {
 		out = append(out, fmt.Sprintf("미리 정해 둔 늘 바뀌는 파일 %d개는 내용을 비교하지 않음", f.Volatile))
@@ -574,6 +707,9 @@ func declared(d Drill) (out []string) {
 	}
 	if n := len(d.Range.Exclude); n > 0 {
 		out = append(out, fmt.Sprintf("백업하지 않기로 정한 것 %d개", n))
+	}
+	if f := d.Files; f != nil && f.LinksOut > 0 {
+		out = append(out, fmt.Sprintf("폴더 밖을 가리키는 링크 %d개는 링크만 보관함. 가리키는 내용은 사본에 없음", f.LinksOut))
 	}
 	if f := d.Files; f != nil && f.MetaDiff > 0 {
 		out = append(out, fmt.Sprintf("권한이나 주인 정보 %d개는 옮기지 못함(내용은 같음)", f.MetaDiff))
@@ -843,6 +979,9 @@ func (b *book) answer(v Verdict) Answer {
 	a := Answer{"green", "yes", "예", nil, Action{"none", "지금 할 일이 없습니다", "", ""}}
 	for _, c := range far {
 		a.Reasons = append(a.Reasons, fmt.Sprintf("%s: %s", name(c), c.Word))
+		for _, d := range c.Declared {
+			a.Reasons = append(a.Reasons, name(c)+": "+d)
+		}
 		if c.RPO.State == "unset" || c.RTO.State == "unset" {
 			a.Reasons = append(a.Reasons, name(c)+": 목표 미설정")
 		}

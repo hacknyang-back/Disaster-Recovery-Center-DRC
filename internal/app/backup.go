@@ -29,7 +29,8 @@ func (a *App) Backup(item string) *Job {
 			return nil, err
 		}
 		r := core.Run{Target: a.Target().ID, Item: it.ID, Job: "backup", Store: s.ID, Start: a.now(), Scope: &it.Scope}
-		err = a.backupFolder(ctx, j, it, s, &r)
+		var there []engine.Snapshot
+		there, err = a.backupFolder(ctx, j, it, s, &r)
 		r.End = a.now()
 		if err != nil {
 			r.Problems = append([]core.Problem{{Code: problemCode(err)}}, r.Problems...)
@@ -41,8 +42,64 @@ func (a *App) Backup(item string) *Job {
 		if werr := a.record(core.Evidence{Run: &r}); err == nil {
 			err = werr
 		}
+		if there != nil {
+			if werr := a.present(s.ID, there); err == nil {
+				err = werr
+			}
+		}
 		return r, err
 	}})
+}
+
+// whole 은 기록표까지 다 들어간 사본만 고른다. 백업이 도중에 끊기면 자료만 있는 사본이 남는데, 그것은 견줄 수 없으므로 사본으로 세지 않는다.
+func whole(all []engine.Snapshot, item string) (out []engine.Snapshot) {
+	truth := map[string]bool{}
+	for _, q := range all {
+		if f := q.Tags["for"]; f != "" {
+			truth[f] = true
+		}
+	}
+	for _, q := range all {
+		if q.Tags["kind"] == "folder" && truth[q.ID] && (item == "" || q.Tags["item"] == item) {
+			out = append(out, q)
+		}
+	}
+	return
+}
+
+// present 는 우리가 있다고 아는 사본이 저장소에 정말 있는지 견줘, 달라진 것만 적는다.
+// 외장 디스크를 바꿔 꽂았거나 누가 지웠으면 여기서 드러난다.
+func (a *App) present(store string, all []engine.Snapshot) error {
+	now := map[string]bool{}
+	for _, q := range whole(all, "") {
+		now[q.ID] = true
+	}
+	known, gone := []string{}, map[string]bool{}
+	for _, e := range a.Evidence() {
+		if r := e.Run; r != nil && r.Job == "backup" && r.Store == store && r.Snapshot != "" {
+			known = append(known, r.Snapshot)
+		}
+		if c := e.Check; c != nil && c.What == "present" && c.Store == store {
+			for _, id := range c.Value.Gone {
+				gone[id] = true
+			}
+			for _, id := range c.Value.Back {
+				delete(gone, id)
+			}
+		}
+	}
+	var v core.CheckValue
+	for _, id := range known {
+		if !now[id] && !gone[id] && len(v.Gone) < 5000 {
+			v.Gone = append(v.Gone, id)
+		} else if now[id] && gone[id] && len(v.Back) < 5000 {
+			v.Back = append(v.Back, id)
+		}
+	}
+	if len(v.Gone)+len(v.Back) == 0 {
+		return nil
+	}
+	return a.record(core.Evidence{Check: &core.Check{Target: a.Target().ID, Store: store, What: "present", At: a.now(), Value: v}})
 }
 
 // problemCode 는 오류를 기록에 적을 이름으로 바꾼다. 원문은 적지 않는다.
@@ -74,20 +131,24 @@ func (a *App) runs(item string) (out []core.Run) {
 	return
 }
 
-func (a *App) backupFolder(ctx context.Context, j *Job, it core.Item, s core.Store, r *core.Run) error {
+// backupFolder 는 백업을 끝까지 하고, 끝난 뒤 저장소에 있는 사본들을 함께 준다.
+func (a *App) backupFolder(ctx context.Context, j *Job, it core.Item, s core.Store, r *core.Run) ([]engine.Snapshot, error) {
 	root := it.Scope.Path
 	past := a.runs(it.ID)
 	if st, err := os.Stat(root); err != nil || !st.IsDir() {
-		return fmt.Errorf("%w: 지킬 폴더가 없습니다: %s", os.ErrNotExist, root)
+		return nil, fmt.Errorf("%w: 지킬 폴더가 없습니다: %s", os.ErrNotExist, root)
+	}
+	if at, err := real(root); err != nil || at != root {
+		return nil, fmt.Errorf("%w\n%s 는 지금 %s 를 가리킵니다", problem("root_is_link"), root, at)
 	}
 	missing := manifest.Missing(root, it.Scope.Must)
 	sec, err := a.secrets(s)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	x, err := a.eng.Open(ctx, repoOf(s), sec, engine.OpenOpts{})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer x.Close()
 
@@ -99,27 +160,30 @@ func (a *App) backupFolder(ctx context.Context, j *Job, it core.Item, s core.Sto
 		}
 	}
 	o := manifest.Options{Round: len(past), LiveDBs: live}
+	// 엔진은 크기와 시각만 보고 지난 내용을 이어 쓴다. 지난 내용을 우리가 모르면 엔진도 다시 읽게 한다
+	reread := len(past) > 0 && past[len(past)-1].Snapshot == ""
 	for i := len(past) - 1; i >= 0 && o.Prev == nil; i-- {
 		if past[i].Snapshot != "" {
 			o.Prev, _ = manifest.Read(a.manifest(past[i].Snapshot)) // 읽지 못하면 모두 다시 읽는다
 		}
 	}
+	reread = reread || len(past) > 0 && o.Prev == nil
 	h := a.plat.Describe()
 	r.AsOf = a.now()
 	t, notes, err := manifest.Build(ctx, root, core.ManifestHead{Item: it.ID, AsOf: r.AsOf.UTC(), Scope: it.Scope, Host: h.Name, OS: h.OS}, o)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	a.step(j, "저장합니다")
 	snap, err := x.Backup(ctx, engine.BackupSpec{ReadFrom: root, RecordAs: "/" + it.ID, Exclude: slices.Concat(it.Scope.Exclude, t.Head.Skipped),
-		Tags: map[string]string{"item": it.ID, "kind": "folder"}, Rehash: len(notes.Silent) > 0}, a.progress(j, t.Head.Bytes))
+		Tags: map[string]string{"item": it.ID, "kind": "folder"}, Rehash: reread || notes.Unsure || len(notes.Silent) > 0}, a.progress(j, t.Head.Bytes))
 	if err != nil && !errors.Is(err, engine.ErrPartial) {
-		return err
+		return nil, err
 	}
 	a.step(j, "그사이 바뀐 것이 있는지 다시 봅니다")
 	if err := t.Settle(root, live); err != nil {
-		return err
+		return nil, err
 	}
 	r.Snapshot, r.Files, r.Bytes, r.Changed = snap.ID, t.Files(), t.Head.Bytes, notes.Changed
 	r.Problems = t.Problems(notes, missing)
@@ -133,19 +197,33 @@ func (a *App) backupFolder(ctx context.Context, j *Job, it core.Item, s core.Sto
 
 	a.step(j, "기록표와 설정을 함께 저장합니다")
 	if err := t.Write(a.manifest(snap.ID)); err != nil {
-		return err
+		return nil, err
 	}
 	if err := a.saveRecords(ctx, x, it.ID, snap.ID); err != nil {
-		return err
+		return nil, err
 	}
-	if a.mayPrune(past, *r) {
+	if a.mayPrune(*r) {
 		a.step(j, "오래된 사본을 정리합니다")
 		k := a.Target().Keep
-		if _, err := x.Prune(ctx, engine.KeepRule{Daily: k.Daily, Weekly: k.Weekly, Monthly: k.Monthly}); err != nil && ctx.Err() == nil {
+		if _, err := x.Prune(ctx, engine.KeepRule{Daily: k.Daily, Weekly: k.Weekly, Monthly: k.Monthly, Always: a.tested()}); err != nil && ctx.Err() == nil {
 			j.Detail = "오래된 사본을 정리하지 못했습니다: " + engine.Code(err) // 백업은 됐다
 		}
 	}
-	return nil
+	all, err := x.List(ctx)
+	if err != nil {
+		return nil, nil // 백업은 됐다. 다음 백업이나 읽기 검사가 다시 센다
+	}
+	return all, nil
+}
+
+// tested 는 지금 초록의 근거인 사본들이다.
+func (a *App) tested() (out []string) {
+	for _, c := range a.Verdict().Cells {
+		if c.Proven != nil {
+			out = append(out, c.Proven.Snapshot)
+		}
+	}
+	return
 }
 
 func (a *App) manifest(snap string) string { return a.path("manifests", snap+".gz") }
@@ -201,8 +279,12 @@ func sudden(past []core.Run, r core.Run) bool {
 		if p.Snapshot == "" || p.Files == 0 {
 			continue
 		}
+		all := float64(p.Files)
+		if prev != nil {
+			all = max(all, float64(prev.Files))
+		}
 		if n++; n > 1 && r.Start.Sub(p.Start) <= 14*24*time.Hour { // 첫 백업은 모두 새 파일이라 세지 않는다
-			rates = append(rates, float64(p.Changed)/float64(p.Files))
+			rates = append(rates, float64(p.Changed)/all)
 		}
 		prev = p
 	}
@@ -212,31 +294,33 @@ func sudden(past []core.Run, r core.Run) bool {
 	if r.Files*2 < prev.Files { // 갑자기 절반 밑으로 줄었다
 		return true
 	}
-	if r.Changed < 5 || r.Files == 0 {
+	if r.Changed < 5 {
 		return false
 	}
 	mid := 0.0
 	if slices.Sort(rates); len(rates) > 0 {
 		mid = rates[len(rates)/2]
 	}
-	rate := float64(r.Changed) / float64(r.Files)
+	rate := float64(r.Changed) / float64(max(r.Files, prev.Files)) // 없어진 파일도 바뀐 것에 들어 있다
 	return rate > 0.2 && rate > 5*mid
 }
 
 // mayPrune 은 옛 사본을 정리해도 되는지다. 이상한 날에는 멈춘다: 나쁜 새 사본이 멀쩡한 옛 사본을 밀어내면 안 된다.
-func (a *App) mayPrune(past []core.Run, r core.Run) bool {
-	acked := map[string]bool{}
-	for _, e := range a.Evidence() {
-		if e.Check != nil && e.Check.What == "ack" {
-			acked[e.Check.Value.Run] = true
-		}
+// 정리는 저장소 전체에 하므로, 어느 항목 하나라도 빨갛거나 갑자기 바뀌었으면 하지 않는다.
+func (a *App) mayPrune(r core.Run) bool {
+	if r.Result != core.ResOK || r.SuddenChange && !slices.ContainsFunc(a.Evidence(), func(e core.Evidence) bool {
+		return e.Check != nil && e.Check.What == "ack" && e.Check.Value.Run == r.ID
+	}) {
+		return false
 	}
-	for _, p := range append(slices.Clone(past), r) {
-		if p.SuddenChange && !acked[p.ID] {
+	for _, c := range a.Verdict().Cells {
+		if c.State == core.Fail || slices.ContainsFunc(c.Reasons, func(x core.Reason) bool {
+			return slices.Contains([]string{"sudden_change", "bad_record", "record_gap", "copy_gone", "clock"}, x.Code)
+		}) {
 			return false
 		}
 	}
-	return r.Result == core.ResOK
+	return true
 }
 
 // ReadPart 는 저장한 자료의 1/30을 실제로 읽어 본다. 깨진 묶음이 있었으면 그 묶음을 먼저 다시 읽는다.
@@ -249,7 +333,7 @@ func (a *App) ReadPart(store string) *Job {
 		last, bad := -1, -1
 		state := map[int]int{}
 		for _, e := range a.Evidence() {
-			if c := e.Check; c != nil && c.What == "read_part" && c.Store == s.ID && c.Value.Of == readRounds {
+			if c := e.Check; c != nil && c.What == "read_part" && c.Store == s.ID && c.Value.Of == readRounds && c.Value.Reason == "" {
 				last = c.Value.Part
 				state[c.Value.Part] = c.Value.Bad
 			}
@@ -263,24 +347,42 @@ func (a *App) ReadPart(store string) *Job {
 		if bad >= 0 && bad != last {
 			part = bad
 		}
-		sec, err := a.secrets(s)
-		if err != nil {
-			return nil, err
-		}
 		a.step(j, fmt.Sprintf("저장한 자료를 읽어 봅니다(%d/%d)", part+1, readRounds))
-		x, err := a.eng.Open(ctx, repoOf(s), sec, engine.OpenOpts{ReadOnly: true})
-		if err != nil {
-			return nil, err
-		}
-		defer x.Close()
-		v, err := x.VerifyPart(ctx, part, readRounds)
-		if err != nil && !errors.Is(err, engine.ErrCorrupt) {
+		c := core.Check{Target: a.Target().ID, Store: s.ID, What: "read_part", Value: core.CheckValue{Part: part, Of: readRounds}}
+		v, all, err := a.readPart(ctx, s, part)
+		if c.At = a.now(); err != nil && !errors.Is(err, engine.ErrCorrupt) {
+			if ctx.Err() == nil { // 읽지 못했다는 것도 사실이다. 적지 않으면 저장소가 사라져도 초록이 남는다
+				c.Value.Reason = problemCode(err)
+				if werr := a.record(core.Evidence{Check: &c}); werr != nil {
+					return nil, werr
+				}
+			}
 			return nil, err
 		}
 		if err != nil && v.Bad == 0 {
 			v.Bad = 1
 		}
-		c := core.Check{Target: a.Target().ID, Store: s.ID, What: "read_part", At: a.now(), Value: core.CheckValue{Part: part, Of: readRounds, Bad: int(v.Bad), OK: v.Bad == 0}}
-		return v, a.record(core.Evidence{Check: &c})
+		c.Value.Bad, c.Value.OK = int(v.Bad), v.Bad == 0
+		if err := a.record(core.Evidence{Check: &c}); err != nil {
+			return v, err
+		}
+		return v, a.present(s.ID, all)
 	}})
+}
+
+func (a *App) readPart(ctx context.Context, s core.Store, part int) (v engine.VerifyResult, all []engine.Snapshot, err error) {
+	sec, err := a.secrets(s)
+	if err != nil {
+		return
+	}
+	x, err := a.eng.Open(ctx, repoOf(s), sec, engine.OpenOpts{ReadOnly: true})
+	if err != nil {
+		return
+	}
+	defer x.Close()
+	if all, err = x.List(ctx); err != nil {
+		return
+	}
+	v, err = x.VerifyPart(ctx, part, readRounds)
+	return
 }

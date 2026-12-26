@@ -120,6 +120,9 @@
     "hash_equal": {
      "type": "integer"
     },
+    "links_out": {
+     "type": "integer"
+    },
     "meta_diff": {
      "type": "integer"
     },
@@ -139,6 +142,9 @@
      ]
     },
     "size_only": {
+     "type": "integer"
+    },
+    "skipped_db": {
      "type": "integer"
     },
     "special": {
@@ -165,6 +171,8 @@
     "missing",
     "mismatch",
     "extra",
+    "skipped_db",
+    "links_out",
     "meta_diff"
    ],
    "type": "object"

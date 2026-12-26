@@ -59,7 +59,7 @@
   "volatile": 14,
   "missing": 0,
   "mismatch": 0,
-  "extra": 0,
+  "extra": 0, "skipped_db": 0, "links_out": 0,
   "meta_diff": 0
  }
 }

@@ -50,6 +50,7 @@ type App struct {
 	askTwo map[string][2]int // 종이 확인: 물어본 묶음
 	web    *webUI
 	quit   chan struct{} // drc stop
+	unsaid bool          // 결과를 기록장에 쓰지 못한 적이 있다. 쓸 수 있을 때까지 아무것도 초록이 아니다
 }
 
 // Job 은 사람이 시켰거나 일정이 시킨 일 하나다. 한 번에 하나씩만 돈다.
@@ -58,6 +59,7 @@ type Job struct {
 	Kind   string    `json:"kind"` // backup, drill, restore, read_part
 	Item   string    `json:"item,omitempty"`
 	Store  string    `json:"store,omitempty"`
+	Snap   string    `json:"snapshot,omitempty"`
 	Step   string    `json:"step"`
 	Done   int64     `json:"done"`
 	Total  int64     `json:"total"`
@@ -182,14 +184,34 @@ func (a *App) load() error {
 			return fmt.Errorf("설정을 읽지 못했습니다: %w", err)
 		}
 	}
+	var broken error // 여는 쪽이 반만 쓴 마지막 줄을 먼저 치운다. 그다음에 읽는다
+	if a.ledger, broken = core.OpenLedger(a.path("ledger.jsonl")); broken != nil && !errors.Is(broken, core.ErrLedgerBroken) {
+		return broken
+	}
 	if a.evs, err = core.ReadLedger(a.path("ledger.jsonl")); err != nil {
 		return err
 	}
-	a.ledger, err = core.OpenLedger(a.path("ledger.jsonl"))
-	if errors.Is(err, core.ErrLedgerBroken) {
+	if broken != nil {
 		return nil // 화면은 연다. 판정은 모두 "모름"이 되고, 새 기록은 쓰지 않는다
 	}
-	return err
+	a.closeGap()
+	return nil
+}
+
+// closeGap 은 기록이 빠졌다는 사실을 기록장에 적는다. 적지 못하면 적을 수 있을 때까지 unsaid다.
+func (a *App) closeGap() {
+	why := a.ledger.Gap()
+	if a.unsaid {
+		why = core.GapLost
+	}
+	if why == "" {
+		return
+	}
+	e := core.Evidence{Check: &core.Check{Target: a.target.ID, What: "ledger", At: a.now(), Value: core.CheckValue{Reason: why}}}
+	if a.unsaid = a.ledger.Append(&e) != nil; !a.unsaid {
+		a.evs = append(a.evs, e)
+		a.ledger.CloseGap()
+	}
 }
 
 // change 는 설정을 고쳐서 확인한 다음 저장한다. 하나라도 어긋나면 아무것도 바뀌지 않는다.
@@ -256,7 +278,15 @@ func (a *App) Evidence() []core.Evidence {
 }
 
 // Verdict 는 저장해 둔 답이 아니라 언제나 증거에서 다시 계산한 답이다.
-func (a *App) Verdict() core.Verdict { return core.Judge(a.Target(), a.Evidence(), a.now()) }
+func (a *App) Verdict() core.Verdict {
+	evs := a.Evidence()
+	a.mu.Lock()
+	if a.unsaid {
+		evs = append(evs, core.Evidence{Bad: "결과를 기록장에 쓰지 못했습니다. 디스크의 빈자리와 상태 폴더의 권한을 확인하세요"})
+	}
+	a.mu.Unlock()
+	return core.Judge(a.Target(), evs, a.now())
+}
 
 func (a *App) record(e core.Evidence) error {
 	if a.ledger == nil {
@@ -264,8 +294,14 @@ func (a *App) record(e core.Evidence) error {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if err := a.ledger.Append(&e); err != nil {
-		return err
+	if a.unsaid {
+		a.closeGap()
+	}
+	err := a.ledger.Append(&e)
+	if err != nil { // 나쁜 결과였을 수도 있다. 다시 켜도 잊지 않게 표시를 남긴다
+		a.unsaid = true
+		a.ledger.MarkGap(core.GapLost)
+		return fmt.Errorf("결과를 기록장에 쓰지 못했습니다: %w", err)
 	}
 	a.evs = append(a.evs, e)
 	return nil
@@ -339,11 +375,24 @@ func real(p string) (string, error) {
 	}
 }
 
+// ownPart 는 지킬 폴더 안에 있는 노아의 상태 폴더다. 비밀과 시험 폴더가 있는 곳이라 언제나 뺀다.
+func (a *App) ownPart(src string) []string {
+	home, err := real(a.o.Dir)
+	if err != nil || !inside(home, src) {
+		return nil
+	}
+	rel, _ := filepath.Rel(src, home)
+	return []string{filepath.ToSlash(rel)}
+}
+
 // AddFolder 는 지킬 폴더를 하나 더한다.
 func (a *App) AddFolder(path, name string) (id string, err error) {
 	src, err := real(path)
 	if err != nil {
 		return "", err
+	}
+	if src != filepath.Clean(path) { // 링크가 나중에 다른 곳을 가리키면 엉뚱한 폴더를 지키게 된다
+		return "", fmt.Errorf("이 경로에는 링크가 들어 있습니다. 링크가 바뀌어도 노아는 따라가지 않으므로 진짜 경로를 골라 주세요: %s", src)
 	}
 	st, err := os.Stat(src)
 	if err != nil || !st.IsDir() {
@@ -363,10 +412,7 @@ func (a *App) AddFolder(path, name string) (id string, err error) {
 		if it.Name == "" {
 			it.Name = filepath.Base(src)
 		}
-		if inside(home, src) {
-			rel, _ := filepath.Rel(src, home) // 비밀과 시험 폴더가 있는 곳이라 뺀다. 화면에 뺀 것으로 보인다
-			it.Scope.Exclude = []string{filepath.ToSlash(rel)}
-		}
+		it.Scope.Exclude = a.ownPart(src) // 화면에 뺀 것으로 보인다
 		for _, o := range t.Items {
 			if o.Scope.Path == src {
 				return errors.New("이미 지키고 있는 폴더입니다")
@@ -390,7 +436,13 @@ func (a *App) SetItem(id string, name string, scope core.Scope, goal core.Goal, 
 			if it.ID != id {
 				continue
 			}
+			scope = tidy(scope)
 			scope.Path = it.Scope.Path
+			for _, own := range a.ownPart(scope.Path) { // 사람이 칸을 비워도 비밀이 사본에 들어가면 안 된다
+				if it.Kind == "folder" && !slices.Contains(scope.Exclude, own) {
+					scope.Exclude = append(scope.Exclude, own)
+				}
+			}
 			if err := checkScope(it.Kind, scope); err != nil {
 				return err
 			}
@@ -441,6 +493,9 @@ func (a *App) AddOffice(ctx context.Context, path string) (id string, err error)
 		}
 	}
 	if _, err := a.plat.LoadSecret(passwordName); err != nil {
+		if !errors.Is(err, os.ErrNotExist) { // 읽지 못하는 것과 없는 것은 다르다. 있던 암호를 덮으면 전의 사본을 영영 못 연다
+			return "", fmt.Errorf("전에 만든 자료 암호가 있는데 읽지 못했습니다. 덮어쓰지 않았습니다: %w", err)
+		}
 		if err := a.plat.SaveSecret(passwordName, []byte(paper.NewPassword())); err != nil {
 			return "", err
 		}

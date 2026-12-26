@@ -2,6 +2,7 @@ package manifest
 
 import (
 	"io/fs"
+	"os"
 	"syscall"
 )
 
@@ -11,4 +12,9 @@ func ctime(i fs.FileInfo) int64 {
 		return s.Ctim.Nano()
 	}
 	return 0
+}
+
+// openPlain 은 링크를 따라가지 않고, 파이프를 만나도 멈추지 않는다.
+func openPlain(p string) (*os.File, error) {
+	return os.OpenFile(p, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 }

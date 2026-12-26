@@ -27,6 +27,15 @@
   "value": {
    "additionalProperties": false,
    "properties": {
+    "back": {
+     "items": {
+      "type": "string"
+     },
+     "type": [
+      "array",
+      "null"
+     ]
+    },
     "bad": {
      "type": "integer"
     },
@@ -72,6 +81,15 @@
     "floor": {
      "format": "date-time",
      "type": "string"
+    },
+    "gone": {
+     "items": {
+      "type": "string"
+     },
+     "type": [
+      "array",
+      "null"
+     ]
     },
     "hidden": {
      "type": "integer"
@@ -139,7 +157,9 @@
     "heartbeat",
     "ack",
     "notify",
-    "mark"
+    "mark",
+    "present",
+    "ledger"
    ],
    "type": "string"
   }

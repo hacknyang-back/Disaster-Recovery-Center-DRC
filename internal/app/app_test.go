@@ -347,7 +347,7 @@ func TestKilledAnytime(t *testing.T) {
 	w.is(core.Due, "sudden_change") // 45개 가운데 40개가 새로 생겼다. 사람이 확인하기 전에는 초록이 아니다
 	runs := w.a.State().Runs
 	last := runs[len(runs)-1]
-	if w.a.mayPrune(nil, last) {
+	if w.a.mayPrune(last) {
 		t.Error("확인하지 않은 날에 옛 사본을 정리하려 한다")
 	}
 	if w.a.Ack(last.ID, " ") == nil || w.a.Ack(first.ID, "이사") == nil || w.a.Ack("r_none", "이사") == nil {
@@ -355,7 +355,7 @@ func TestKilledAnytime(t *testing.T) {
 	}
 	must(t, w.a.Ack(last.ID, "큰 자료를 옮겨 왔음"))
 	w.is(core.Proven, "")
-	if !w.a.mayPrune(nil, last) {
+	if !w.a.mayPrune(last) {
 		t.Error("확인했는데도 정리하지 않는다")
 	}
 }

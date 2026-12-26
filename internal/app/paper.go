@@ -76,7 +76,7 @@ func (a *App) MakePaper(store string) (html string, p paper.Paper, err error) {
 	for _, it := range t.Items {
 		p.Items = append(p.Items, paper.Item{ID: it.ID, Name: it.Label(), Kind: it.Kind, Rank: it.Rank})
 	}
-	code, err := qr.Encode(string(p.JSON()), qr.M)
+	code, err := encode(p)
 	if err != nil {
 		return "", p, err
 	}
@@ -87,6 +87,30 @@ func (a *App) MakePaper(store string) (html string, p paper.Paper, err error) {
 		return "", p, err
 	}
 	return b.String(), p, a.change(func(t *core.Target) error { t.PaperID = p.ID; return nil })
+}
+
+// encode 는 QR에 들어갈 만큼만 담는다. 항목 이름은 없어도 되살아나므로(저장소에 있는 것을 모두 되살린다) 넘치면 이름부터 줄인다.
+func encode(p paper.Paper) (*qr.Code, error) {
+	for {
+		c, err := qr.Encode(string(p.JSON()), qr.M)
+		if err == nil || len(p.Items) == 0 {
+			return c, err
+		}
+		p.Items = p.Items[:len(p.Items)/2]
+	}
+}
+
+// thisPaper 는 사람이 친 종이 번호의 끝 네 글자가 지금 효력이 있는 종이의 것인지 본다. 자료 암호는 새 종이에도 같으므로,
+// 이것을 묻지 않으면 옛 종이를 보고 쳐도 새 종이를 확인한 것이 된다.
+func (a *App) thisPaper(id string) error {
+	now, typed := a.Target().PaperID, strings.ToLower(strings.TrimSpace(id))
+	if now == "" {
+		return errors.New("복구 종이를 먼저 만드세요")
+	}
+	if len(typed) < 4 || !strings.HasSuffix(now, typed) {
+		return errors.New("종이 번호가 지금 쓰는 종이와 다릅니다. 옛 종이가 아닌지 보세요. 번호는 종이 위쪽 제목 아래에 있습니다")
+	}
+	return nil
 }
 
 // AskPaper 는 종이에서 보고 칠 묶음 둘을 고른다.
@@ -111,7 +135,10 @@ func (a *App) AskPaper() (x [2]int, err error) {
 }
 
 // ConfirmPaper 는 종이의 두 묶음이 맞는지 본다. 한 번 틀리면 다른 묶음을 다시 묻는다.
-func (a *App) ConfirmPaper(first, second string) error {
+func (a *App) ConfirmPaper(first, second, id string) error {
+	if err := a.thisPaper(id); err != nil {
+		return err
+	}
 	t := a.Target()
 	a.mu.Lock()
 	x, ok := a.askTwo[t.PaperID]
@@ -133,11 +160,11 @@ func (a *App) ConfirmPaper(first, second string) error {
 }
 
 // OpenByPaper 는 이 컴퓨터에 저장된 암호를 쓰지 않고, 사람이 종이를 보고 친 값만으로 저장소를 열어 본다.
-func (a *App) OpenByPaper(ctx context.Context, password, access, secret string) (n int, err error) {
-	t := a.Target()
-	if t.PaperID == "" {
-		return 0, errors.New("복구 종이를 먼저 만드세요")
+func (a *App) OpenByPaper(ctx context.Context, id, password, access, secret string) (n int, err error) {
+	if err := a.thisPaper(id); err != nil {
+		return 0, err
 	}
+	t := a.Target()
 	pw, err := paper.Read(password)
 	if err != nil {
 		return 0, err

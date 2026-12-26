@@ -21,6 +21,7 @@ type Cmd struct {
 	Stdin io.Reader
 	Out   io.Writer // 비우면 Result.Stdout에 모은다
 	Max   int64     // 모을 출력의 한도. 0이면 64MB
+	Write []string  // 비우지 않으면 여기에만 쓸 수 있다. 커널이 그런 울타리를 모르면 울타리 없이 켠다
 }
 
 type Result struct {
@@ -30,15 +31,36 @@ type Result struct {
 	Over   bool   // 출력이 한도를 넘었다. 그 출력은 믿지 않는다
 }
 
-var ErrNotAbsolute = errors.New("프로그램은 절대 경로로만 켭니다")
+var (
+	ErrNotAbsolute = errors.New("프로그램은 절대 경로로만 켭니다")
+	ErrNoFence     = errors.New("이 컴퓨터는 쓰기 울타리를 모릅니다")
+)
 
 // Run 은 끝날 때까지 기다린다. ctx가 끝나면 자식까지 멈춘다. err는 켜지 못했거나 멈춘 것이고, 종료 코드는 Result에 있다.
 func Run(ctx context.Context, c Cmd) (Result, error) {
 	if !filepath.IsAbs(c.Path) {
 		return Result{Code: -1}, ErrNotAbsolute
 	}
-	runtime.LockOSThread() // 부모가 죽으면 함께 죽게 하는 설정이 스레드에 묶인다
-	defer runtime.UnlockOSThread()
+	if len(c.Write) == 0 {
+		runtime.LockOSThread() // 부모가 죽으면 함께 죽게 하는 설정이 스레드에 묶인다
+		defer runtime.UnlockOSThread()
+		return run(ctx, c)
+	}
+	var r Result
+	var err error
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runtime.LockOSThread() // 풀지 않는다. 울타리를 친 스레드는 이 일이 끝나면 버려진다
+		if err = fence(c.Write); err == nil || errors.Is(err, ErrNoFence) {
+			r, err = run(ctx, c)
+		}
+	}()
+	<-done
+	return r, err
+}
+
+func run(ctx context.Context, c Cmd) (Result, error) {
 	if c.Max == 0 {
 		c.Max = 64 << 20
 	}

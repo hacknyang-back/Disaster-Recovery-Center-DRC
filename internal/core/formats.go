@@ -23,6 +23,7 @@ type ManifestEntry struct {
 	Type string `json:"t" enum:"f,d,l,s"` // 파일, 폴더, 링크, 특수 파일
 	Size int64  `json:"s,omitempty"`
 	Mod  int64  `json:"m,omitempty"` // 1970년부터의 나노초
+	Chg  int64  `json:"c,omitempty"` // 파일의 상태가 바뀐 시각(ctime). 사람이 되돌려 놓지 못한다. 모르면 0
 	Mode uint32 `json:"o,omitempty"`
 	Hash string `json:"h,omitempty"` // SHA-256. 링크면 가리키는 곳의 해시
 	Why  string `json:"w,omitempty" enum:"changing,unreadable,special,size_only,bad_name"`

@@ -19,7 +19,12 @@
 3. 떼어 놓은 칸의 프로그램은 일을 시작하기 전에 `Probe.Try()`로 막혀야 할 일을 정말 해 보고 `Proof`를 함께 돌려준다. 리눅스는 칸을 만드는 쪽이 이것을 한다
 4. 폴더 비교에 네트워크 끊기를 못 하면 기록에 `not_needed`라고 적는다(DESIGN 8.2). 원본에 쓸 수 없는지는 꼭 확인한다
 5. PC는 늘 켜져 있지 않다. 일정의 `always_on: false`는 약속에만 있고 **계산은 아직 없다.** "예정한 백업이 제때 돌았나"를 켜져 있던 시간으로 세는 일은 공통이라 `docs/windows/REQUESTS.md`에 부탁하면 리눅스 자리가 만든다
-6. `contracts/tests/expect_windows.json`을 실제에 맞게 고친다. 시험을 건너뛰지 않고 기대값을 적는다
+6. 리눅스에만 있는 안전장치 셋의 Windows 짝을 만든다. 지금은 빈 틀이라 **막아 주지 않는다**
+   - `internal/proc/fence_other.go`: 되살리는 엔진이 새 폴더 밖에 쓰지 못하게 하는 울타리. 없으면 `ErrNoFence`이고 사본 속 이름 확인만 남는다
+   - `internal/manifest/ctime_other.go`: 파일의 상태가 바뀐 시각(NTFS의 ChangeTime). 없으면 크기와 수정 시각을 그대로 두고 내용만 바꾼 파일을 놓친다
+   - 같은 파일의 `openPlain`: 보통 파일만, 링크를 따라가지 않고 연다
+   - 사본 속 이름의 확인(`internal/engine/kopia`의 `safeNames`)은 `/`만 본다. Windows의 `\`, `C:`, `CON`, 끝의 점과 빈칸도 봐야 한다
+7. `contracts/tests/expect_windows.json`을 실제에 맞게 고친다. 시험을 건너뛰지 않고 기대값을 적는다
 
 ## 리눅스에서 데어 본 것
 

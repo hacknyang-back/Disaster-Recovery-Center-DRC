@@ -53,7 +53,7 @@ func digest(t string) string { h := sha256.Sum256([]byte(t)); return hex.EncodeT
 // Serve 는 유닉스 소켓과 화면의 문을 연다. ui가 거짓이면 소켓만 연다.
 func (a *App) Serve(ctx context.Context, ui bool) error {
 	api := a.api()
-	own := &http.Server{Handler: api, ReadHeaderTimeout: 10 * time.Second}
+	own := server(api)
 	errs := make(chan error, 2)
 	go func() { errs <- own.Serve(a.lock) }()
 	servers := []*http.Server{own}
@@ -66,7 +66,7 @@ func (a *App) Serve(ctx context.Context, ui bool) error {
 		a.mu.Lock()
 		a.web = w
 		a.mu.Unlock()
-		pages := &http.Server{Handler: w.guard(api), ReadHeaderTimeout: 10 * time.Second}
+		pages := server(w.guard(api))
 		servers = append(servers, pages)
 		go func() { errs <- pages.Serve(l) }()
 	}
@@ -82,6 +82,11 @@ func (a *App) Serve(ctx context.Context, ui bool) error {
 		_ = s.Shutdown(stop)
 	}
 	return err
+}
+
+// server 는 천천히 말하거나 열어 두기만 하는 연결이 쌓이지 않게 한다. 받는 글은 모두 작다.
+func server(h http.Handler) *http.Server {
+	return &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 64 << 10}
 }
 
 func (w *webUI) take(m map[string]time.Time, t string, use bool) bool {
@@ -447,18 +452,18 @@ func (a *App) api() http.Handler {
 	})
 	on("POST /api/paper/ask", func(*http.Request) (any, error) { return a.AskPaper() })
 	on("POST /api/paper/confirm", func(r *http.Request) (any, error) {
-		var q struct{ First, Second string }
+		var q struct{ First, Second, ID string }
 		if err := body(r, &q); err != nil {
 			return nil, err
 		}
-		return ok, a.ConfirmPaper(q.First, q.Second)
+		return ok, a.ConfirmPaper(q.First, q.Second, q.ID)
 	})
 	on("POST /api/paper/open", func(r *http.Request) (any, error) {
-		var q struct{ Password, Access, Secret string }
+		var q struct{ ID, Password, Access, Secret string }
 		if err := body(r, &q); err != nil {
 			return nil, err
 		}
-		n, err := a.OpenByPaper(r.Context(), q.Password, q.Access, q.Secret)
+		n, err := a.OpenByPaper(r.Context(), q.ID, q.Password, q.Access, q.Secret)
 		return map[string]int{"copies": n}, err
 	})
 	on("POST /api/own/ticket", func(*http.Request) (any, error) { // 유닉스 소켓으로만 된다

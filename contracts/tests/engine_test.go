@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"math/rand"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -217,12 +218,20 @@ func TestC1ExcludeOnlyWhatWasAsked(t *testing.T) {
 			write(t, filepath.Join(src, filepath.FromSlash(f)), []byte(f))
 		}
 		_, s := openNew(t, e)
-		snap, err := s.Backup(ctx, engine.BackupSpec{ReadFrom: src, RecordAs: "/i_up", Exclude: []string{"cache", "data*"}}, nil)
+		skip, there := []string{"cache", "data*"}, map[string]bool{"cache/a": false, "data*/c": false, "sub/cache/b": true, "dataX/d": true, "keep": true}
+		if want(t).OddNames { // 끝의 빈칸을 잘라 읽는 엔진이 있다. 그러면 옆의 폴더가 말없이 빠진다
+			for f, in := range map[string]bool{"뒤 /e": false, "뒤/f": true, " 앞/g": false, "앞/h": true, "두  칸 /i": false, "두  칸/j": true} {
+				write(t, filepath.Join(src, filepath.FromSlash(f)), []byte(f))
+				there[f] = in
+			}
+			skip = append(skip, "뒤 ", " 앞", "두  칸 ")
+		}
+		snap, err := s.Backup(ctx, engine.BackupSpec{ReadFrom: src, RecordAs: "/i_up", Exclude: skip}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		out, _ := restore(t, s, snap.ID)
-		for f, there := range map[string]bool{"cache/a": false, "data*/c": false, "sub/cache/b": true, "dataX/d": true, "keep": true} {
+		for f, there := range there {
 			if _, err := os.Stat(filepath.Join(out, filepath.FromSlash(f))); (err == nil) != there {
 				t.Errorf("%s: 있음=%v, 기대=%v", f, err == nil, there)
 			}
@@ -329,6 +338,37 @@ func TestC3OnlyIntoEmptyDir(t *testing.T) {
 			t.Error("빈 값에 되살렸다")
 		}
 	})
+}
+
+// 저장소 암호를 아는 사람이 "../" 이름을 넣어 둔 사본. 되살릴 폴더 밖에 아무것도 쓰지 않고 거절해야 한다.
+func TestC3NamesThatEscape(t *testing.T) {
+	bin := os.Getenv("DRC_TEST_KOPIA")
+	if bin == "" {
+		t.Skip("NOT RUN: DRC_TEST_KOPIA에 엔진의 경로를 적어야 한다")
+	}
+	e := kopia.Engine{Path: bin, TempDir: t.TempDir()}
+	r, s := openNew(t, e)
+	raw := func(in string, args ...string) {
+		x := exec.Command(bin, append([]string{"--config-file=" + filepath.Join(r.Path+"-c", "c"), "--no-use-keyring"}, args...)...)
+		x.Env, x.Stdin = []string{"HOME=" + r.Path + "-c", "KOPIA_PASSWORD=" + pass, "KOPIA_CHECK_FOR_UPDATES=false"}, strings.NewReader(in)
+		if out, err := x.CombinedOutput(); err != nil {
+			t.Fatalf("%v %s", err, out)
+		}
+	}
+	raw("", "repository", "connect", "filesystem", "--path="+r.Path)
+	raw("나쁜 것", "snapshot", "create", "/evil", "--stdin-file=../../victim")
+	all := must[[]engine.Snapshot](t)(s.List(ctx))
+	d := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(d, "a"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	into := must[engine.EmptyDir](t)(engine.NewEmptyDir(filepath.Join(d, "a", "b")))
+	if _, err := s.Restore(ctx, all[len(all)-1].ID, "", into, nil); !errors.Is(err, engine.ErrCorrupt) {
+		t.Errorf("거절해야 한다: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(d, "victim")); err == nil {
+		t.Error("되살릴 폴더 밖에 파일이 생겼다")
+	}
 }
 
 func TestC4ErrorNames(t *testing.T) {

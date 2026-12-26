@@ -18,7 +18,7 @@ import (
 
 // Drill 은 사본 하나를 시험 칸에 되살려 원본 기록과 견준다. snap을 비우면 가장 새 사본이다.
 func (a *App) Drill(item, store, snap string) *Job {
-	return a.enqueue(&Job{Kind: "drill", Item: item, Store: store, do: func(ctx context.Context, j *Job) (any, error) {
+	return a.enqueue(&Job{Kind: "drill", Item: item, Store: store, Snap: snap, do: func(ctx context.Context, j *Job) (any, error) {
 		it, err := a.item(item)
 		if err != nil {
 			return nil, err
@@ -195,8 +195,12 @@ func (a *App) pick(ctx context.Context, it core.Item, s core.Store, sec engine.S
 	if err != nil {
 		return 0, err
 	}
+	if err := a.present(s.ID, all); err != nil {
+		return 0, err
+	}
+	all = whole(all, it.ID)
 	for i := len(all) - 1; i >= 0; i-- {
-		if q := all[i]; q.Tags["item"] == it.ID && q.Tags["kind"] == "folder" && (d.From.Snapshot == "" || d.From.Snapshot == q.ID) {
+		if q := all[i]; d.From.Snapshot == "" || d.From.Snapshot == q.ID {
 			d.From.Snapshot, d.From.AsOf = q.ID, q.Start
 			return q.Bytes, nil
 		}

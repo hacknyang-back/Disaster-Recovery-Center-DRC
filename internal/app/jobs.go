@@ -14,7 +14,7 @@ func (a *App) enqueue(j *Job) *Job {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	for _, o := range a.jobs { // 같은 일이 이미 줄에 있으면 또 넣지 않는다
-		if o.Kind == j.Kind && o.Item == j.Item && o.Store == j.Store && j.Kind != "restore" {
+		if o.Kind == j.Kind && o.Item == j.Item && o.Store == j.Store && o.Snap == j.Snap && j.Kind != "restore" {
 			return o
 		}
 	}
@@ -143,6 +143,12 @@ func (a *App) plan() {
 	if err != nil {
 		return
 	}
+	var redrill []string // 근거가 사라져 다시 되살려 봐야 하는 항목
+	for _, c := range a.Verdict().Cells {
+		if c.Store == office.ID && slices.ContainsFunc(c.Reasons, func(r core.Reason) bool { return r.Code == "record_gap" || r.Code == "copy_gone" }) {
+			redrill = append(redrill, c.Item)
+		}
+	}
 	for _, it := range t.Items {
 		var last, okRun *core.Run
 		var drill *core.Drill
@@ -169,7 +175,7 @@ func (a *App) plan() {
 		// 처음 백업했거나, 범위를 바꿨거나, 되살려 본 지 오래됐으면 다시 되살려 본다
 		if okRun != nil && it.Kind == "folder" {
 			old := time.Duration(max(it.Tests.OfficeDays-3, 1)) * 24 * time.Hour
-			need := drill == nil || now.Sub(drill.End) > old || okRun.Scope != nil && !drill.Range.Same(*okRun.Scope)
+			need := drill == nil || slices.Contains(redrill, it.ID) || now.Sub(drill.End) > old || okRun.Scope != nil && !drill.Range.Same(*okRun.Scope)
 			if need && (drill == nil || now.Sub(drill.End) > time.Hour) {
 				a.Drill(it.ID, office.ID, "")
 			}
@@ -183,7 +189,11 @@ func (a *App) plan() {
 		}
 		backed = backed || e.Run != nil && e.Run.Snapshot != ""
 	}
-	if backed && (read == nil || now.Sub(read.At) > 24*time.Hour) {
+	again := 24 * time.Hour
+	if read != nil && read.Value.Reason != "" { // 읽지도 못했다. 외장 디스크를 다시 꽂았는지 곧 다시 본다
+		again = time.Hour
+	}
+	if backed && (read == nil || now.Sub(read.At) > again) {
 		a.ReadPart(office.ID)
 	}
 }

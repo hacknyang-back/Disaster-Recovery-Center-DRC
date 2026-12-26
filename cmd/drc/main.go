@@ -51,6 +51,21 @@ const help = `노아(DRC) %s — 되살려 보지 않은 백업은 초록이 아
 상태 폴더: %s (DRC_HOME으로 바꿀 수 있습니다)
 `
 
+// out1과 err1은 화면에 찍는 두 길이다. 파일 이름이나 엔진의 말에 든 제어 글자가 터미널을 조종하지 못하게 거른다.
+var out1, err1 = plain{os.Stdout}, plain{os.Stderr}
+
+type plain struct{ w io.Writer }
+
+func (p plain) Write(b []byte) (int, error) {
+	_, err := p.w.Write(bytes.Map(func(r rune) rune {
+		if r < 32 && r != '\n' && r != '\t' || r >= 0x7f && r < 0xa0 || r >= 0x202a && r <= 0x202e || r >= 0x2066 && r <= 0x2069 {
+			return '?'
+		}
+		return r
+	}, b))
+	return len(b), err
+}
+
 func main() {
 	local.Init()
 	proc.PrivateFiles()
@@ -63,9 +78,9 @@ func main() {
 	err := run(ctx, args[0], args[1:])
 	if err != nil {
 		text, detail, _ := strings.Cut(err.Error(), "\n")
-		fmt.Fprintln(os.Stderr, "안 됐습니다:", text)
+		fmt.Fprintln(err1, "안 됐습니다:", text)
 		if detail != "" {
-			fmt.Fprintln(os.Stderr, "자세히:", detail)
+			fmt.Fprintln(err1, "자세히:", detail)
 		}
 		off()
 		os.Exit(1)
@@ -76,10 +91,10 @@ func run(ctx context.Context, cmd string, args []string) error {
 	f := flag.NewFlagSet("drc "+cmd, flag.ContinueOnError)
 	switch cmd {
 	case "help", "-h", "--help":
-		fmt.Printf(help, app.Version, app.DefaultDir())
+		fmt.Fprintf(out1, help, app.Version, app.DefaultDir())
 		return nil
 	case "version", "--version":
-		fmt.Println(app.Version)
+		fmt.Fprintln(out1, app.Version)
 		return nil
 	case "agent":
 		return agent(ctx)
@@ -121,12 +136,12 @@ func run(ctx context.Context, cmd string, args []string) error {
 		if err := c.post(ctx, "/api/folder", map[string]string{"path": abs(arg(0)), "name": *name}, &id); err != nil {
 			return err
 		}
-		fmt.Println("지킬 것에 넣었습니다:", id.ID)
+		fmt.Fprintln(out1, "지킬 것에 넣었습니다:", id.ID)
 	case "keep":
 		if err := c.post(ctx, "/api/office", map[string]string{"path": abs(arg(0))}, &id); err != nil {
 			return err
 		}
-		fmt.Println("보관할 곳을 만들었습니다:", id.ID)
+		fmt.Fprintln(out1, "보관할 곳을 만들었습니다:", id.ID)
 	case "backup", "drill":
 		items, err := c.items(ctx, arg(0))
 		if err != nil {
@@ -148,7 +163,7 @@ func run(ctx context.Context, cmd string, args []string) error {
 			if err := c.get(ctx, "/api/copies?item="+url.QueryEscape(it.ID)+"&store="+url.QueryEscape(*store), &l); err != nil {
 				return err
 			}
-			fmt.Printf("%s (%s)\n", it.Label(), it.ID)
+			fmt.Fprintf(out1, "%s (%s)\n", it.Label(), it.ID)
 			for _, s := range l {
 				note := "되살려 보지 않음"
 				if !s.Tested.IsZero() {
@@ -157,7 +172,7 @@ func run(ctx context.Context, cmd string, args []string) error {
 				if s.Sudden {
 					note += " · 갑자기 많이 바뀐 날"
 				}
-				fmt.Printf("  %s  %s  파일 %d개  %s\n", s.ID, core.Stamp(s.AsOf), s.Files, note)
+				fmt.Fprintf(out1, "  %s  %s  파일 %d개  %s\n", s.ID, core.Stamp(s.AsOf), s.Files, note)
 			}
 		}
 	case "restore":
@@ -188,7 +203,7 @@ func run(ctx context.Context, cmd string, args []string) error {
 			_ = os.Remove(*out)
 			return err
 		}
-		fmt.Printf("복구 종이를 %s에 썼습니다. 암호가 들어 있습니다. 두 장 인쇄한 다음 이 파일을 지우세요.\n", *out)
+		fmt.Fprintf(out1, "복구 종이를 %s에 썼습니다. 암호가 들어 있습니다. 두 장 인쇄한 다음 이 파일을 지우세요.\n", *out)
 	default:
 		return fmt.Errorf("모르는 말입니다: %s. drc help를 치면 쓸 수 있는 말이 나옵니다", cmd)
 	}
@@ -217,7 +232,7 @@ func agent(ctx context.Context) error {
 	defer cancel()
 	done := make(chan struct{})
 	go func() { a.Run(ctx, true); close(done) }()
-	fmt.Println("노아가 켜졌습니다. 화면은 drc ui로 엽니다")
+	fmt.Fprintln(out1, "노아가 켜졌습니다. 화면은 drc ui로 엽니다")
 	err = a.Serve(ctx, true)
 	cancel()
 	<-done
@@ -257,10 +272,10 @@ func ui(ctx context.Context) error {
 	if err := c.post(ctx, "/api/own/ticket", nil, &u); err != nil {
 		return err
 	}
-	fmt.Println("브라우저에서 여세요(2분 안에 한 번만 쓸 수 있습니다):")
-	fmt.Println(" ", u.URL)
+	fmt.Fprintln(out1, "브라우저에서 여세요(2분 안에 한 번만 쓸 수 있습니다):")
+	fmt.Fprintln(out1, " ", u.URL)
 	if p, err := url.Parse(u.URL); err == nil {
-		fmt.Printf("멀리 있는 서버라면 내 PC에서 먼저: ssh -L %s:127.0.0.1:%s 서버\n", p.Port(), p.Port())
+		fmt.Fprintf(out1, "멀리 있는 서버라면 내 PC에서 먼저: ssh -L %s:127.0.0.1:%s 서버\n", p.Port(), p.Port())
 	}
 	return nil
 }
@@ -268,7 +283,7 @@ func ui(ctx context.Context) error {
 func stop(ctx context.Context) error {
 	c, err := dial(ctx)
 	if err != nil {
-		fmt.Println("켜져 있지 않습니다")
+		fmt.Fprintln(out1, "켜져 있지 않습니다")
 		return nil
 	}
 	var ok map[string]bool
@@ -277,7 +292,7 @@ func stop(ctx context.Context) error {
 	}
 	for range 300 {
 		if _, err := dial(ctx); err != nil {
-			fmt.Println("일꾼을 껐습니다")
+			fmt.Fprintln(out1, "일꾼을 껐습니다")
 			return nil
 		}
 		time.Sleep(100 * time.Millisecond)
@@ -387,13 +402,16 @@ func (c *client) job(ctx context.Context, path string, in any, label string) err
 		}
 		if s.Step != step && s.End.IsZero() {
 			step = s.Step
-			fmt.Printf("%s: %s\n", label, step)
+			fmt.Fprintf(out1, "%s: %s\n", label, step)
 		}
 		if s.End.IsZero() {
 			continue
 		}
 		if m, ok := s.Result.(map[string]any); ok && path == "/api/restore" {
-			fmt.Printf("%s: %v 에 되살렸습니다\n", label, m["path"])
+			fmt.Fprintf(out1, "%s: %v 에 되살렸습니다\n", label, m["path"])
+			if t, _ := m["text"].(string); t != "" && s.Error == "" {
+				fmt.Fprintf(out1, "%s: %s\n", label, t)
+			}
 		}
 		if s.Error != "" {
 			return errors.New(s.Error + "\n" + s.Detail)
@@ -419,12 +437,12 @@ func (c *client) status(ctx context.Context) error {
 	if err := c.get(ctx, "/api/state", &s); err != nil {
 		return err
 	}
-	fmt.Println("\n사무실이 통째로 사라져도 살릴 수 있나?  →", s.Verdict.Answer.Word)
+	fmt.Fprintln(out1, "\n사무실이 통째로 사라져도 살릴 수 있나?  →", s.Verdict.Answer.Word)
 	for _, r := range s.Verdict.Answer.Reasons {
-		fmt.Println("  ·", r)
+		fmt.Fprintln(out1, "  ·", r)
 	}
 	if len(s.Target.Items) > 0 {
-		fmt.Println("  지금 할 일:", s.Verdict.Answer.Next.Text)
+		fmt.Fprintln(out1, "  지금 할 일:", s.Verdict.Answer.Next.Text)
 	}
 	names := map[string]string{}
 	for _, it := range s.Target.Items {
@@ -435,29 +453,29 @@ func (c *client) status(ctx context.Context) error {
 		if v.Place == core.PlaceFar {
 			place = "다른 장소 사본"
 		}
-		fmt.Printf("\n%s (%s) · %s\n  %s\n", names[v.Item], v.Item, place, v.Word)
+		fmt.Fprintf(out1, "\n%s (%s) · %s\n  %s\n", names[v.Item], v.Item, place, v.Word)
 		for _, r := range v.Reasons {
-			fmt.Println("   -", r.Text, strings.Join(r.Names[:min(len(r.Names), 5)], ", "))
+			fmt.Fprintln(out1, "   -", r.Text, strings.Join(r.Names[:min(len(r.Names), 5)], ", "))
 		}
 		for _, d := range v.Declared {
-			fmt.Println("   ·", d)
+			fmt.Fprintln(out1, "   ·", d)
 		}
-		fmt.Println("  잃는 시간:", v.RPO.Text)
-		fmt.Println("  걸리는 시간:", v.RTO.Text)
+		fmt.Fprintln(out1, "  잃는 시간:", v.RPO.Text)
+		fmt.Fprintln(out1, "  걸리는 시간:", v.RTO.Text)
 	}
-	fmt.Println("\n복구 종이:", s.Verdict.Paper.Text)
+	fmt.Fprintln(out1, "\n복구 종이:", s.Verdict.Paper.Text)
 	for _, r := range s.Verdict.Alarms {
-		fmt.Println("경보:", r.Text)
+		fmt.Fprintln(out1, "경보:", r.Text)
 	}
 	return nil
 }
 
 // ask 는 표준 입력에서 한 줄을 받는다. 비밀이면 화면에 보이지 않게 한다.
 func ask(in *bufio.Reader, what string, secret bool) (string, error) {
-	fmt.Fprint(os.Stderr, what+": ")
+	fmt.Fprint(err1, what+": ")
 	if fd := int(os.Stdin.Fd()); secret && term.IsTerminal(fd) {
 		b, err := term.ReadPassword(fd)
-		fmt.Fprintln(os.Stderr)
+		fmt.Fprintln(err1)
 		return strings.TrimSpace(string(b)), err
 	}
 	s, err := in.ReadString('\n')
@@ -481,7 +499,7 @@ func rescueCmd(ctx context.Context, f *flag.FlagSet, args []string) error {
 	if err != nil {
 		return err
 	}
-	o := rescue.Options{Into: dst, Item: *item, Say: func(s string) { fmt.Println("·", s) }}
+	o := rescue.Options{Into: dst, Item: *item, Say: func(s string) { fmt.Fprintln(out1, "·", s) }}
 	if *before != "" {
 		if o.Before, err = time.ParseInLocation("2006-01-02 15:04", *before, core.KST); err != nil {
 			return errors.New("시각은 2026-12-25 03:00처럼 적어 주세요")
@@ -517,16 +535,16 @@ func rescueCmd(ctx context.Context, f *flag.FlagSet, args []string) error {
 		if !r.OK {
 			mark, bad = "확인 필요", bad+1
 		}
-		fmt.Printf("\n[%s] %s · %s 사본\n  %s\n  되살린 곳: %s\n  받기와 되살리기 %s, 비교하기 %s\n", mark, r.Name, core.Stamp(r.AsOf), r.Text, r.Path,
+		fmt.Fprintf(out1, "\n[%s] %s · %s 사본\n  %s\n  되살린 곳: %s\n  받기와 되살리기 %s, 비교하기 %s\n", mark, r.Name, core.Stamp(r.AsOf), r.Text, r.Path,
 			core.Span(time.Duration(r.Fetch*float64(time.Second))), core.Span(time.Duration(r.Compare*float64(time.Second))))
 		for _, n := range r.Files.Names {
-			fmt.Println("   -", n)
+			fmt.Fprintln(out1, "   -", n)
 		}
 	}
 	if err != nil {
 		return err
 	}
-	fmt.Printf("\n처음부터 끝까지 %s 걸렸습니다. 원래 자리로 옮기는 일은 직접 하세요. 이 폴더에는 풀린 자료가 있으니 다 쓰면 지우세요.\n", core.Span(time.Since(t0)))
+	fmt.Fprintf(out1, "\n처음부터 끝까지 %s 걸렸습니다. 원래 자리로 옮기는 일은 직접 하세요. 이 폴더에는 풀린 자료가 있으니 다 쓰면 지우세요.\n", core.Span(time.Since(t0)))
 	if bad > 0 {
 		return fmt.Errorf("%d개는 백업할 때의 기록과 같다고 말할 수 없습니다", bad)
 	}
@@ -547,7 +565,7 @@ func readPaper(file string) (p paper.Paper, err error) {
 		return paper.Parse(b)
 	}
 	in := bufio.NewReader(os.Stdin)
-	fmt.Fprintln(os.Stderr, "복구 종이를 보고 답해 주세요.")
+	fmt.Fprintln(err1, "복구 종이를 보고 답해 주세요.")
 	var at string
 	if at, err = ask(in, "2번의 폴더, 또는 주소(host:port)", false); err != nil {
 		return

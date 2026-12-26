@@ -13,7 +13,7 @@ code, pre { font: 9pt/1.5 "JetBrains Mono", Consolas, monospace; } pre { border:
 </style></head><body>
 <div class="top"><div>
 <h1>복구 종이</h1>
-<p><b>{{.P.Name}}</b> · {{stamp .P.Made}} (한국 시각)에 만듦<br><span class="small">종이 번호 {{.P.ID}}</span></p>
+<p><b>{{.P.Name}}</b> · {{stamp .P.Made}} (한국 시각)에 만듦<br><span class="small">종이 번호 <code>{{.P.ID}}</code> · 확인할 때 끝 네 글자를 칩니다</span></p>
 <p class="warn"><b>이 종이를 가진 사람은 백업한 자료를 모두 읽을 수 있습니다.</b> 두 장을 만들어 한 장은 다른 건물에 두세요. 사진을 찍거나 클라우드에 올리지 마세요. 잃어버렸으면 노아에서 종이를 새로 만들고 열쇠를 바꾸세요.</p>
 </div><img alt="종이에 적힌 값을 모두 담은 QR" src="{{.QR}}"></div>
 
@@ -35,11 +35,10 @@ code, pre { font: 9pt/1.5 "JetBrains Mono", Consolas, monospace; } pre { border:
 <li>노아가 가장 새 사본을 새 폴더에 되살리고, 백업할 때 적어 둔 기록과 하나씩 견줘 결과를 말합니다. 원래 자리로 옮기는 일은 사람이 합니다.</li></ol></section>
 
 <section><h2>4. 노아 없이 되살리기 (리눅스 64비트)</h2>
-<p class="small">노아가 없어져도 엔진(Kopia)만으로 꺼낼 수 있습니다. 한 줄씩 칩니다.</p>
+<p class="small">노아가 없어져도 엔진(Kopia)만으로 꺼낼 수 있습니다. <b>새 컴퓨터나 새로 만든 계정에서 하세요.</b> 여기서는 노아가 하던 이름 확인과 비교를 하지 않습니다. 빈 줄로 나뉜 덩어리마다 한 번에 칩니다. 앞의 것이 안 되면 다음으로 넘어가지 마세요.</p>
 <pre># 엔진을 받아 바뀌지 않았는지 확인합니다. "성공" 또는 "OK"가 나와야 합니다
-mkdir -p ~/noah && cd ~/noah
-curl -fLO {{.P.Engine.URL | sh}}
-echo '{{.P.Engine.Archive}}  '"$(basename {{.P.Engine.URL | sh}})" | sha256sum -c
+mkdir -m 700 ~/noah && cd ~/noah && curl -fLO {{.P.Engine.URL | sh}} &&
+echo '{{.P.Engine.Archive}}  '"$(basename {{.P.Engine.URL | sh}})" | sha256sum -c &&
 tar -xzf "$(basename {{.P.Engine.URL | sh}})" --strip-components=1
 
 # 암호는 화면에 보이지 않게 넣습니다
@@ -50,7 +49,7 @@ read -rsp '자료 암호 32글자: ' KOPIA_PASSWORD; export KOPIA_PASSWORD; echo
 {{end}}
 # 사본 목록을 보고 되살릴 것의 번호(k로 시작)를 새 폴더에 풉니다. 아래의 "들어 있는 것" 번호로 찾습니다
 ./kopia --config-file ~/noah/c snapshot list --all
-./kopia --config-file ~/noah/c snapshot restore 번호 ~/noah/restored
+./kopia --config-file ~/noah/c snapshot restore --no-overwrite-files --no-overwrite-directories --no-overwrite-symlinks 번호 ~/noah/restored
 
 # 끝나면 이 컴퓨터에 남은 열쇠를 지웁니다
 unset KOPIA_PASSWORD AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY; rm -f ~/noah/c*</pre></section>

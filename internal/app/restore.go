@@ -56,27 +56,17 @@ func (a *App) Copies(ctx context.Context, item, store string) (out []Copy, err e
 	if err != nil {
 		return nil, err
 	}
-	truth := map[string]bool{}
-	for _, q := range all {
-		if f := q.Tags["for"]; f != "" {
-			truth[f] = true
-		}
-	}
 	evs := a.Evidence()
-	for _, q := range all {
-		if q.Tags["item"] != it.ID || q.Tags["kind"] == "records" || !truth[q.ID] {
-			continue
-		}
+	for _, q := range whole(all, it.ID) {
+		var made *core.Run
 		c := Copy{ID: q.ID, AsOf: q.Start, Files: q.Files, Bytes: q.Bytes}
 		for _, e := range evs {
 			if r := e.Run; r != nil && r.Snapshot == q.ID && r.Job == "backup" {
+				made = r
 				c.AsOf, c.Files, c.Bytes, c.Sudden = r.AsOf, r.Files, r.Bytes, r.SuddenChange
 			}
 			if d := e.Drill; d != nil && d.From.Snapshot == q.ID && d.From.Store == s.ID {
-				c.Tested, c.Result = d.End, string(core.Proven)
-				if t := core.Truth(*d); len(t) > 0 {
-					c.Result = string(t[0].State)
-				}
+				c.Tested, c.Result = d.End, string(core.CopyState(*d, made))
 			}
 		}
 		out = append(out, c)
@@ -175,6 +165,8 @@ type Restored struct {
 	Files    core.FileCompare `json:"files"`
 	Missing  []string         `json:"missing,omitempty"`
 	Seconds  float64          `json:"seconds"`
+	OK       bool             `json:"ok"`
+	Text     string           `json:"text"`
 }
 
 // Restore 는 사본(또는 그 안의 폴더나 파일 하나)을 새 폴더에 되살린다. 어디에 덮을지 고르는 칸은 없다.
@@ -218,9 +210,10 @@ func (a *App) Restore(item, store, snap, sub, parent string) *Job {
 		if err != nil {
 			return Restored{Path: into.Path()}, err
 		}
-		r := Restored{into.Path(), snap, t.Head.AsOf, c, miss, time.Since(t0).Seconds()}
-		if c.Missing+c.Mismatch > 0 {
-			return r, fmt.Errorf("되살렸지만 원본 기록과 다른 파일이 %d개 있습니다", c.Missing+c.Mismatch)
+		r := Restored{Path: into.Path(), Snapshot: snap, AsOf: t.Head.AsOf, Files: c, Missing: miss, Seconds: time.Since(t0).Seconds()}
+		r.OK, r.Text = core.FilesText(c, miss, t.Head.Scope)
+		if c.Missing+c.Mismatch > 0 || len(miss) > 0 {
+			return r, errors.New("되살렸지만 " + r.Text)
 		}
 		return r, nil
 	}})
