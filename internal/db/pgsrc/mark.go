@@ -23,6 +23,7 @@ type view struct {
 	db   string
 	c    *pgsum.Conn // 순간을 붙잡고 세는 연결
 	hold *pgsum.Conn // 표를 미리 잠가 두는 연결. 잠그는 동안 순간이 흘러가지 않게 따로 둔다
+	held bool        // hold가 표를 잡고 있다. 못 잡았으면 다음에 꼭 다시 연다
 }
 
 // Mark 는 운영을 멈추지 않고 비교할 순간을 붙잡아 그 순간의 표를 모두 센다(DESIGN 6.3).
@@ -126,7 +127,8 @@ func passing(err error) bool {
 func (s Source) attempt(ctx context.Context, c *pgsum.Conn, vs []*view, wal, first string, relock bool) (*core.Mark, error) {
 	m := &core.Mark{Name: core.NewID("drc_m")}
 	for _, v := range vs {
-		if relock { // 가끔 놓았다가 다시 잡는다. 오래 잡고 있으면 구조를 바꾸려는 사람이 기다린다
+		if relock || !v.held { // 가끔 놓았다가 다시 잡는다. 오래 잡고 있으면 구조를 바꾸려는 사람이 기다린다
+			v.held = false
 			_ = v.hold.Exec(ctx, `rollback`)
 			if err := v.hold.Exec(ctx, `begin transaction read only`); err != nil {
 				return nil, err
@@ -136,6 +138,7 @@ func (s Source) attempt(ctx context.Context, c *pgsum.Conn, vs []*view, wal, fir
 			} else if err != nil {
 				return nil, err
 			}
+			v.held = true
 		}
 		_ = v.c.Exec(ctx, `rollback`)
 		if err := pgsum.Begin(ctx, v.c); err != nil {

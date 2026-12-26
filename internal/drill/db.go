@@ -155,11 +155,28 @@ func DB(ctx context.Context, in io.Reader) (r DBResult) {
 	if err != nil {
 		return fail(fmt.Errorf("%w: %v", pgroom.ErrStart, err))
 	}
+	opened := false
+	open := func() error { // 쓸 수 있게 연다. 원본에서 끝나지 않은 작업은 이때 취소된다
+		if opened {
+			return nil
+		}
+		c, err := start(pgroom.Goal{Name: goal.Name, Time: goal.Time, Open: true})
+		if err == nil {
+			opened = true
+			c.Close()
+		}
+		return err
+	}
 	for _, n := range names {
 		if exact[n] {
 			continue
 		}
 		s, err := p.Sum(ctx, n)
+		if pgsum.State(err) == "55P03" { // 원본에서 누가 표를 통째로 붙잡고 있던 순간이면, 그 잠금까지 되살아나 읽을 수 없다
+			if err = open(); err == nil {
+				s, err = p.Sum(ctx, n)
+			}
+		}
 		if err != nil {
 			return fail(fmt.Errorf("%s: %w", n, err))
 		}
@@ -182,11 +199,9 @@ func DB(ctx context.Context, in io.Reader) (r DBResult) {
 
 	if want := m.Server.Libc; want != j.Libc || want == "" { // 글자 정렬이 다르면 글자 색인이 틀어질 수 있다
 		r.DB.IndexCheck = "not_done"
-		c, err := start(pgroom.Goal{Name: goal.Name, Time: goal.Time, Open: true})
-		if err != nil {
+		if err := open(); err != nil {
 			return fail(err)
 		}
-		c.Close()
 		t := time.Now()
 		ok, said, err := p.Amcheck(ctx)
 		r.Compare += time.Since(t).Seconds()
@@ -200,11 +215,9 @@ func DB(ctx context.Context, in io.Reader) (r DBResult) {
 			r.Notes = append(r.Notes, said)
 		}
 	} else if j.Keep {
-		c, err := start(pgroom.Goal{Name: goal.Name, Time: goal.Time, Open: true})
-		if err != nil {
+		if err := open(); err != nil {
 			return fail(err)
 		}
-		c.Close()
 	}
 	if j.Keep {
 		if err := p.Leave(); err != nil {

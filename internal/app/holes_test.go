@@ -279,7 +279,9 @@ func TestOnlyWholeCopiesAreTested(t *testing.T) {
 		t.Errorf("끊긴 사본을 골랐다: %s %+v", d.Result, d.From)
 	}
 	w.is(core.Proven, "")
-	if r := w.rescue(); len(r) != 1 || !r[0].OK || r[0].Snapshot != good.Snapshot {
+	// 온전한 앞의 사본으로 되살리되, 더 새것을 쓰지 못했으니 "됨"이라고 하지 않고 그 까닭을 말한다
+	r := w.rescue()
+	if len(r) != 1 || r[0].OK || r[0].Snapshot != good.Snapshot || r[0].Files.HashEqual != r[0].Files.Total || !strings.Contains(r[0].Text, "끝까지 저장되지 않아 쓰지 않았습니다") {
 		t.Errorf("%+v", r)
 	}
 }

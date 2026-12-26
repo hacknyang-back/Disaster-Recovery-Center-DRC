@@ -13,20 +13,24 @@ import (
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/core"
 )
 
-// 비교할 순간을 하나도 얻지 못했으면, 되살아났어도 내용이 같은지는 모른다. 초록이 아니다.
+// 업무 DB에서 비교할 순간을 얻지 못했으면(다른 빈 DB는 얻었더라도), 되살아났어도 내용이 같은지는 모른다. 초록이 아니다.
 func TestNoMarkIsNotGreen(t *testing.T) {
 	was := markBudget
 	defer func() { markBudget = was }()
-	markBudget = 0
+	markBudget = 3 * time.Second
 	w := newDB(t)
-	r := w.backup()
-	if r.Marks != nil && r.Marks.Got > 0 {
-		t.Fatalf("기준점을 얻었다: %+v", r.Marks)
+	c0 := w.pg.Admin("shop") // 누가 표 하나를 통째로 붙잡고 있다
+	must(t, c0.Exec(ctx, `begin; lock table "주문" in access exclusive mode`))
+	j := w.wait(w.a.Backup(w.item))
+	c0.Close()
+	r, ok := j.Result.(core.Run)
+	if j.Error != "" || !ok {
+		t.Fatalf("셀 수 없다고 백업까지 실패했다: %s %s", j.Error, j.Detail)
 	}
 	d := w.drill()
 	c := w.cell()
-	if d.DB == nil || d.DB.Mark == "exact" || d.Result == core.ResOK || c.State == core.Proven || c.Proven != nil {
-		t.Fatalf("견주지 못했는데 초록이다: %s %+v %s", d.Result, d.DB, c.State)
+	if d.DB == nil || d.Result != core.ResPartial || c.State == core.Proven || c.Proven != nil {
+		t.Fatalf("견주지 못했는데 초록이거나, 까닭이 다르다: %s %+v %s %+v / 백업 %+v", d.Result, d.DB, c.State, d.Problems, r)
 	}
 	t.Logf("%s %s %+v", d.Result, c.State, c.Reasons)
 }
