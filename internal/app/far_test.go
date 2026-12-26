@@ -3,8 +3,11 @@
 package app
 
 import (
+	"html"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -107,6 +110,9 @@ func TestFarPlace(t *testing.T) {
 
 	// 올리는 열쇠와 정리 열쇠를 훔쳐 모두 덮고 숨긴다
 	time.Sleep(1100 * time.Millisecond)
+	page, sheet, err := w.a.MakePaper("")
+	must(t, err)
+	time.Sleep(1100 * time.Millisecond)
 	before := time.Now()
 	time.Sleep(1100 * time.Millisecond)
 	srv.Wreck(farPrefix)
@@ -127,6 +133,22 @@ func TestFarPlace(t *testing.T) {
 		t.Fatalf("공격 전으로 열지 못했다: %+v", d)
 	}
 	t.Logf("공격 전으로 연 뒤: %+v", w.farCell())
+
+	// 노아 없이 종이의 명령만으로도 같은 일이 된다. 그냥 열면 안 열리고, 종이를 만든 때로 열면 사본이 보인다
+	home := t.TempDir()
+	must(t, os.Mkdir(filepath.Join(home, "noah"), 0o700))
+	must(t, os.Symlink(os.Getenv("DRC_TEST_KOPIA"), filepath.Join(home, "noah", "kopia")))
+	m := regexp.MustCompile(`(?s)<pre class="sh" id="open">(.*?)\nsee</pre>.*<pre class="sh" id="back">(see [^<]*)</pre>`).FindStringSubmatch(page)
+	if m == nil {
+		t.Fatal("종이에 여는 명령이 없다")
+	}
+	for cmd, works := range map[string]bool{"see": false, html.UnescapeString(m[2]): true} {
+		c := exec.Command("bash", "-c", html.UnescapeString(m[1])+"\n"+cmd)
+		c.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin", "KOPIA_PASSWORD=" + sheet.Password, "AWS_ACCESS_KEY_ID=" + sheet.AccessKey, "AWS_SECRET_ACCESS_KEY=" + sheet.SecretKey}
+		if out, err := c.CombinedOutput(); (err == nil) != works || works != strings.Contains(string(out), "/"+w.item) {
+			t.Errorf("%s: %v\n%s", cmd, err, out)
+		}
+	}
 }
 
 // 사무실 저장소가 망가지면 다른 장소로 보내지 않고, 다른 장소의 사본은 그대로다.
