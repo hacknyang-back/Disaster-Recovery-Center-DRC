@@ -349,7 +349,9 @@ func each(ctx context.Context, todo []int, do func(int)) error {
 
 // Settle 은 엔진이 끝난 뒤 원본을 다시 훑는다. 그사이 바뀌거나 생기거나 없어진 것은 "바뀌는 중"으로 옮긴다.
 // 이 확인을 빠뜨리면 멀쩡한 사본이 "내용이 다름"으로 빨갛게 나온다.
-func (t *Table) Settle(root string, live []string) error {
+func (t *Table) Settle(ctx context.Context, root string, live []string) error {
+	// 메모리에 붙여 쓰는 프로그램은 잇따라 써도 시각이 한 번만 바뀐다. 백업하기 바로 전에 쓴 파일은 시각을 믿지 않고 한 번 더 읽는다
+	fresh, again := t.Head.AsOf.Add(-2*time.Minute).UnixNano(), []int{}
 	at := make(map[string]int, len(t.Entries))
 	for i, e := range t.Entries {
 		at[Name(e)] = i
@@ -377,12 +379,26 @@ func (t *Table) Settle(root string, live []string) error {
 			t.Entries = append(t.Entries, e)
 			return
 		}
-		if o := &t.Entries[k]; !o.Vol && (o.Why == "" || o.Why == WhyUnreadable) &&
-			(o.Type != e.Type || o.Size != e.Size || o.Mod != e.Mod || o.Type != "d" && t.ctime[rel] != ctime(i)) && o.Why == "" {
-			o.Hash, o.Why = "", WhyChanging
+		o := &t.Entries[k]
+		if o.Type != e.Type || o.Size != e.Size || o.Mod != e.Mod || o.Type != "d" && t.ctime[rel] != ctime(i) {
+			// 엔진이 담은 것은 이 시각의 파일이다. 앞의 시각을 적어 두면, 그 뒤에 시각이 안 바뀌게 쓴 것을 다음 백업이 알아채지 못한다
+			o.Type, o.Size, o.Mod, o.Chg = e.Type, e.Size, e.Mod, e.Chg
+			if o.Vol = o.Vol && e.Type != "d"; !o.Vol && o.Why == "" {
+				o.Hash, o.Why = "", WhyChanging
+			}
+		} else if o.Type == "f" && o.Hash != "" && e.Chg > fresh {
+			again = append(again, k)
 		}
 	}, func(string) {})
 	if err != nil {
+		return err
+	}
+	if err := each(ctx, again, func(k int) {
+		o := &t.Entries[k]
+		if h, err := hashFile(ctx, filepath.Join(root, filepath.FromSlash(Name(*o)))); err != nil || h != o.Hash {
+			o.Hash, o.Why = "", WhyChanging
+		}
+	}); err != nil {
 		return err
 	}
 	left := t.Entries[:0:0]
