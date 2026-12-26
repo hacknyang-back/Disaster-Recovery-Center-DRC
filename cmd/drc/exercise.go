@@ -144,7 +144,7 @@ func showExercise(s app.State) {
 		if p.GoalMin > 0 {
 			took += fmt.Sprintf(" (목표 %d분)", p.GoalMin)
 		}
-		fmt.Fprintf(out1, "  [%s] %s  %s  %s\n", map[string]string{"waiting": "    ", "doing": "지금", "done": "끝남", "failed": "실패", "skipped": "뺐음"}[l.State], p.ID, p.Title, took)
+		fmt.Fprintf(out1, "  [%s] %s  %s  %s\n", map[string]string{"waiting": "    ", "doing": "지금", "done": "끝남", "failed": "실패", "skipped": "건너뜀"}[l.State], p.ID, p.Title, took)
 		if l.Note != "" {
 			fmt.Fprintln(out1, "         ", l.Note)
 		}
