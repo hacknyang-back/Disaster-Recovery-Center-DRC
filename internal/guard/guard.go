@@ -19,12 +19,11 @@ import (
 )
 
 const (
-	low  = 15       // 빈자리가 이 %보다 적으면 위험하다
 	held = 64 << 20 // 슬롯이 이만큼도 붙들고 있지 않으면 디스크가 찬 것은 우리 탓이 아니다. 지워도 비지 않으니 백업만 끊긴다
 )
 
-// free 는 DB 데이터가 있는 디스크의 빈자리(%)다. 변경 기록이 다른 디스크에 있으면 둘 가운데 적은 쪽이다.
-func free(data string) (pct int, err error) {
+// free 는 DB 데이터가 있는 디스크의 빈자리(%)와, 그것이 위험한 만큼인지다. 변경 기록이 다른 디스크에 있으면 둘 가운데 적은 쪽이다.
+func free(data string) (pct int, low bool, err error) {
 	pct = 101
 	for _, p := range []string{data, filepath.Join(data, "pg_wal")} {
 		var s syscall.Statfs_t
@@ -32,12 +31,13 @@ func free(data string) (pct int, err error) {
 			err = errors.Join(err, e)
 		} else if s.Blocks > 0 {
 			pct = min(pct, int(s.Bavail*100/s.Blocks))
+			low = low || int64(s.Bavail)*s.Bsize < core.DiskFloor(int64(s.Blocks)*s.Bsize, true)
 		}
 	}
 	if pct > 100 {
-		return 0, err
+		return 0, false, err
 	}
-	return pct, nil
+	return pct, low, nil
 }
 
 // Look 은 한 번 보고, 위험하면 우리 슬롯을 지운다. 지운 항목의 번호를 준다. 저장소와 기록에는 손대지 않는다.
@@ -57,12 +57,12 @@ func Look(ctx context.Context, home string, plat platform.Platform, say func(str
 		if it.DB == nil || it.DB.DataDir == "" { // 다른 컴퓨터의 DB는 디스크를 볼 수 없다. 그쪽은 max_slot_wal_keep_size가 지킨다
 			continue
 		}
-		pct, e := free(it.DB.DataDir)
+		pct, low, e := free(it.DB.DataDir)
 		if e != nil {
 			err = errors.Join(err, fmt.Errorf("%s: DB 디스크의 빈자리를 보지 못했습니다: %w", it.Label(), e))
 			continue
 		}
-		if pct >= low {
+		if !low {
 			continue
 		}
 		pw, e := plat.LoadSecret(pgsrc.SecretName(it.ID))

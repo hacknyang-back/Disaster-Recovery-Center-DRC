@@ -240,7 +240,11 @@ func (a *App) State() State {
 			s.Next[it.ID] = n.UTC().Format(time.RFC3339)
 		}
 		for _, o := range t.Stores {
-			if o.Kind == "folder" && it.Scope.Path != "" && a.plat.SameDisk(it.Scope.Path, o.Path) == "yes" {
+			p := it.Scope.Path
+			if it.DB != nil {
+				p = it.DB.DataDir
+			}
+			if o.Kind == "folder" && p != "" && a.plat.SameDisk(p, o.Path) == "yes" {
 				s.SameDisk[o.ID] = "yes"
 			}
 		}

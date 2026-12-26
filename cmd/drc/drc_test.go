@@ -274,6 +274,50 @@ func TestPaperAloneIsEnough(t *testing.T) {
 	})
 }
 
+// 옛 버전이 만든 DB의 사본을 지금 버전이 되살린다. 견준 결과만 믿지 않고, 켜서 만들 때 적어 둔 답과 다시 맞춰 본다.
+func TestOldDatabaseSamples(t *testing.T) {
+	all, _ := filepath.Glob("../../contracts/samples/*/db/paper.txt")
+	pg := os.Getenv("DRC_TEST_PG")
+	if len(all) == 0 || pg == "" {
+		t.Skip("DB 표본이나 PostgreSQL이 없다")
+	}
+	k := build(t)
+	for _, p := range all {
+		d := filepath.Dir(p)
+		t.Run(filepath.Base(filepath.Dir(d)), func(t *testing.T) {
+			repo, into := filepath.Join(t.TempDir(), "repo"), filepath.Join(t.TempDir(), "out")
+			if err := os.CopyFS(repo, os.DirFS(filepath.Join(d, "repo"))); err != nil {
+				t.Fatal(err)
+			}
+			pw, _ := os.ReadFile(p)
+			out, err := k.try(repo+"\n"+string(pw), "rescue", "--into", into, "--pg", pg)
+			if err != nil {
+				t.Fatalf("%v\n%s", err, out)
+			}
+			at, _ := filepath.Glob(filepath.Join(into, "*", "data"))
+			if len(at) != 1 {
+				t.Fatalf("%v\n%s", at, out)
+			}
+			s, err := os.MkdirTemp("", "s")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer os.RemoveAll(s)
+			if b, err := exec.Command(filepath.Join(pg, "pg_ctl"), "-D", at[0], "-l", filepath.Join(s, "log"), "-o", "-c unix_socket_directories="+s, "-w", "start").CombinedOutput(); err != nil {
+				t.Fatalf("%v %s", err, b)
+			}
+			defer exec.Command(filepath.Join(pg, "pg_ctl"), "-D", at[0], "-m", "immediate", "-w", "stop").Run()
+			c := exec.Command(filepath.Join(pg, "psql"), "-XAtq", "-h", s, "-U", "postgres", "-d", "shop")
+			c.Env = append(os.Environ(), "PGPASSWORD=sample-root")
+			c.Stdin = strings.NewReader(`select count(*), sum("금액"), md5(string_agg(o::text, ',' order by id)) from "주문" o; select count(*) from dup`)
+			got, err := c.CombinedOutput()
+			if want, _ := os.ReadFile(filepath.Join(d, "want.txt")); err != nil || string(got) != string(want) {
+				t.Fatalf("%v 되살린 것 %s, 만들 때 %s", err, got, want)
+			}
+		})
+	}
+}
+
 // 옛 버전이 만든 사본을 지금 버전이 열고 되살린다.
 func TestOldSamples(t *testing.T) {
 	all, _ := filepath.Glob("../../contracts/samples/*/paper.txt")

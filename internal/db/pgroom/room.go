@@ -187,7 +187,11 @@ func (r *Room) write(name, text string) error {
 	return os.WriteFile(filepath.Join(r.run, name), []byte(text), 0o600)
 }
 
-func quote(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
+// quote 는 설정 파일에 적을 글이다. 저장소에서 온 이름이 줄을 바꿔 다른 설정을 적지 못하게 한다.
+func quote(s string) string {
+	s = strings.NewReplacer("\\", "\\\\", "\n", "", "\r", "", "\x00", "").Replace(s)
+	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
+}
 
 // Goal 은 어디까지 되살릴지다. 하나만 적는다.
 type Goal struct {

@@ -1,6 +1,9 @@
 package core
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // ManifestHead 는 원본 기록표의 첫 줄이다. 그 뒤로 파일마다 ManifestEntry가 한 줄씩 온다.
 // 백업할 때 정해 둔 범위가 여기에 적히므로, 시험이 끝난 뒤에 범위를 바꿔도 그 시험의 결과는 바뀌지 않는다.
@@ -117,18 +120,22 @@ func (m Marks) Largest() map[string]DBSum {
 	return out
 }
 
-// Missing 은 꼭 있어야 하는데 없거나 빈 표다. 기준점을 얻지 못한 DB의 것은 알 수 없으므로 없는 것으로 센다.
+// Missing 은 꼭 있어야 하는데 없거나 빈 표다. 이번에 세지 못한 것은 없다고 하지 않는다. 견주지 못한 것이 있으므로 어차피 초록은 아니다.
 func (m Marks) Missing() (out []string) {
-	have := map[string]bool{}
+	have, dark := map[string]bool{}, map[string]bool{}
+	for _, d := range m.NoMark {
+		dark[d] = true
+	}
 	for _, d := range m.Largest() {
 		for _, t := range d.Tables {
-			if t.Rows > 0 || t.Why == "volatile" {
+			if t.Rows > 0 || t.Why != "" {
 				have[t.Name], have[d.Name+"."+t.Name] = true, true
 			}
 		}
 	}
 	for _, x := range m.Scope.Must {
-		if !have[x] {
+		db, _, _ := strings.Cut(x, ".")
+		if !have[x] && !dark[db] && (len(dark) == 0 || strings.Count(x, ".") > 1) { // DB 이름 없이 적은 표는 못 센 DB에 있을 수 있다
 			out = append(out, x)
 		}
 	}

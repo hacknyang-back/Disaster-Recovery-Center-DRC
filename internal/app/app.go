@@ -55,6 +55,7 @@ type App struct {
 	die    context.CancelFunc
 	logs   sync.Mutex           // 변경 기록을 담거나 치우는 일은 한 번에 하나
 	recv   map[string]*receiver // DB마다 변경 기록 받기
+	heavy  int                  // 디스크를 많이 쓰는 일이 몇 개 도는지
 	fresh  map[string]core.Run  // 기록장에 아직 적지 않은 가장 새 변경 기록 사본
 	making sync.Mutex           // 보관할 곳을 만들거나 바꾸는 일은 한 번에 하나
 	tried  map[string]time.Time // 때가 돼서 스스로 백업한 마지막 때. 기록장에 못 적을 때만 본다

@@ -21,6 +21,8 @@ import (
 var ErrBusy = errors.New("비교할 수 있는 기준점을 얻지 못했습니다")
 
 // errYield 는 우리 때문에 운영의 작업이 기다려서 곧바로 손을 뗀 것이다. 조금 뒤에 다시 해 볼 수 있다.
+var errFull = fmt.Errorf("%w: DB에 남은 연결 자리가 없습니다", ErrBusy)
+
 var errYield = fmt.Errorf("%w: 운영의 작업이 기다려서 그만뒀습니다", ErrBusy)
 
 func b2i(b bool) int {
@@ -128,7 +130,7 @@ func (s Source) Mark(ctx context.Context, wal string, volatile []string, budget 
 			if !whole {
 				none = append(none, g...)
 			}
-			if !errors.Is(e, ErrBusy) && len(try.Why) < 5 {
+			if (!errors.Is(e, ErrBusy) || errors.Is(e, errFull)) && len(try.Why) < 5 {
 				try.Why = append(try.Why, fmt.Sprintf("%.300s", strings.Join(g, ", ")+": "+e.Error()))
 			}
 			continue
@@ -144,7 +146,7 @@ func (s Source) Mark(ctx context.Context, wal string, volatile []string, budget 
 func (s Source) group(ctx context.Context, wal, first string, names, volatile []string, budget time.Duration, step func(string)) (m *core.Mark, tried int, err error) {
 	defer func() {
 		if k := pgsum.State(err); k == "53300" { // 연결 자리가 없다. 업무가 먼저다
-			err = fmt.Errorf("%w: DB에 남은 연결 자리가 없습니다", ErrBusy)
+			err = errFull
 		}
 	}()
 	c, err := s.dial(ctx, home)
