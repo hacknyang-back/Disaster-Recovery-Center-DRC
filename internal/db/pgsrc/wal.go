@@ -1,6 +1,7 @@
 package pgsrc
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -94,13 +95,14 @@ func (s Source) Relieve(ctx context.Context, atLeast int64) (freed int64, err er
 // Receive 는 변경 기록을 dir에 계속 받는다. ctx가 끝나거나 끊길 때까지 돌아오지 않는다.
 // 받는 대로 디스크에 쓰고 서버에 알리므로, 서버는 우리가 받은 것까지만 버린다.
 func (s Source) Receive(ctx context.Context, dir string) error {
-	r, err := proc.Run(ctx, proc.Cmd{Path: filepath.Join(s.BinDir, "pg_receivewal"), Env: s.env(), Dir: dir,
+	r, err := proc.Run(ctx, proc.Cmd{Path: filepath.Join(s.BinDir, "pg_receivewal"), Env: s.env(), Dir: dir, Write: []string{dir},
 		Args: append(s.at(), "--directory="+dir, "--slot="+s.Slot, "--synchronous", "--no-loop", "--status-interval=5")})
 	if err != nil {
 		return err
 	}
 	switch {
 	case strings.Contains(r.Stderr, "has already been removed"), strings.Contains(r.Stderr, "can no longer"), strings.Contains(r.Stderr, "was invalidated"),
+		strings.Contains(r.Stderr, "is ahead of the WAL flush position"), // 서버가 옛 모습으로 되돌아갔다(VM 되돌리기). 이어 붙이면 앞뒤가 다른 기록이 된다
 		strings.Contains(r.Stderr, "replication slot") && strings.Contains(r.Stderr, "does not exist"):
 		return fmt.Errorf("%w\n%s", ErrLogBroken, r.Stderr)
 	}
@@ -129,7 +131,13 @@ func (s Source) Stamp(ctx context.Context, name string, wait time.Duration) (h c
 		return h, err
 	}
 	h.LSN, h.At = lsn.String(), at
-	return h, s.arrived(ctx, c, lsn, wait)
+	// 이름표를 하나 더 남긴다. 첫 이름표와 이것 사이에 우리가 끝낸 작업이 들어 있어야, 한가한 DB도 h.At 앞의 시각에서 멈출 수 있다
+	end, _, err := stamp(ctx, c, name+"_end")
+	if err != nil {
+		return h, err
+	}
+	h.End = end.String()
+	return h, s.arrived(ctx, c, end, wait)
 }
 
 // stamp 는 이름표를 남기고 곧바로 디스크에 쓰게 한다. 이름표만으로는 한가한 DB에서 몇 초 동안 나가지 않는다.
@@ -145,8 +153,73 @@ func stamp(ctx context.Context, c *pgsum.Conn, name string) (l pgsum.LSN, at tim
 	return
 }
 
+// Now 는 지금의 자리와 서버의 시각이다.
+func (s Source) Now(ctx context.Context) (l pgsum.LSN, at time.Time, err error) {
+	c, err := s.dial(ctx, home)
+	if err != nil {
+		return
+	}
+	defer c.Close()
+	r, err := c.Rows(ctx, `select pg_current_wal_lsn()::text, (extract(epoch from clock_timestamp())*1000)::bigint::text`)
+	if err != nil || len(r) != 1 {
+		return 0, at, errors.Join(err, errors.New("서버의 시각을 읽지 못했습니다"))
+	}
+	ms, err := strconv.ParseInt(r[0][1], 10, 64)
+	if err != nil {
+		return
+	}
+	l, err = pgsum.ParseLSN(r[0][0])
+	return l, time.UnixMilli(ms).UTC(), err
+}
+
+// Linked 는 받아 둔 변경 기록(dir)이 전에 담은 끝(last)에서 지금의 끝(h)까지 한 줄로 이어지는지 PostgreSQL의 도구로 읽어 본다.
+// 서버가 옛 모습으로 되돌아간 뒤 자리가 다시 앞질러 가면, 조각의 이름은 이어지지만 내용은 다른 역사다. 그러면 전에 남긴 이름표가 없다.
+func (s Source) Linked(ctx context.Context, dir string, last, h core.LogHead) error {
+	if last.Name == "" {
+		return nil
+	}
+	a, e1 := pgsum.ParseLSN(last.LSN)
+	b, e2 := pgsum.ParseLSN(h.End)
+	if e1 != nil || e2 != nil {
+		return errors.Join(e1, e2)
+	}
+	if b < a {
+		return fmt.Errorf("%w\n서버가 전보다 앞의 자리로 돌아갔습니다", ErrLogBroken)
+	}
+	d, tli, err := plain(dir)
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(d)
+	find := &finder{want: []string{"RESTORE_POINT " + last.Name + "\n", "RESTORE_POINT " + h.Name + "\n"}}
+	r, err := proc.Run(ctx, proc.Cmd{Path: filepath.Join(s.BinDir, "pg_waldump"), Env: []string{"LC_ALL=C"}, Out: find,
+		Args: []string{"--path=" + d, "--timeline=" + tli, "--start=" + ((a - 1) &^ (1<<20 - 1)).String(), "--end=" + b.String(), "--rmgr=XLOG"}})
+	if err != nil {
+		return err
+	}
+	if r.Code != 0 || !find.all() {
+		return fmt.Errorf("%w\n전에 담은 곳에서 이어지지 않습니다. %.500s", ErrLogBroken, r.Stderr)
+	}
+	return nil
+}
+
+// finder 는 흘러가는 글에서 정해 둔 말이 모두 나왔는지만 본다. 바쁜 DB의 출력은 모으기에는 크다.
+type finder struct {
+	want []string
+	tail []byte
+}
+
+func (f *finder) Write(p []byte) (int, error) {
+	b := append(f.tail, p...)
+	f.want = slices.DeleteFunc(f.want, func(w string) bool { return bytes.Contains(b, []byte(w)) })
+	f.tail = slices.Clone(b[max(0, len(b)-300):])
+	return len(p), nil
+}
+
+func (f *finder) all() bool { return len(f.want) == 0 }
+
 func push(ctx context.Context, c *pgsum.Conn) (time.Time, error) {
-	v, err := c.One(ctx, `select (extract(epoch from clock_timestamp())*1000)::bigint::text from (select pg_current_xact_id()) x`) // 번호를 받은 작업이 끝나면 그 앞의 기록이 모두 나간다
+	v, err := c.One(ctx, `select (extract(epoch from clock_timestamp())*1000)::bigint::text, pg_current_xact_id()::text`) // 번호를 받은 작업이 끝나면 그 앞의 기록이 모두 나간다. 번호를 답에 넣지 않으면 쓰지 않는 값이라며 받지 않고 넘어간다
 	if err != nil {
 		return time.Time{}, err
 	}

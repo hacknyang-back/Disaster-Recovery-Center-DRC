@@ -140,7 +140,7 @@ func (w *world) queued() (out []string) {
 // settle 은 일정이 넣은 일이 다 끝날 때까지 기다린다.
 func (w *world) settle() {
 	w.t.Helper()
-	for range 600 {
+	for range 3600 { // 바쁜 컴퓨터에서는 DB를 켜고 끄는 데만 1분이 넘기도 한다
 		if len(w.queued()) == 0 {
 			return
 		}

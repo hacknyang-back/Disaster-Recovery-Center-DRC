@@ -16,10 +16,12 @@ import (
 // 줄은 글이 아니라 DB의 이진 모양(record_send)으로 읽는다. 시간대나 날짜 모양의 설정이 달라도 값이 같다.
 const (
 	total = `count(*)::text||' '||coalesce(sum(('x'||encode(substring(h,1,8),'hex'))::bit(64)::bigint),0)::text||' '||coalesce(sum(('x'||encode(substring(h,9,8),'hex'))::bit(64)::bigint),0)::text`
-	bin   = `sha256(record_send(q))`
-	txt   = `sha256(textsend(q::text))` // 이진 모양이 없는 자료형이 든 표
+	// q가 아니라 q.*라고 적는다. 표에 q라는 칸이 있으면 q는 줄이 아니라 그 칸이다: 나머지 칸이 달라도 같다고 하게 된다.
+	bin = `sha256(record_send(q.*))`
+	// 이진 모양이 없는 자료형이 든 표. q::text라고 쓰면 표의 주인이 만들어 둔 형 바꾸기(CREATE CAST) 함수가 우리 권한으로 돈다.
+	txt = `sha256(textsend(textin(record_out(q.*))))`
 	// 목록에는 DB가 때때로 혼자 고치는 칸이 있다. 고친 것이 되돌리기나 순간의 모습을 따르지 않으므로 뺀다.
-	cat = `sha256(textsend((to_jsonb(q)-'{relpages,reltuples,relallvisible,relallfrozen,relfrozenxid,relminmxid,relhasindex,relhasrules,relhastriggers,relhassubclass,datfrozenxid,datminmxid}'::text[])::text))`
+	cat = `sha256(textsend((to_jsonb(q.*)-'{relpages,reltuples,relallvisible,relallfrozen,relfrozenxid,relminmxid,relhasindex,relhasrules,relhastriggers,relhassubclass,datfrozenxid,datminmxid}'::text[])::text))`
 )
 
 // catalogs 는 표의 구조, 함수, 권한, 계정이 든 목록이다. 통계와 의존 관계는 넣지 않는다.
@@ -33,7 +35,7 @@ var catalogs = strings.Fields(`pg_aggregate pg_am pg_amop pg_amproc pg_attrdef p
 type table struct {
 	oid  uint64
 	name string
-	kind string // u: UNLOGGED, d: 읽을 권한 없음, "": 보통
+	kind string // u: UNLOGGED, d: 읽을 권한 없음, e: 아직 채우지 않은 구체화된 뷰, "": 보통
 }
 
 // Fix 는 이 연결의 글 모양을 고정한다.
@@ -54,7 +56,7 @@ func Snapshot(ctx context.Context, c *Conn) (string, error) {
 
 // tables 는 사람이 넣은 자료가 든 표들이다. 나뉜 표는 나뉜 조각마다 하나다.
 func tables(ctx context.Context, c *Conn) (out []table, err error) {
-	rows, err := c.Rows(ctx, `select c.oid::text, n.nspname||'.'||c.relname, case when c.relpersistence='u' then 'u' when not has_table_privilege(c.oid,'select') then 'd' else '' end
+	rows, err := c.Rows(ctx, `select c.oid::text, n.nspname||'.'||c.relname, case when c.relpersistence='u' then 'u' when not c.relispopulated then 'e' when not has_table_privilege(c.oid,'select') then 'd' else '' end
  from pg_class c join pg_namespace n on n.oid=c.relnamespace
  where c.relkind in ('r','m') and c.relpersistence<>'t' and (n.nspname not in ('pg_catalog','information_schema') and n.nspname !~ '^pg_toast' or c.oid=2613 and exists(select 1 from pg_largeobject_metadata))
  order by 2`)
@@ -75,7 +77,7 @@ func Lock(ctx context.Context, c *Conn) error {
  loop if r.k='r' then execute 'lock table only '||r.t||' in access share mode'; else execute 'select 1 from '||r.t||' limit 0'; end if; end loop; end $$`)
 }
 
-const lockable = `c.relkind in ('r','m') and c.relpersistence='p' and n.nspname not in ('pg_catalog','information_schema') and n.nspname !~ '^pg_toast' and has_table_privilege(c.oid,'select')`
+const lockable = `c.relkind in ('r','m') and c.relispopulated and c.relpersistence='p' and n.nspname not in ('pg_catalog','information_schema') and n.nspname !~ '^pg_toast' and has_table_privilege(c.oid,'select')`
 
 // Lockable 은 이 연결이 보는 표들의 번호다. 잠근 뒤에 새 표가 생기지 않았는지 견준다.
 func Lockable(ctx context.Context, c *Conn) (string, error) {
@@ -148,6 +150,8 @@ func Sum(ctx context.Context, c *Conn, db string, volatile []string, step func(n
 			s.Why = "unlogged"
 		case t.kind == "d":
 			s.Why = "denied"
+		case t.kind == "e": // 읽으려 하면 오류가 난다. 되살린 쪽도 비어 있어야 같다(구조의 목록에서 함께 본다)
+			s.A, s.B = "0", "0"
 		default:
 			if s, err = count(ctx, c, t.oid); err != nil {
 				return out, fmt.Errorf("%s: %w", t.name, err)
@@ -170,15 +174,28 @@ func count(ctx context.Context, c *Conn, oid uint64) (core.TableSum, error) {
 			s, err = one(ctx, c, oid, txt)
 		}
 	}
-	if k := State(err); k == "42501" { // 권한 없음. 줄마다 거는 권한(RLS)에 걸려도 여기다. 일부만 보고 센 척하지 않는다
+	if why := reason(State(err)); why != "" { // 표 하나를 못 센다고 나머지까지 버리지 않는다. 못 센 까닭과 함께 "비교 못 함"으로 남는다
 		if err = c.Exec(ctx, `rollback to drc`); err == nil {
-			s = core.TableSum{Why: "denied"}
+			s = core.TableSum{Why: why}
 		}
 	}
 	if err == nil {
 		err = c.Exec(ctx, `release drc`)
 	}
 	return s, err
+}
+
+// reason 은 표 하나에만 걸린 오류의 까닭이다. 연결이 끊기거나 DB에 자리가 없는 것처럼 표의 탓이 아니면 비어 있다.
+func reason(state string) string {
+	switch {
+	case state == "42501": // 권한 없음. 줄마다 거는 권한(RLS)에 걸려도 여기다. 일부만 보고 센 척하지 않는다
+		return "denied"
+	case state == "55P03": // 누가 표나 색인을 통째로 붙잡고 있다
+		return "locked"
+	case len(state) != 5, slices.Contains([]string{"08", "25", "40", "53", "57"}, state[:2]):
+		return ""
+	}
+	return "unreadable"
 }
 
 // Databases 는 접속할 수 있는 DB들이다. 본뜨는 틀(template)도 센다: 되살린 것이 같아야 하므로.
@@ -214,6 +231,9 @@ func Diff(a, b core.DBSum, r *core.DBCompare) {
 		case t.Why != "":
 			r.Skipped++
 			name(t.Name)
+		case g.Why == "unreadable": // 원본에서는 읽혔다
+			r.Mismatch++
+			name(t.Name + " (되살린 것을 읽지 못함)")
 		case g.Why != "": // 되살린 쪽에서 못 셌다
 			r.Skipped++
 			name(t.Name)

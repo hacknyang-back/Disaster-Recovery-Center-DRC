@@ -132,6 +132,9 @@ func (t Target) Validate() error {
 		if it.Kind == "folder" && it.Scope.Path == "" || it.Kind != "folder" && it.DB == nil {
 			return bad("%s에 지킬 것이 적혀 있지 않습니다", it.ID)
 		}
+		if it.DB != nil && it.Schedule.LogEveryMin < 1 { // 자리(슬롯)만 잡아 두고 받지 않으면 운영 DB의 디스크에 쌓인다
+			return bad("%s: DB의 변경 기록은 1분보다 긴 간격으로 꼭 담아야 합니다", it.ID)
+		}
 		if it.Goal.RPOMin < 0 || it.Goal.RTOMin < 0 {
 			return bad("목표는 0보다 작을 수 없습니다")
 		}

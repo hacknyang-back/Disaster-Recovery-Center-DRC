@@ -84,6 +84,15 @@ func Restore(ctx context.Context, x engine.Session, s Spec) (r Result, err error
 	if r.Problem != "" {
 		return r, errors.New(core.ProblemText([]core.Problem{{Code: r.Problem}}) + "\n" + r.Detail)
 	}
+	// 칸 안의 DB가 폴더를 링크로 바꿔 놓았으면 아래의 옮기기가 엉뚱한 자리를 건드린다. 칸이 끝난 뒤에 여기서 다시 본다
+	for _, n := range []string{"", "data", "ts", "conf"} {
+		if st, err := os.Lstat(filepath.Join(root, drill.DataDir, n)); err == nil && !st.IsDir() {
+			return r, fmt.Errorf("%w: %s", pgroom.ErrUnsafe, n)
+		}
+	}
+	if err := pgroom.Inside(filepath.Join(root, drill.DataDir)); err != nil {
+		return r, err
+	}
 	// 사람이 찾기 쉽게 한 겹 올린다. 표 공간의 링크는 상대 경로라 함께 옮기면 그대로 맞는다
 	deep := filepath.Join(root, ".받은 것")
 	if err := os.Rename(filepath.Join(root, drill.DataDir), deep); err != nil {

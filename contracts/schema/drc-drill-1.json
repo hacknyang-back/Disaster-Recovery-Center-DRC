@@ -54,6 +54,10 @@
      ],
      "type": "string"
     },
+    "mark_at": {
+     "format": "date-time",
+     "type": "string"
+    },
     "marks_got": {
      "type": "integer"
     },

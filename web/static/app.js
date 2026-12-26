@@ -202,9 +202,15 @@ function items(box) {
     const save = () => post('/api/item', { id: it.id, name: nm.value, scope: { exclude: unlines(ex), volatile: unlines(vo), must: unlines(mu) }, goal: { rpo_min: +rpo.value, rto_min: +rto.value }, schedule: { ...it.schedule, full: full.value } }).then(refresh).then(() => { show(at); good('고치기', '저장했습니다. 범위는 다음 백업부터 쓰입니다'); });
     return panel(label(it), h('p.drc-path', plain(db ? `PostgreSQL ${it.db.version || ''} · ${it.db.host} · 포트 ${it.db.port}` : sc.path)), db ? h('p.drc-note', '변경 기록은 5분마다 담습니다. 아래는 전체 사본을 뜨는 때입니다.') : null, h('div.drc-cols', field('이름', nm), field('언제 백업할까요', full), field('자료를 얼마 치까지 잃어도 되나요', rpo, '사고가 나면 마지막 사본 뒤의 자료는 잃습니다'), field('얼마 안에 다시 열어야 하나요', rto, '되살려 본 시간과 견줍니다')),
       sug ? h('p', '백업할 때마다 바뀌는 파일이 있습니다: ', h('span.drc-path', sug.map(plain).join(', ')), ' ', button('늘 바뀌는 파일 칸에 옮겨 적기', () => { vo.value = [...unlines(vo), ...sug].join('\n'); vo.closest('details').open = true; vo.focus(); })) : null,
-      h('details', h('summary', db ? '자세히: 꼭 있어야 하는 표, 늘 바뀌는 표' : '자세히: 꼭 있어야 하는 것, 늘 바뀌는 파일, 뺄 것'), h('div.drc-cols', field(db ? '꼭 있어야 하는 표' : '꼭 있어야 하는 것', mu, '하나라도 없거나 비면 빨강이 됩니다'), field(db ? '늘 바뀌는 표' : '늘 바뀌는 파일', vo, '백업은 하고 비교하지 않습니다. 결과에 늘 보입니다'), db ? null : field('백업에서 뺄 것', ex, '사본에 들어가지 않습니다')), db ? h('p.drc-note', '표는 DB이름.스키마.표이름으로 적습니다.') : null, h('p.drc-note', '정한 것은 다음 백업부터 쓰입니다. 이미 끝난 시험의 결과는 바뀌지 않습니다.')),
+      h('details', h('summary', db ? '자세히: 꼭 있어야 하는 표, 늘 바뀌는 표' : '자세히: 꼭 있어야 하는 것, 늘 바뀌는 파일, 뺄 것'), h('div.drc-cols', field(db ? '꼭 있어야 하는 표' : '꼭 있어야 하는 것', mu, '하나라도 없거나 비면 빨강이 됩니다'), field(db ? '늘 바뀌는 표' : '늘 바뀌는 파일', vo, '백업은 하고 비교하지 않습니다. 결과에 늘 보입니다'), db ? null : field('백업에서 뺄 것', ex, '사본에 들어가지 않습니다')), db ? h('p.drc-note', '표는 DB이름.스키마.표이름으로 적습니다.') : null, db ? dbChange(it) : null, h('p.drc-note', '정한 것은 다음 백업부터 쓰입니다. 이미 끝난 시험의 결과는 바뀌지 않습니다.')),
       h('div.drc-row', button('저장', save, '.primary'), ask('scope'), button('더 지키지 않기', async () => { if (confirm('더는 백업하지 않습니다. 이미 만든 사본은 지우지 않습니다. 계속할까요?')) { await post('/api/item/remove', { id: it.id }); await refresh(); show(at); } }, '.ghost')));
   }), dbPanel(), panel('폴더 더하기', add.el, field('이름', name), h('div.drc-row', button('더하기', () => post('/api/folder', { path: add.value, name: name.value }).then(refresh).then(() => { show(at); good('폴더 더하기', '지킬 것에 넣었습니다'); }))))));
+}
+
+function dbChange(it) {
+  const user = input(it.db.user), pw = input('', { type: 'password', autocomplete: 'new-password' }), bin = input(it.db.bin_dir || '', { class: 'drc-path' });
+  return h('div.drc-stack', h('p.drc-note', 'DB의 비밀번호를 바꿨거나 PostgreSQL을 올렸을 때 고칩니다. 붙어 보고 되면 바꿉니다. 사본은 그대로 이어집니다.'), h('div.drc-cols', field('백업용 계정', user), field('새 비밀번호', pw), field('PostgreSQL 프로그램 폴더', bin)),
+    h('div.drc-row', button('붙어 보고 바꾸기', () => post('/api/db/change', { item: it.id, user: user.value.trim(), password: pw.value, bin: bin.value.trim() }).then(refresh).then(() => { show(at); good('DB 연결', '바꿨습니다'); }))));
 }
 
 // PostgreSQL 더하기. 먼저 붙어 보고, 모자란 것은 고칠 명령과 함께 보인다

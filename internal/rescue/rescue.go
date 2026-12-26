@@ -103,7 +103,7 @@ func Run(ctx context.Context, o Options) (out []Result, err error) {
 	var folders []engine.Snapshot
 	for _, s := range all {
 		id := s.Tags["item"]
-		if !core.ValidID(id) || s.Tags["kind"] != "folder" && s.Tags["kind"] != "base" || s.Tags["kind"] == "base" && !o.At.IsZero() && !s.Start.Before(o.At) || o.Item != "" && o.Item != id || !o.Before.IsZero() && s.Start.After(o.Before) {
+		if !core.ValidID(id) || s.Tags["kind"] != "folder" && s.Tags["kind"] != "base" || s.Tags["kind"] == "base" && !o.At.IsZero() && !s.DBAt().Before(o.At) || o.Item != "" && o.Item != id || !o.Before.IsZero() && s.Start.After(o.Before) {
 			continue
 		}
 		if folders = append(folders, s); better(s, last[id]) {
@@ -303,7 +303,7 @@ func db(ctx context.Context, x engine.Session, into string, all []engine.Snapsho
 	if truth == "" {
 		return errors.New("백업이 끝까지 되지 않은 사본뿐입니다")
 	}
-	o.Say(fmt.Sprintf("%s: %s 전체 사본과 %s까지의 변경 기록을 받습니다", r.Name, core.Stamp(base.Start), core.Stamp(log.Start)))
+	o.Say(fmt.Sprintf("%s: %s 전체 사본과 %s까지의 변경 기록을 받습니다", r.Name, core.Stamp(base.DBAt()), core.Stamp(log.DBAt())))
 	hidden := []string{}
 	if p := o.Paper.Store.Path; p != "" {
 		hidden = append(hidden, p)

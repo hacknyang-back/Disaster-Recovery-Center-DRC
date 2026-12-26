@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -32,6 +33,7 @@ type Info struct {
 	Server    core.DBServer
 	DataDir   string
 	Databases []string
+	Closed    []string // 접속을 막아 둔 DB. 사본에는 들어가지만 견줄 수 없다
 	Bytes     int64
 	SlotKeep  int64 // max_slot_wal_keep_size, MB. -1이면 끝없이 쌓인다
 	Confs     map[string]string
@@ -122,6 +124,14 @@ func (s Source) Check(ctx context.Context) (in Info, out []Finding, err error) {
 	if in.Databases, err = pgsum.Databases(ctx, c); err != nil {
 		return
 	}
+	// 글자 정렬이 달라질 수 있는 부품의 판을 서버에게 직접 묻는다. 주소가 이 컴퓨터여도 도커 안의 DB는 다른 것을 쓴다. 모르면 비워 두고, 되살린 뒤 색인을 하나씩 확인한다
+	if in.Server.Libc, err = c.One(ctx, `select coalesce((select pg_collation_actual_version(oid) from pg_collation where collprovider='c' and pg_collation_actual_version(oid) is not null limit 1),'')`); err != nil {
+		return
+	}
+	shut, err := c.Rows(ctx, `select datname, quote_ident(datname), datallowconn::text from pg_database where datname<>'template0' and (not datallowconn or not has_database_privilege(oid,'connect')) order by 1`)
+	if err != nil {
+		return
+	}
 	if v, e := c.One(ctx, `select coalesce(sum(pg_database_size(oid)),0)::text from pg_database where has_database_privilege(oid,'connect')`); e == nil {
 		in.Bytes, _ = strconv.ParseInt(v, 10, 64)
 	}
@@ -147,6 +157,14 @@ func (s Source) Check(ctx context.Context) (in Info, out []Finding, err error) {
 			add(x.code, x.text, x.fix, true)
 		}
 	}
+	for _, r := range shut {
+		if r[2] == "true" {
+			add("no_connect", "DB "+r[0]+"에 접속할 권한이 없습니다", "GRANT CONNECT ON DATABASE "+r[1]+" TO "+who+";", true)
+		} else {
+			in.Closed = append(in.Closed, r[0])
+			add("closed_db", "접속을 막아 둔 DB "+r[0]+"은(는) 사본에는 들어가지만 내용을 견줄 수 없습니다. 그래서 초록이 되지 않습니다", "ALTER DATABASE "+r[1]+" WITH ALLOW_CONNECTIONS true;", false)
+		}
+	}
 	if m[5] == "true" {
 		add("superuser", "관리자 계정으로 접속했습니다. 되지만, 읽기만 하는 계정을 따로 만드는 것이 안전합니다", "", false)
 	}
@@ -166,10 +184,13 @@ func (s Source) Check(ctx context.Context) (in Info, out []Finding, err error) {
 		add("sync_all", "synchronous_standby_names에 *가 있습니다. 노아가 멈추면 운영의 쓰기가 함께 멈춥니다. 복제본의 이름을 하나씩 적으세요", "", true)
 	}
 	if in.SlotKeep < 0 {
-		add("slot_no_limit", "노아가 오래 멈추면 운영 DB의 디스크에 변경 기록이 끝없이 쌓일 수 있습니다. 한도를 정해 두세요(DB 디스크 빈자리의 절반쯤)", "ALTER SYSTEM SET max_slot_wal_keep_size = '10GB'; SELECT pg_reload_conf();", false)
+		add("slot_no_limit", "노아가 오래 멈추면 운영 DB의 디스크에 변경 기록이 끝없이 쌓여 운영이 멈출 수 있습니다. 한도를 정해야 시작합니다(DB 디스크 빈자리의 절반쯤)", "ALTER SYSTEM SET max_slot_wal_keep_size = '10GB'; SELECT pg_reload_conf();", true)
 	}
 	if get["full_page_writes"] == "off" || get["fsync"] == "off" {
 		add("unsafe_settings", "fsync나 full_page_writes가 꺼져 있습니다. 서버가 갑자기 꺼지면 DB가 깨질 수 있는 설정입니다", "", false)
+	}
+	if l := s.extensions(ctx, in.Databases); len(l) > 0 {
+		add("extensions", "확장을 쓰고 있습니다: "+strings.Join(l, ", ")+". 되살려 볼 이 컴퓨터와 나중에 되살릴 컴퓨터에도 같은 확장이 깔려 있어야 합니다", "", false)
 	}
 	for _, p := range []string{"pg_basebackup", "pg_receivewal", "pg_verifybackup", "pg_waldump"} {
 		v, e := pgroom.Version(ctx, s.BinDir, p)
@@ -185,8 +206,31 @@ func (s Source) Check(ctx context.Context) (in Info, out []Finding, err error) {
 	return in, out, nil
 }
 
+// extensions 는 DB에 깔린 확장의 이름이다. 못 읽은 DB는 건너뛴다: 알려 주기만 하는 것이다.
+func (s Source) extensions(ctx context.Context, dbs []string) (out []string) {
+	for _, d := range dbs[:min(len(dbs), 20)] {
+		c, err := s.dial(ctx, d)
+		if err != nil {
+			continue
+		}
+		rows, _ := c.Rows(ctx, `select extname from pg_extension where extname<>'plpgsql'`)
+		c.Close()
+		for _, r := range rows {
+			if !slices.Contains(out, r[0]) {
+				out = append(out, r[0])
+			}
+		}
+	}
+	slices.Sort(out)
+	return
+}
+
 func (s Source) env() []string {
-	return []string{"LC_ALL=C", "TZ=UTC", "PATH=/usr/bin:/bin", "PGPASSWORD=" + s.Addr.Password, "PGAPPNAME=" + s.Slot, "PGCONNECT_TIMEOUT=15", "PGPASSFILE=/dev/null", "HOME=/nonexistent"}
+	tls := []string{}
+	if !s.Addr.Local() { // 연결을 가로채는 쪽이 암호화를 거절해 비밀번호와 자료를 볼 수 없게 한다
+		tls = []string{"PGSSLMODE=require", "PGCHANNELBINDING=require"}
+	}
+	return append(tls, "LC_ALL=C", "TZ=UTC", "PATH=/usr/bin:/bin", "PGPASSWORD="+s.Addr.Password, "PGAPPNAME="+s.Slot, "PGCONNECT_TIMEOUT=15", "PGPASSFILE=/dev/null", "HOME=/nonexistent")
 }
 
 func (s Source) at() []string {

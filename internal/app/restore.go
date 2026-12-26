@@ -308,7 +308,7 @@ func (a *App) restoreDB(ctx context.Context, j *Job, it core.Item, store, snap, 
 	if err != nil {
 		return nil, err
 	}
-	asOf := log.Start
+	asOf := log.DBAt()
 	if !at.IsZero() && at.Before(asOf) {
 		asOf = at
 	}

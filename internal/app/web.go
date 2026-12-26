@@ -437,6 +437,13 @@ func (a *App) api() http.Handler {
 		}
 		return a.CheckDB(r.Context(), core.DBConn{Host: q.Host, Port: q.Port, User: q.User, BinDir: q.Bin}, q.Password)
 	})
+	on("POST /api/db/change", func(r *http.Request) (any, error) {
+		var q struct{ Item, User, Password, Bin string }
+		if err := body(r, &q); err != nil {
+			return nil, err
+		}
+		return a.ChangeDB(r.Context(), q.Item, q.User, q.Password, q.Bin)
+	})
 	on("POST /api/db", func(r *http.Request) (any, error) {
 		var q dbq
 		if err := body(r, &q); err != nil {

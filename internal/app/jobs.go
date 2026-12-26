@@ -104,6 +104,7 @@ func (a *App) Run(ctx context.Context, schedule bool) {
 	defer over.Wait()
 	if schedule {
 		over.Go(func() { a.logLoop(ctx) })
+		over.Go(func() { a.brakeLoop(ctx) })
 	}
 	over.Go(func() { a.lane(ctx, true, schedule, a.wakeFar, a.planFar) })
 	a.lane(ctx, false, schedule, a.wake, a.plan)

@@ -48,6 +48,9 @@
        },
        "user": {
         "type": "string"
+       },
+       "version": {
+        "type": "string"
        }
       },
       "required": [
@@ -264,6 +267,9 @@
      },
      "region": {
       "type": "string"
+     },
+     "upload_kbps": {
+      "type": "integer"
      }
     },
     "required": [

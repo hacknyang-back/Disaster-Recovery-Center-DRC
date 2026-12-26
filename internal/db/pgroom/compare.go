@@ -104,5 +104,9 @@ func (r *Room) Amcheck(ctx context.Context) (ok bool, detail string, err error) 
 	if err != nil {
 		return false, "", err
 	}
-	return x.Code == 0, string(x.Stdout[:min(len(x.Stdout), 2000)]) + x.Stderr, nil
+	said := string(x.Stdout[:min(len(x.Stdout), 2000)]) + x.Stderr
+	if x.Code != 0 && x.Code != 2 { // 2만 "색인이 틀어졌다"이다. 나머지는 확인을 못 한 것이다
+		return false, "", errors.New(said)
+	}
+	return x.Code == 0, said, nil
 }

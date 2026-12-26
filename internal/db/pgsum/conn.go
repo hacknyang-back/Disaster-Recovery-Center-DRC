@@ -21,22 +21,29 @@ type Addr struct {
 	DB       string
 }
 
+// Local 은 이 컴퓨터 안의 DB인지다. 밖이면 암호화하지 않은 연결로는 접속하지 않는다.
+func (a Addr) Local() bool {
+	return strings.HasPrefix(a.Host, "/") || a.Host == "localhost" || a.Host == "127.0.0.1" || a.Host == "::1"
+}
+
 type Conn struct{ c *pgconn.PgConn }
 
 // Dial 은 이 컴퓨터의 환경 변수나 .pgpass를 쓰지 않고, 준 것만으로 접속한다.
 func Dial(ctx context.Context, a Addr) (*Conn, error) {
 	q := func(s string) string { return "'" + strings.NewReplacer(`\`, `\\`, `'`, `\'`).Replace(s) + "'" }
-	mode := "prefer"
+	mode, bind := "prefer", "prefer"
 	if strings.HasPrefix(a.Host, "/") {
 		mode = "disable"
+	} else if !a.Local() {
+		mode, bind = "require", "require" // 서버의 인증서와 비밀번호를 묶어 확인한다. 가운데서 가로채면 접속이 끝나지 않는다
 	}
-	cfg, err := pgconn.ParseConfig(fmt.Sprintf("host=%s port=%d user=%s password=%s dbname=%s sslmode=%s passfile=/dev/null servicefile=/dev/null connect_timeout=10 application_name=drc",
-		q(a.Host), a.Port, q(a.User), q(a.Password), q(a.DB), mode))
+	cfg, err := pgconn.ParseConfig(fmt.Sprintf("host=%s port=%d user=%s password=%s dbname=%s sslmode=%s passfile=/dev/null servicefile=/dev/null connect_timeout=10 channel_binding=%s application_name=drc",
+		q(a.Host), a.Port, q(a.User), q(a.Password), q(a.DB), mode, bind))
 	if err != nil {
 		return nil, errors.New("접속할 곳을 읽지 못했습니다") // 원문에는 비밀번호가 들어 있을 수 있다
 	}
 	cfg.Password = a.Password
-	cfg.RuntimeParams = map[string]string{"application_name": "drc", "client_encoding": "UTF8"}
+	cfg.RuntimeParams = map[string]string{"application_name": "drc", "client_encoding": "UTF8", "search_path": "pg_catalog"} // DB의 주인이 정해 둔 search_path로 남의 함수를 부르지 않는다
 	c, err := pgconn.ConnectConfig(ctx, cfg)
 	if err != nil {
 		return nil, err

@@ -16,6 +16,12 @@ import (
 
 func main() {
 	home := app.DefaultDir()
+	if len(os.Args) == 2 && os.Args[1] == "--release" { // 프로그램을 지울 때 설치 스크립트가 부른다
+		if guard.Release(context.Background(), home, local.New(filepath.Join(home, "secrets")), func(s string) { fmt.Println(s) }) > 0 {
+			os.Exit(1)
+		}
+		return
+	}
 	if _, err := guard.Look(context.Background(), home, local.New(filepath.Join(home, "secrets")), func(s string) { fmt.Println(s) }); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)

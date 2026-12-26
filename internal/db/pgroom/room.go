@@ -69,7 +69,7 @@ type Room struct {
 
 func (r *Room) data() string { return filepath.Join(r.Root, "data") }
 
-var number = regexp.MustCompile(`^[0-9]{1,9}$`)
+var number = regexp.MustCompile(`^[0-9]{1,10}$`)
 
 // Prepare 는 되살린 폴더를 켤 수 있게 다듬는다. 원본의 설정은 하나도 쓰지 않는다: 변경 기록을 다른 곳에 보내거나 밖에 접속할 수 있다.
 func (r *Room) Prepare(ctx context.Context) (err error) {
@@ -349,12 +349,35 @@ func (r *Room) Close() {
 	}
 }
 
+// inside 는 되살린 폴더의 링크가 모두 우리가 이은 표 공간인지 본다. 다시 돌리는 동안 새 표 공간이 생겼으면 그 자료는 이 폴더 밖에 있다.
+func (r *Room) inside() error { return Inside(r.Root) }
+
+func Inside(root string) error {
+	return filepath.WalkDir(root, func(p string, e os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if e.Type()&os.ModeSymlink == 0 {
+			return nil
+		}
+		to, err := os.Readlink(p)
+		if rel, _ := filepath.Rel(root, p); err != nil || filepath.Dir(rel) != filepath.Join("data", "pg_tblspc") || !number.MatchString(e.Name()) || to != filepath.Join("..", "..", "ts", e.Name()) {
+			return fmt.Errorf("%w: 폴더 밖을 가리키는 링크가 있습니다(%.80q)", ErrUnsafe, rel)
+		}
+		return nil
+	})
+}
+
 // Leave 는 되살린 DB를 끄고, 사람이 켤 수 있는 작은 설정을 남긴다. 원본의 설정은 .origin으로 옆에 있다.
 // 같은 컴퓨터의 같은 사용자만 소켓으로 들어올 수 있다. 밖에 여는 것은 사람이 확인하고 한다.
 func (r *Room) Leave() error {
 	r.Stop()
+	if err := r.inside(); err != nil {
+		return err
+	}
 	set := "# 노아가 되살린 DB의 설정입니다. 원본의 설정은 옆의 postgresql.conf.origin에 있습니다.\n# 내용을 확인한 다음 필요한 것만 옮기세요. 그대로 옮기면 운영과 같은 곳에 변경 기록을 보낼 수 있습니다.\n" +
-		"listen_addresses = ''\nunix_socket_directories = '/tmp'\nunix_socket_permissions = 0700\nport = 5433\narchive_mode = off\n"
+		"listen_addresses = ''\nunix_socket_directories = '/tmp'\nunix_socket_permissions = 0700\nport = 5433\narchive_mode = off\n" +
+		"# 구독(SUBSCRIPTION)이 있으면 이 줄을 지우기 전에 먼저 DROP SUBSCRIPTION 하세요. 그냥 켜면 운영에 붙어 진짜 구독자가 받을 자료를 가로챕니다.\nmax_logical_replication_workers = 0\n"
 	for _, k := range slices.Sorted(maps.Keys(r.Srv.Settings)) {
 		if n, err := strconv.Atoi(r.Srv.Settings[k]); err == nil && strings.HasPrefix(k, "max_") {
 			set += fmt.Sprintf("%s = %d\n", k, n)
