@@ -613,10 +613,17 @@ func (b *book) judgeDrills(it Item, s Store, full, others []Drill, c *Cell) (out
 	if s.Place == PlaceFar && !d.From.OfficeHidden && d.Result != ResNotRun {
 		out = append(out, Reason{Unknown, "office_not_hidden", "사무실 사본을 쓰지 않았다는 것을 확인하지 못했습니다", nil})
 	}
-	if !d.From.OpenedAt.IsZero() {
-		out = append(out, Reason{Due, "opened_past", fmt.Sprintf("저장소의 지금 모습이 아니라 %s의 모습으로 열어 되살렸습니다. 저장소의 열쇠를 바꾸고, 새 자리로 다시 복사하세요", Stamp(d.From.OpenedAt)), nil})
-	}
 	c.Declared = declared(d)
+	if !d.From.OpenedAt.IsZero() {
+		// 누가 건드린 것을 안 뒤에, 재해 때와 같은 길(종이의 값만, 그 앞의 모습)로 되살려 봤고 그 모습이 아직 잠겨 있으면 "살릴 수 있나"의 답은 예다. 할 일은 늘 함께 보인다.
+		// 그 밖에 지난 모습으로 연 것은 지금의 저장소를 되살려 본 것이 아니다
+		text := fmt.Sprintf("저장소의 지금 모습이 아니라 %s의 모습으로 열어 되살렸습니다. 저장소의 열쇠를 바꾸고, 새 자리로 다시 복사하세요", Stamp(d.From.OpenedAt))
+		if d.By == "disaster" && b.tampered(s.ID).After(time.Time{}) && b.lock(s).State == "ok" {
+			c.Declared = append(c.Declared, text)
+		} else {
+			out = append(out, Reason{Due, "opened_past", text, nil})
+		}
+	}
 	for _, h := range b.held(it, s, b.jobs("backup", it.ID, b.officeOf(s))) {
 		if h.Snapshot != d.From.Snapshot && (h.AsOf.After(d.From.AsOf) || b.since(s, h) > d.Seq && d.Seq > 0) { // 시계가 뒤로 갔어도 센다
 			c.Untested++
@@ -1163,6 +1170,11 @@ func (b *book) answer(v Verdict) Answer {
 		}
 	}
 	a := Answer{"green", "yes", "예", nil, Action{"none", "지금 할 일이 없습니다", "", ""}}
+	for _, s := range b.t.Stores {
+		if s.Place == PlaceFar && b.tampered(s.ID).After(time.Time{}) {
+			a.Next = Action{"see", "저장소의 열쇠를 바꾸고, 새 자리로 다시 복사하기", "", s.ID}
+		}
+	}
 	for _, c := range far {
 		a.Reasons = append(a.Reasons, fmt.Sprintf("%s: %s", name(c), c.Word))
 		for _, d := range c.Declared {

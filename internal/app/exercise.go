@@ -254,6 +254,7 @@ func (a *App) OpenExercise(ctx context.Context, id, password, access, secret str
 		case err == nil && d.Any():
 			at = d.Before
 			hints = append(hints, core.Hint{At: at.UTC(), Why: fmt.Sprintf("누가 저장소를 건드렸습니다(숨긴 것 %d개, 덮은 것 %d개). 그 바로 앞입니다", d.Hidden, d.Covered)})
+			a.exLock = a.KeepLocks(s.ID).ID // 알았으면 잠금부터 늘리고, 언제 알았는지 적는다. 저장된 열쇠를 쓰지만 되살리는 데는 쓰지 않는다
 		}
 		for _, r := range a.sudden() { // 자료 쪽이 이상한 날. 되살려서 같아도 이미 망가진 자료일 수 있다
 			hints = append(hints, core.Hint{At: r.Start.UTC(), Why: fmt.Sprintf("%s의 백업이 갑자기 많이 바뀌었고 아무도 확인하지 않았습니다. 그 바로 앞입니다", core.Stamp(r.Start))})
@@ -469,6 +470,15 @@ func (a *App) StopExercise(note string) error {
 // restoreStep 은 항목 하나를 되살려 견주는 일이다. 종이의 값만 쓴다.
 func (a *App) restoreStep(e core.Exercise, p paper.Paper, s core.Step) *Job {
 	return &Job{Kind: "exercise", Item: s.Item, Store: e.Store, Snap: e.ID, do: func(ctx context.Context, j *Job) (any, error) {
+		a.exMu.Lock()
+		first := a.exLock
+		a.exMu.Unlock()
+		if first != "" { // 건드려진 것을 적은 뒤에 되살려야 근거가 된다. 다른 큰 복사가 돌고 있으면 오래 기다리지 않는다
+			a.step(j, "저장소의 잠금부터 늘립니다")
+			w, stop := context.WithTimeout(ctx, 2*time.Minute)
+			_, _ = a.Wait(w, first)
+			stop()
+		}
 		it, err := a.item(s.Item)
 		l := core.ItemLog{Item: s.Item, Name: s.Item}
 		if err == nil {

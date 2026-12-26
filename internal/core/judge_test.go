@@ -442,3 +442,42 @@ func TestScheduleParsing(t *testing.T) {
 		t.Error(got)
 	}
 }
+
+// 공격 전의 모습으로 연 시험이 근거가 되는 것은, 건드려진 것을 안 뒤에 종이만으로 했고 잠금이 살아 있을 때뿐이다.
+func TestOpenedPast(t *testing.T) {
+	try := func(by string, tamper, drill time.Duration, floor time.Time) (Verdict, Cell) {
+		w := green()
+		if tamper >= 0 {
+			w.check(Check{ID: "tp", Store: "s_far", What: "lock_floor", At: t0.Add(tamper), Value: CheckValue{OK: true, Hidden: 9, Floor: floor}})
+		}
+		for _, n := range []string{"d_db_s_far", "d_up_s_far"} {
+			d := *w.find(n).Drill
+			d.ID, d.By, d.From.OpenedAt = n+"2", by, t0.Add(-time.Minute)
+			d.Start, d.End = t0.Add(drill), t0.Add(drill+30*time.Second)
+			w.drill(d)
+		}
+		w.now = t0.Add(2 * time.Minute)
+		v := Judge(w.t, w.ev, w.now)
+		for _, c := range v.Cells {
+			if c.Place == PlaceFar {
+				return v, c
+			}
+		}
+		return v, Cell{}
+	}
+	long := t0.Add(25 * 24 * time.Hour)
+	v, c := try("disaster", 10*time.Second, 20*time.Second, long)
+	if c.State != Proven || !strings.Contains(strings.Join(c.Declared, " "), "열쇠를 바꾸고") || v.Answer.Color == "green" && !strings.Contains(v.Answer.Next.Text, "열쇠") || len(v.Alarms) == 0 {
+		t.Errorf("%+v %+v", c, v.Answer)
+	}
+	for name, f := range map[string]func() (Verdict, Cell){
+		"저절로 돈 시험":         func() (Verdict, Cell) { return try("schedule", 10*time.Second, 20*time.Second, long) },
+		"건드려지지 않았는데 지난 모습": func() (Verdict, Cell) { return try("disaster", -1, 20*time.Second, long) },
+		"알기 전에 한 훈련":       func() (Verdict, Cell) { return try("disaster", 90*time.Second, 20*time.Second, long) },
+		"잠금이 곧 풀림":         func() (Verdict, Cell) { return try("disaster", 10*time.Second, 20*time.Second, t0.Add(3*24*time.Hour)) },
+	} {
+		if v, c := f(); c.State == Proven || v.Answer.Color == "green" {
+			t.Errorf("%s: 초록이다 %+v", name, c)
+		}
+	}
+}

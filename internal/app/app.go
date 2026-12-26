@@ -59,6 +59,7 @@ type App struct {
 	exMu    sync.Mutex           // 훈련. a.mu보다 먼저 잡는다
 	ex      *core.Exercise
 	exPaper *paper.Paper         // 사람이 친 종이의 값. 메모리에만 있다
+	exLock  string               // 훈련에서 건드려진 것을 알고 부탁한 잠금 늘리기
 	heavy   int                  // 디스크를 많이 쓰는 일이 몇 개 도는지
 	fresh   map[string]core.Run  // 기록장에 아직 적지 않은 가장 새 변경 기록 사본
 	making  sync.Mutex           // 보관할 곳을 만들거나 바꾸는 일은 한 번에 하나

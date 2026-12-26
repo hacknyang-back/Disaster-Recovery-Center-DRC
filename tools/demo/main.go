@@ -225,7 +225,7 @@ func (s *stage) sql(ctx context.Context, db string, qs ...string) error {
 		return err
 	}
 	defer c.Close()
-	for _, q := range qs {
+	for _, q := range append([]string{"set search_path=public"}, qs...) {
 		if err := c.Exec(ctx, q); err != nil {
 			return fmt.Errorf("%w\n%s", err, q)
 		}
@@ -340,6 +340,9 @@ func (s *stage) prepare(ctx context.Context) (truth string, err error) {
 		return "", err
 	}
 	defer c.Close()
+	if err = c.Exec(ctx, "set search_path=public"); err != nil {
+		return "", err
+	}
 	if truth, err = c.One(ctx, truthSQL); err != nil {
 		return "", err
 	}
@@ -550,5 +553,8 @@ func (s *stage) newPC(ctx context.Context, n int) (string, error) {
 		return "", err
 	}
 	defer c.Close()
+	if err := c.Exec(ctx, "set search_path=public"); err != nil {
+		return "", err
+	}
 	return c.One(ctx, truthSQL)
 }
