@@ -142,7 +142,11 @@ func TestFarPlace(t *testing.T) {
 	if m == nil {
 		t.Fatal("종이에 여는 명령이 없다")
 	}
-	for cmd, works := range map[string]bool{"see": false, html.UnescapeString(m[2]): true} {
+	if want := "see " + sheet.Made.In(core.KST).Format(time.RFC3339); html.UnescapeString(m[2]) != want {
+		t.Errorf("종이를 만든 때가 아니다: %s, 바랐던 것 %s", m[2], want)
+	}
+	back := "see " + before.In(core.KST).Format(time.RFC3339) // 시험의 시계는 저장소의 시계와 다르게 간다
+	for cmd, works := range map[string]bool{"see": false, back: true} {
 		c := exec.Command("bash", "-c", html.UnescapeString(m[1])+"\n"+cmd)
 		c.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin", "KOPIA_PASSWORD=" + sheet.Password, "AWS_ACCESS_KEY_ID=" + sheet.AccessKey, "AWS_SECRET_ACCESS_KEY=" + sheet.SecretKey}
 		if out, err := c.CombinedOutput(); (err == nil) != works || works != strings.Contains(string(out), "/"+w.item) {
