@@ -80,7 +80,7 @@ func TestWindowsWords(t *testing.T) {
 	k := &kept{h: http.Header{}}
 	_, _ = k.Write(js)
 	inWindowsWords(k)
-	for _, bad := range []string{"/home/me", "/media/", "drc ui", "터미널", "sudo", "리눅스", "ssh "} {
+	for _, bad := range []string{"/home/me", "/media/", "/srv/", "예: /", "drc ui", "터미널", "sudo", "리눅스", "ssh "} {
 		if bytes.Contains(k.b.Bytes(), []byte(bad)) {
 			t.Errorf("Windows 화면에 남았다: %s", bad)
 		}

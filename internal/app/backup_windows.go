@@ -66,7 +66,7 @@ func (a *App) RunWindows(ctx context.Context, schedule bool) {
 func (a *App) doWindows(ctx context.Context, j *Job) (any, error) {
 	s, err := a.store(j.Store)
 	if err == nil && s.Kind == "folder" {
-		if err = a.reach(s.Path); err == nil { // 되살려 보다가 꺼졌으면 칸의 허락이 남아 있다
+		if err = a.reach(s.Path); err == nil && !gone(s.Path) { // 없는 까닭은 엔진이 가려서 말한다. 되살려 보다가 꺼졌으면 칸의 허락이 남아 있다
 			if err = a.guardStore(s.Path); err == nil {
 				err = windows.LeaveRoom(s.Path)
 			}
@@ -94,6 +94,9 @@ func (a *App) doWindows(ctx context.Context, j *Job) (any, error) {
 	}
 	return res, err
 }
+
+// gone 은 보관하는 폴더가 지금 보이지 않는지다.
+func gone(p string) bool { _, err := os.Lstat(p); return err != nil }
 
 // handOver 는 되살린 폴더를 노아의 주인에게 넘긴다. 되살린 것은 시스템, 관리자, 주인만 볼 수 있다. 원래 폴더의 권한은 사본에 들어 있지 않다.
 // 권한이 없는 디스크(exFAT, 공유 폴더)에서는 가릴 수 없으므로 open으로 알린다.
@@ -134,6 +137,9 @@ func (a *App) backupJob(ctx context.Context, j *Job) (any, error) {
 	r := core.Run{Target: a.Target().ID, Item: it.ID, Job: "backup", Store: s.ID, Start: a.now(), Scope: &it.Scope}
 	there, err := a.backupWindows(ctx, j, it, s, &r)
 	r.End = a.now()
+	if err != nil && gone(s.Path) { // 쓰던 디스크가 뽑히면 엔진은 자료가 깨졌다고도 한다. 깨진 것이 아니라 없는 것이다
+		err = fmt.Errorf("%w\n%w", engine.ErrUnreachable, err)
+	}
 	if err != nil {
 		r.Problems = append([]core.Problem{{Code: problemCode(err)}}, r.Problems...)
 		if r.Result = core.ResFailed; ctx.Err() != nil {
@@ -265,7 +271,7 @@ func (a *App) backupWindows(ctx context.Context, j *Job, it core.Item, s core.St
 		return nil, err
 	}
 	setLinks(t, from, links)
-	trueSizes(t, from, from != root)
+	trueSizes(t, from, root)
 	setAside(t) // 그사이 새로 생긴 것 가운데에도 있을 수 있다
 	r.Snapshot, r.Files, r.Bytes, r.Changed = snap.ID, t.Files(), t.Head.Bytes, notes.Changed
 	r.Problems = t.Problems(notes, missing)

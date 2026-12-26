@@ -319,10 +319,15 @@ func here(setup, out string) {
 		stop <- true
 		total := <-done
 		r := as[core.Run](j.Result)
-		check(r.Result == core.ResOK && r.Snapshot != "", "한 순간을 붙잡아서, 쓰는 도중인 파일도 담았다", fmt.Sprintf("%s %s %+v", j.Error, j.Detail, r))
+		check(r.Snapshot != "" && !slices.ContainsFunc(r.Problems, func(p core.Problem) bool { return p.Code != core.ProbChanging }), "한 순간을 붙잡아서, 쓰는 도중인 파일도 담았다", fmt.Sprintf("%s %s %+v", j.Error, j.Detail, r))
+		unsure := slices.ContainsFunc(r.Problems, func(p core.Problem) bool { return slices.Equal(p.Sample, []string{"일지.bin"}) })
 		keepItem := item
 		item = liveItem
-		drill("쓰는 도중에 담은 사본도 그 순간의 기록과 모두 같다", core.Proven)
+		want := core.Proven
+		if unsure {
+			want = core.Partial
+		}
+		drill("쓰는 도중에 담은 사본을 되살려 본 답이, 백업할 때 한 말과 맞는다", want)
 		x, _ := restore(me, r.Snapshot, "")
 		item = keepItem
 		b, err := os.ReadFile(filepath.Join(x.Path, "일지.bin"))
@@ -337,7 +342,9 @@ func here(setup, out string) {
 				}
 			}
 		}
-		check(right, "되살린 파일이 앞에서부터 빠짐없이 그 순간까지다", fmt.Sprintf("길이 %d, 다 쓴 길이 %d, 처음 다른 자리 %d, 그 뒤의 0 %d칸, %v", len(b), total*8, wrong, zeros, err))
+		// 붙잡은 순간에 끝부분이 디스크에 내려가지 않았으면 그만큼 0이 된다. 전원이 나간 것과 같다. 그것을 말하지 않는 것이 잘못이다
+		fmt.Println("  도중에 바뀌었다고 말했나:", unsure, "· 앞에서부터 빠짐없나:", right)
+		check(right || unsure, "되살린 파일이 앞에서부터 빠짐없다. 아니면 견줄 수 없다고 미리 말했다", fmt.Sprintf("길이 %d, 다 쓴 길이 %d, 처음 다른 자리 %d, 그 뒤의 0 %d칸, %v", len(b), total*8, wrong, zeros, err))
 	})
 
 	part("다른 PC에 넘길 것", func() {
@@ -784,6 +791,14 @@ func swaps(me *person) {
 	// 되살리는 동안 새로 생긴 폴더를 지우거나 정션으로 바꾸려 든다
 	s := me.state()
 	run := s.Runs[0]
+	before := map[string]bool{} // 전에 되살려 이미 주인에게 넘긴 폴더는 주인의 것이다. 바꿔도 된다
+	old, _ := os.ReadDir(taken)
+	for _, d := range old {
+		before[d.Name()] = true
+	}
+	busy := func() bool {
+		return slices.ContainsFunc(me.state().Jobs, func(j app.Job) bool { return j.Kind == "restore" })
+	}
 	go func() {
 		tries, won := 0, 0
 		for {
@@ -797,7 +812,7 @@ func swaps(me *person) {
 			l, _ := os.ReadDir(taken)
 			for _, d := range l {
 				p := filepath.Join(taken, d.Name())
-				if i, err := d.Info(); err != nil || time.Since(i.ModTime()) > time.Minute {
+				if before[d.Name()] {
 					continue
 				}
 				in, _ := os.ReadDir(p)
@@ -808,7 +823,7 @@ func swaps(me *person) {
 					return
 				}()...) {
 					tries++
-					if slices.ContainsFunc(me.state().Jobs, func(j app.Job) bool { return j.Kind == "restore" }) && me.do(func() error { return os.Rename(q, q+" 훔침") }) == nil {
+					if me.do(func() error { return os.Rename(q, q+" 훔침") }) == nil && busy() { // 이름을 바꾼 다음에도 되살리는 중이면 도중에 바꾼 것이다
 						won++
 					}
 				}

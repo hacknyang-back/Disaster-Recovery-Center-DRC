@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -31,7 +33,7 @@ func junction(t *testing.T, at, to string) {
 func inJSON(s string) []byte { b, _ := json.Marshal(s); return b[1 : len(b)-1] }
 
 func TestWinStorePathChangedByHand(t *testing.T) {
-	w := newWorld(t)
+	w := winWorld(t)
 	w.backup()
 	w.drill()
 	w.is(core.Proven, "")
@@ -86,7 +88,7 @@ func TestWinPasswordIsNeverReplaced(t *testing.T) {
 }
 
 func TestWinUnreadableInsideFolder(t *testing.T) {
-	w := newWorld(t)
+	w := winWorld(t)
 	w.backup()
 	must(t, sheet.Deny(filepath.Join(w.src, "견적", "1월.csv")))
 	r := w.backup()
@@ -134,7 +136,7 @@ func TestWinSourceBecomesAJunction(t *testing.T) {
 
 // 아주 빼기로 한 것과 엔진에게 준 규칙이 같은 뜻이어야 한다. 이름에 엔진의 규칙 글자가 들어 있다.
 func TestWinRulesMeanTheSameToBoth(t *testing.T) {
-	w := newWorld(t)
+	w := winWorld(t)
 	put(t, w.src, map[string]string{"[뒤] !공백#/a": "1", "뒤 공백/b": "2", "D/x": "3"})
 	w.scope(func(s *core.Scope) { s.Exclude = []string{"[뒤] !공백#", "D/../로그/"} })
 	w.backup()
@@ -208,7 +210,7 @@ func TestWinLeftoverRoomName(t *testing.T) {
 
 // 못 읽던 파일을 읽을 수 있게 되면, 스스로 다시 백업하고 되살려 봐서 초록이 된다.
 func TestWinPartialHeals(t *testing.T) {
-	w := newWorld(t)
+	w := winWorld(t)
 	p := filepath.Join(w.src, "계약서.txt")
 	must(t, sheet.Deny(p))
 	w.backup()
@@ -226,7 +228,7 @@ func TestWinPartialHeals(t *testing.T) {
 
 // 뺀 DB의 폴더와 밖을 가리키는 링크를 되살릴 때도, 종이로 되살릴 때도 말한다.
 func TestWinLeftOutIsSaidEverywhere(t *testing.T) {
-	w := newWorld(t)
+	w := winWorld(t)
 	put(t, w.src, map[string]string{"디비/PG_VERSION": "18", "디비/global/pg_control": "x"})
 	if err := os.Symlink(`C:\Windows`, filepath.Join(w.src, "밖")); errors.Is(err, win.ERROR_PRIVILEGE_NOT_HELD) {
 		t.Skip("NOT RUN: 링크를 만들 권한이 없다")
@@ -244,4 +246,19 @@ func TestWinLeftOutIsSaidEverywhere(t *testing.T) {
 	if r := w.rescue()[0]; r.OK || !strings.Contains(r.Text, "DB의 폴더 1개") || r.Files.Special != 1 || r.Files.Missing+r.Files.Mismatch != 0 {
 		t.Errorf("종이로 되살리면서 뺀 것을 말하지 않는다: %+v", r)
 	}
+}
+
+// winWorld 는 공통 시험의 world를 Windows의 일꾼(RunWindows)으로 돌린다. 공통의 Run으로 돌리면 우리 제품이 아닌 것을 시험하게 된다.
+func winWorld(t *testing.T) *world {
+	t.Helper()
+	w := newWorld(t)
+	w.stop()
+	a, err := Open(Options{Dir: w.dir, Engine: os.Getenv("DRC_TEST_KOPIA"), Programs: bin, Now: func() time.Time { return w.now }})
+	must(t, err)
+	c, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() { a.RunWindows(c, false); close(done) }()
+	w.a, w.stop = a, sync.OnceFunc(func() { cancel(); <-done; _ = a.Close() })
+	t.Cleanup(w.stop)
+	return w
 }

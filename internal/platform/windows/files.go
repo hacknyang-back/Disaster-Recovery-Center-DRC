@@ -57,6 +57,39 @@ func finalOf(h win.Handle) (string, error) {
 	return strings.TrimPrefix(s, `\\?\`), nil
 }
 
+// Written 은 파일의 진짜 크기와, 그 가운데 정말로 쓰인 데까지의 길이다. 뒤는 아직 아무것도 쓰지 않아 0으로 읽힌다.
+// 폴더 목록은 누가 열어 둔 파일의 크기를 옛 값으로 알려 주므로 파일을 열어서 묻는다. 묻는 기능이 없는 디스크(FAT, 공유 폴더)에서는 둘이 같다고 답한다.
+func Written(p string) (size, written int64, err error) {
+	h, i, err := openSelf(p, win.FILE_READ_ATTRIBUTES, holdShare|win.FILE_SHARE_DELETE)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer win.CloseHandle(h)
+	size = int64(i.FileSizeHigh)<<32 | int64(i.FileSizeLow)
+	const queryRegions, inUse = 0x90284, 1 // FSCTL_QUERY_FILE_REGIONS, FILE_REGION_USAGE_VALID_CACHED_DATA
+	ask := struct {
+		from, length int64
+		usage, _     uint32
+	}{0, size, inUse, 0}
+	var out struct {
+		flags, total, n, _ uint32
+		at                 [16]struct {
+			from, length int64
+			usage, _     uint32
+		}
+	}
+	var got uint32
+	if size == 0 || win.DeviceIoControl(h, queryRegions, (*byte)(unsafe.Pointer(&ask)), uint32(unsafe.Sizeof(ask)), (*byte)(unsafe.Pointer(&out)), uint32(unsafe.Sizeof(out)), &got, nil) != nil {
+		return size, size, nil
+	}
+	for _, r := range out.at[:min(out.n, uint32(len(out.at)))] {
+		if r.usage&inUse != 0 {
+			written = max(written, min(r.from+r.length, size))
+		}
+	}
+	return size, written, nil
+}
+
 // Final 은 진짜 경로다. 알 수 없으면 적은 그대로 준다.
 func Final(p string) string {
 	if q, err := finalPath(p); err == nil {

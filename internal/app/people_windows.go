@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/core"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/manifest"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/platform/windows"
 )
@@ -161,17 +162,25 @@ func hideDenied(t *manifest.Table, n *manifest.Notes, from string, r *windows.Re
 
 // trueSizes 는 파일을 하나씩 열어 진짜 크기를 본다. Windows의 폴더 목록은 누가 열어 둔 파일의 크기를 옛 값으로 알려 준다.
 // 한 순간을 붙잡았으면 크기만 바로 적는다. 붙잡지 못했으면 지금 바뀌고 있는 파일이므로 견줄 수 없다고 적는다.
-func trueSizes(t *manifest.Table, from string, frozen bool) {
+//
+// 붙잡은 순간에 쓰던 파일은 끝부분이 아직 디스크에 내려가지 않아 0으로 담길 수 있다(시험에서 64KB가 그랬다). 사본끼리 견주면 똑같이 0이라 같다고 나온다.
+// 그래서 "정말로 쓰인 데"가 크기보다 짧은 파일은 원본(root)에도 물어, 원본은 더 쓰여 있으면 "도중에 바뀜"으로 적는다. 원본도 같으면 자리만 잡아 둔 파일이다.
+func trueSizes(t *manifest.Table, from, root string) {
+	frozen := from != root
 	t.Head.Bytes = 0
 	for i := range t.Entries {
 		e := &t.Entries[i]
 		if e.Type == "f" && e.Why == "" {
-			st, err := os.Lstat(from + `\` + filepath.FromSlash(manifest.Name(*e)))
-			switch {
-			case err == nil && st.Size() == e.Size:
-			case err == nil && frozen:
-				e.Size = st.Size()
-			case !e.Vol:
+			rel := `\` + filepath.FromSlash(manifest.Name(*e))
+			size, done, err := windows.Written(from + rel)
+			ok := err == nil && (frozen || size == e.Size)
+			if ok && frozen && done < size {
+				_, now, err := windows.Written(root + rel)
+				ok = err == nil && now == done
+			}
+			if ok {
+				e.Size = size
+			} else if !e.Vol {
 				e.Hash, e.Why = "", manifest.WhyChanging
 			}
 		}
@@ -185,7 +194,7 @@ var nests sync.Map
 // nest 는 고른 윗폴더 안에 우리만 쓰는 폴더를 만든다. 되살리기와 견주기를 여기서 끝낸 다음에 사람에게 넘긴다.
 // 처음부터 그 사람이 쓸 수 있으면, 되살리는 동안 폴더를 다른 곳을 가리키는 링크로 바꿔 서비스가 엉뚱한 곳에 쓰게 할 수 있다.
 func (a *App) nest(g *windows.Grip) (*windows.Grip, error) {
-	base := "노아가 되살림 " + a.now().Local().Format("2006-01-02 15시 04분")
+	base := "노아가 되살림 " + a.now().In(core.KST).Format("2006-01-02 15시 04분")
 	for n := 1; n < 1000; n++ {
 		name := base
 		if n > 1 {
@@ -217,9 +226,6 @@ func (a *App) guardStore(p string) error {
 	}
 	if ok, err := windows.HasRights(p); err != nil || !ok {
 		return err
-	}
-	if _, err := os.Lstat(p); errors.Is(err, fs.ErrNotExist) {
-		return nil // 없는 까닭은 엔진이 가려서 말한다
 	}
 	ok, err := windows.Guarded(p)
 	if err != nil || ok {

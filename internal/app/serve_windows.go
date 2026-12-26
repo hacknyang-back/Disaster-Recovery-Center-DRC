@@ -189,6 +189,7 @@ func (d *desk) fromWeb(in http.Handler) http.Handler {
 // words 는 공통의 글 가운데 Windows에서는 거짓 안내가 되는 것이다. 공통이 바뀌어 없어지면 TestWindowsWords가 떨어진다.
 var words = [][2]string{
 	{`예: /home/me/문서`, `예: C:\\회사\\문서`},
+	{`예: /srv/shop/uploads`, `예: D:\\거래처`},
 	{`예: /media/me/외장디스크/노아`, `예: E:\\노아`},
 	{`예: /media/me/새디스크/노아`, `예: F:\\노아`},
 	{`이름의 글자가 깨져 있어 그대로 되살릴 수 없는 파일`, `이름을 Windows가 다르게 읽어(CON, 끝의 점, 크기만 다른 같은 이름) 담지 않은 것`},

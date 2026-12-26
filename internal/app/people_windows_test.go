@@ -126,14 +126,45 @@ func TestSizeOfAnOpenFile(t *testing.T) {
 	mk := func() *manifest.Table {
 		return &manifest.Table{Entries: []manifest.Entry{{Path: "일지.bin", Type: "f", Size: i.Size(), Hash: "x"}}}
 	}
+	twin := t.TempDir() // 붙잡은 순간을 흉내 낸 다른 폴더
+	must(t, os.WriteFile(filepath.Join(twin, "일지.bin"), make([]byte, 5000), 0o600))
 	a := mk()
-	trueSizes(a, d, true)
+	trueSizes(a, twin, d)
 	if e := a.Entries[0]; e.Size != 5000 || e.Hash != "x" || a.Head.Bytes != 5000 {
 		t.Errorf("붙잡은 순간의 크기가 아니다: %+v", e)
 	}
 	b := mk()
-	trueSizes(b, d, false)
+	trueSizes(b, d, d)
 	if e := b.Entries[0]; e.Why != manifest.WhyChanging || e.Hash != "" {
 		t.Errorf("바뀌고 있는 파일을 견줄 수 있다고 했다: %+v", e)
+	}
+}
+
+// 붙잡은 순간에 끝부분이 디스크에 내려가지 않은 파일. 사본에는 0이 담기고, 사본끼리 견주면 같다고 나온다.
+func TestTailThatWasNotWritten(t *testing.T) {
+	make1 := func(d string, written, size int64) {
+		f, err := os.Create(filepath.Join(d, "장부"))
+		must(t, err)
+		_, err = f.Write(make([]byte, written))
+		must(t, err)
+		must(t, f.Truncate(size))
+		must(t, f.Close())
+	}
+	for _, c := range []struct {
+		name         string
+		frozen, live int64
+		why          string
+	}{{"원본은 더 쓰여 있다", 70_000, 200_000, manifest.WhyChanging}, {"원본도 자리만 잡아 두었다", 70_000, 70_000, ""}, {"다 쓰였다", 200_000, 200_000, ""}} {
+		snap, root := t.TempDir(), t.TempDir()
+		make1(snap, c.frozen, 200_000)
+		make1(root, c.live, 200_000)
+		if size, done, err := windows.Written(filepath.Join(snap, "장부")); err != nil || size != 200_000 || done < c.frozen || c.frozen < size && done == size {
+			t.Fatalf("%s: 쓰인 데를 알지 못한다: %d %d %v", c.name, size, done, err)
+		}
+		tab := &manifest.Table{Entries: []manifest.Entry{{Path: "장부", Type: "f", Size: 200_000, Hash: "x"}}}
+		trueSizes(tab, snap, root)
+		if got := tab.Entries[0].Why; got != c.why {
+			t.Errorf("%s: %q라고 했다", c.name, got)
+		}
 	}
 }

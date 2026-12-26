@@ -175,6 +175,11 @@ func elevated(o options) error {
 		}
 		return nil
 	}
+	if o.owner == "" { // 관리자가 주인을 말하지 않고 다시 설치하면 전의 주인을 그대로 둔다
+		if data, err := win.KnownFolderPath(win.FOLDERID_ProgramData, 0); err == nil {
+			o.owner = windows.Owner(filepath.Join(data, "Noah"))
+		}
+	}
 	if o.owner == "" {
 		u, err := tok.GetTokenUser()
 		if err != nil {
