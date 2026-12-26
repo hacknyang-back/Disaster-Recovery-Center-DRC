@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"unsafe"
 
@@ -96,64 +97,104 @@ func (w Windows) CheckInstall(stateDir string) (out []platform.Problem) {
 	return
 }
 
-// Private 는 폴더와 그 안의 것을 시스템과 관리자(와 more에 적은 이름)만 쓸 수 있게 한다. 윗폴더에서 물려받던 것은 끊는다.
-// 안에 있던 것의 권한도 새로 물려받게 한다. 링크는 따라가지 않는다.
-func Private(dir string, more ...string) error {
+// Private 는 폴더와 그 안의 것을 시스템과 관리자(와 more에 적은 이름)만 쓸 수 있게 한다. 윗폴더에서 물려받던 것은 끊고, 되살리는 엔진 때문에 남은
+// "낮음" 표시와 한 번 쓴 이름(S-1-9-…)도 지운다. more의 이름은 맨 마지막에 들어온다: 안의 것을 고치는 동안 그 사람이 폴더를 링크로 바꿔치면,
+// 높은 권한으로 도는 우리가 엉뚱한 곳(C:\Windows)의 권한을 고치게 된다. 그래서 하나하나 열어서, 연 것이 정말 이 폴더 안에 있는지 보고 고친다.
+func Private(dir string, more ...string) error { return rights(dir, more, nil) }
+
+// GuardStore 는 보관하는 폴더를 시스템과 관리자만 고칠 수 있게 한다. 읽는 것은 막지 않는다. 자료는 암호로 잠겨 있고, 이 PC가 사라졌을 때
+// 다른 PC에서 종이만으로 열 수 있어야 하기 때문이다. 랜섬웨어가 보통 권한으로 돌면 사본을 지우지 못한다.
+func GuardStore(dir string) error { return rights(dir, nil, []string{"S-1-5-32-545"}) }
+
+func rights(dir string, more, read []string) error {
 	who, err := me()
 	if err != nil {
 		return err
 	}
-	s := "D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
+	base := []string{sidSystem, sidAdmins}
 	if who != sidSystem && !win.GetCurrentProcessToken().IsElevated() {
-		s += "(A;OICI;FA;;;" + who + ")"
+		base = append(base, who)
 	}
 	for _, m := range more {
 		if _, err := win.StringToSid(m); err != nil {
 			return err
 		}
-		s += "(A;OICI;FA;;;" + m + ")"
 	}
+	top, err := openToGuard(dir)
+	if err != nil {
+		return err
+	}
+	defer win.CloseHandle(top)
+	home, err := finalOf(top)
+	if err != nil {
+		return err
+	}
+	if err := setRights(top, true, true, base, nil); err != nil { // 먼저 닫는다
+		return err
+	}
+	all := append(slices.Clone(base), more...)
+	if err := filepath.WalkDir(raw(home), func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if p == raw(home) {
+			return nil
+		}
+		h, err := openToGuard(p)
+		if err != nil {
+			return err
+		}
+		defer win.CloseHandle(h)
+		if at, err := finalOf(h); err != nil || !inside(at, home) {
+			return errors.Join(fmt.Errorf("%s 이(가) 폴더 밖을 가리킵니다", p), err)
+		}
+		return setRights(h, d.IsDir(), false, all, read)
+	}); err != nil {
+		return err
+	}
+	return setRights(top, true, true, all, read) // 다 고친 다음에 연다
+}
+
+// openToGuard 는 링크를 따라가지 않고 권한만 고치려고 연다.
+func openToGuard(p string) (win.Handle, error) {
+	n, err := win.UTF16PtrFromString(raw(p))
+	if err != nil {
+		return 0, err
+	}
+	h, err := win.CreateFile(n, win.READ_CONTROL|win.WRITE_DAC|win.WRITE_OWNER|win.FILE_READ_ATTRIBUTES, win.FILE_SHARE_READ|win.FILE_SHARE_WRITE|win.FILE_SHARE_DELETE, nil, win.OPEN_EXISTING, win.FILE_FLAG_BACKUP_SEMANTICS|win.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		return 0, &fs.PathError{Op: "open", Path: p, Err: err}
+	}
+	return h, nil
+}
+
+// setRights 는 연 것 하나의 권한을 새로 적는다. 아래로 퍼뜨리지 않는다. Windows가 퍼뜨리게 하면 안에 있는 링크를 어떻게 다루는지 우리가 알 수 없다.
+func setRights(h win.Handle, dir, top bool, who, read []string) error {
+	s, flags := "D:AI", "ID"
+	if top {
+		s, flags = "D:PAI", ""
+	}
+	if dir {
+		flags = "OICI" + flags
+	}
+	for _, w := range who {
+		s += "(A;" + flags + ";FA;;;" + w + ")"
+	}
+	for _, w := range read {
+		s += "(A;" + flags + ";FRFX;;;" + w + ")"
+	}
+	s += "S:(ML;" + strings.TrimSuffix(flags, "ID") + ";NW;;;ME)"
 	sd, err := win.SecurityDescriptorFromString(s)
 	if err != nil {
 		return err
 	}
-	acl, _, err := sd.DACL()
-	if err != nil {
-		return err
+	info := win.SECURITY_INFORMATION(win.DACL_SECURITY_INFORMATION | win.LABEL_SECURITY_INFORMATION)
+	if top {
+		info |= win.PROTECTED_DACL_SECURITY_INFORMATION
+	} else {
+		info |= win.UNPROTECTED_DACL_SECURITY_INFORMATION
 	}
-	if st, err := os.Lstat(dir); err != nil || !st.IsDir() {
-		return fmt.Errorf("폴더가 아닙니다: %s", dir)
-	}
-	if err := win.SetNamedSecurityInfo(raw(dir), win.SE_FILE_OBJECT, win.DACL_SECURITY_INFORMATION|win.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, acl, nil); err != nil {
-		return err
-	}
-	label, err := win.SecurityDescriptorFromString("S:(ML;OICI;NW;;;ME)") // 되살리는 엔진 때문에 "낮음"이던 표시를 보통으로 되돌린다
-	if err != nil {
-		return err
-	}
-	sacl, _, err := label.SACL()
-	if err != nil {
-		return err
-	}
-	empty, err := win.ACLFromEntries(nil, nil)
-	if err != nil {
-		return err
-	}
-	return filepath.WalkDir(raw(dir), func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.Type()&(fs.ModeSymlink|fs.ModeIrregular) != 0 {
-			return nil
-		}
-		if err := win.SetNamedSecurityInfo(p, win.SE_FILE_OBJECT, win.LABEL_SECURITY_INFORMATION, nil, nil, nil, sacl); err != nil {
-			return err
-		}
-		if p == raw(dir) {
-			return nil
-		}
-		return win.SetNamedSecurityInfo(p, win.SE_FILE_OBJECT, win.DACL_SECURITY_INFORMATION|win.UNPROTECTED_DACL_SECURITY_INFORMATION, nil, nil, empty, nil)
-	})
+	return win.SetKernelObjectSecurity(h, info, sd)
 }
 
 // NewPrivateDir 은 처음부터 남이 볼 수 없는 폴더를 만든다. 만들고 나서 잠그면 그 사이에 남이 끼어들 수 있다. 이미 있으면 주인과 권한을 확인한다.

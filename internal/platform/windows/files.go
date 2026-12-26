@@ -35,10 +35,18 @@ func finalPath(p string) (string, error) {
 		return "", &fs.PathError{Op: "open", Path: p, Err: err}
 	}
 	defer win.CloseHandle(h)
+	s, err := finalOf(h)
+	if err != nil {
+		return "", &fs.PathError{Op: "final path", Path: p, Err: err}
+	}
+	return s, nil
+}
+
+func finalOf(h win.Handle) (string, error) {
 	b := make([]uint16, win.MAX_LONG_PATH)
 	k, err := win.GetFinalPathNameByHandle(h, &b[0], uint32(len(b)), 0)
 	if err != nil || int(k) >= len(b) {
-		return "", &fs.PathError{Op: "final path", Path: p, Err: errors.Join(err, errors.New("진짜 경로를 알 수 없습니다"))}
+		return "", errors.Join(err, errors.New("진짜 경로를 알 수 없습니다"))
 	}
 	s := win.UTF16ToString(b[:k])
 	if u, ok := strings.CutPrefix(s, `\\?\UNC\`); ok {

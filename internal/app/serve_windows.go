@@ -1,0 +1,427 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/engine"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/platform/windows"
+)
+
+// Windows의 서비스는 화면을 연 사람보다 힘이 세다. 그래서 공통의 부탁 목록(api) 앞에 접수대를 하나 둔다. 접수대는 누가 부탁했는지 알아내고,
+// 사람이 고른 자리는 그 사람의 권한으로 먼저 열어 본 다음에만 안으로 넘긴다.
+
+type desk struct {
+	a   *App
+	api http.Handler
+	mu  sync.Mutex
+	who map[string]*windows.Caller // 표나 화면 열쇠의 해시 → 그것을 받아 간 사람
+}
+
+type connKey struct{}
+type callerKey struct{}
+
+// ServeWindows 는 통로와 화면의 문을 연다. ui가 거짓이면 통로만 연다.
+func (a *App) ServeWindows(ctx context.Context, ui bool) error {
+	d := &desk{a: a, api: a.api(), who: map[string]*windows.Caller{}}
+	own := server(d.fromPipe())
+	own.ConnContext = func(ctx context.Context, c net.Conn) context.Context { return context.WithValue(ctx, connKey{}, c) }
+	errs := make(chan error, 2)
+	go func() { errs <- own.Serve(a.lock) }()
+	servers := []*http.Server{own}
+	if ui {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			return err
+		}
+		w := &webUI{addr: l.Addr().String(), once: map[string]time.Time{}, in: map[string]time.Time{}}
+		a.mu.Lock()
+		a.web = w
+		a.mu.Unlock()
+		pages := server(d.fromWeb(w.guard(d)))
+		servers = append(servers, pages)
+		go func() { errs <- pages.Serve(l) }()
+	}
+	var err error
+	select {
+	case <-ctx.Done():
+	case <-a.quit:
+	case err = <-errs:
+	}
+	stop, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	for _, s := range servers {
+		_ = s.Shutdown(stop)
+	}
+	return err
+}
+
+// kept 는 답을 바로 보내지 않고 들고 있는다.
+type kept struct {
+	h    http.Header
+	code int
+	b    bytes.Buffer
+}
+
+func (k *kept) Header() http.Header { return k.h }
+func (k *kept) WriteHeader(c int) {
+	if k.code == 0 {
+		k.code = c
+	}
+}
+func (k *kept) Write(b []byte) (int, error) { k.WriteHeader(http.StatusOK); return k.b.Write(b) }
+
+func keep(h http.Handler, r *http.Request) *kept {
+	k := &kept{h: http.Header{}}
+	h.ServeHTTP(k, r)
+	k.WriteHeader(http.StatusOK)
+	return k
+}
+
+func (k *kept) send(w http.ResponseWriter) {
+	for n, v := range k.h {
+		w.Header()[n] = v
+	}
+	w.Header().Del("Content-Length")
+	w.WriteHeader(k.code)
+	_, _ = w.Write(k.b.Bytes())
+}
+
+func (d *desk) remember(key string, c *windows.Caller) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if len(d.who) > 1000 { // 표를 끝없이 받아 가도 쌓이지 않는다. 잊힌 화면은 다시 열면 된다
+		clear(d.who)
+	}
+	d.who[digest(key)] = c
+}
+
+func (d *desk) recall(key string) *windows.Caller {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.who[digest(key)]
+}
+
+// fromPipe 는 통로로 온 부탁이다. 누구인지는 Windows가 알려 준다.
+func (d *desk) fromPipe() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, _ := r.Context().Value(connKey{}).(net.Conn)
+		who, err := windows.CallerOf(c)
+		if err != nil {
+			say(w, http.StatusForbidden, err)
+			return
+		}
+		r = r.WithContext(context.WithValue(r.Context(), callerKey{}, who))
+		switch r.Method + " " + r.URL.Path {
+		case "POST /api/own/ticket":
+			k := keep(d.api, r)
+			var v struct{ URL string }
+			if json.Unmarshal(k.b.Bytes(), &v) == nil {
+				if _, t, ok := strings.Cut(v.URL, "#enter="); ok {
+					d.remember(t, who)
+				}
+			}
+			k.send(w)
+		case "POST /api/own/share":
+			d.share(w, r)
+		default:
+			d.ServeHTTP(w, r)
+		}
+	})
+}
+
+// fromWeb 은 화면에서 온 부탁이다. 표를 받아 간 사람이 곧 이 화면의 사람이다.
+func (d *desk) fromWeb(in http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/enter" && r.Method == http.MethodPost {
+			b, err := io.ReadAll(io.LimitReader(r.Body, 4096))
+			if err != nil {
+				say(w, http.StatusBadRequest, errors.New("부탁의 모양이 맞지 않습니다"))
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(b))
+			k := keep(in, r)
+			var q struct{ Ticket string }
+			var v struct{ Key string }
+			if k.code == http.StatusOK && json.Unmarshal(b, &q) == nil && json.Unmarshal(k.b.Bytes(), &v) == nil && v.Key != "" {
+				d.remember(v.Key, d.recall(q.Ticket))
+			}
+			inWindowsWords(k)
+			k.send(w)
+			return
+		}
+		if c := d.recall(r.Header.Get("X-DRC-Key")); c != nil {
+			r = r.WithContext(context.WithValue(r.Context(), callerKey{}, c))
+		}
+		if r.URL.Path == "/app.js" { // 화면의 글 가운데 리눅스에서만 맞는 말을 바꾼다
+			r.Header.Del("Range")
+			k := keep(in, r)
+			inWindowsWords(k)
+			k.send(w)
+			return
+		}
+		in.ServeHTTP(w, r)
+	})
+}
+
+// words 는 공통의 글 가운데 Windows에서는 거짓 안내가 되는 것이다. 공통이 바뀌어 없어지면 TestWindowsWords가 떨어진다.
+var words = [][2]string{
+	{`예: /home/me/문서`, `예: C:\\회사\\문서`},
+	{`예: /media/me/외장디스크/노아`, `예: E:\\노아`},
+	{`예: /media/me/새디스크/노아`, `예: F:\\노아`},
+	{`이름의 글자가 깨져 있어 그대로 되살릴 수 없는 파일`, `이름을 Windows가 다르게 읽어(CON, 끝의 점, 크기만 다른 같은 이름) 담지 않은 것`},
+	{`이름의 글자가 깨짐`, `담지 않은 이름`},
+	{`터미널에서 drc ui를 치고, 나온 주소로 여세요.`, `시작 메뉴에서 노아를 여세요.`},
+	{`이 화면은 끝났습니다. 터미널에서 drc ui를 다시 치세요`, `이 화면은 끝났습니다. 시작 메뉴에서 노아를 다시 여세요`},
+	{`쓴 표이거나 시간이 지났습니다. drc ui를 다시 치세요`, `이미 쓴 주소이거나 시간이 지났습니다. 시작 메뉴에서 노아를 다시 여세요`},
+	{`전체 경로(/로 시작하는 경로)를 적어 주세요`, `전체 경로(C:\\회사\\문서처럼)를 적어 주세요`},
+}
+
+func inWindowsWords(k *kept) {
+	b := k.b.Bytes()
+	for _, w := range words {
+		b = bytes.ReplaceAll(b, []byte(w[0]), []byte(w[1]))
+	}
+	k.b = *bytes.NewBuffer(b)
+}
+
+func decode(r *http.Request, into any) error {
+	d := json.NewDecoder(io.LimitReader(r.Body, maxBody))
+	d.DisallowUnknownFields()
+	if d.Decode(into) != nil {
+		return errors.New("부탁의 모양이 맞지 않습니다")
+	}
+	return nil
+}
+
+func (d *desk) pass(r *http.Request, body any) *kept {
+	b, _ := json.Marshal(body)
+	r = r.Clone(r.Context())
+	r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(b)), int64(len(b))
+	return keep(d.api, r)
+}
+
+func (d *desk) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	k, err := d.serve(r)
+	switch {
+	case err != nil:
+		k = keep(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { say(w, http.StatusBadRequest, err) }), r)
+	case k == nil:
+		k = keep(d.api, r)
+	}
+	if k.code >= 400 || r.URL.Path == "/api/state" || r.URL.Path == "/api/wait" {
+		inWindowsWords(k)
+	}
+	k.send(w)
+}
+
+func (d *desk) serve(r *http.Request) (*kept, error) {
+	who, _ := r.Context().Value(callerKey{}).(*windows.Caller)
+	give := func(v any) (*kept, error) {
+		return keep(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { answer(w, v) }), r), nil
+	}
+	route := r.Method + " " + r.URL.Path
+	if who == nil && slices.Contains([]string{"GET /api/state", "GET /api/dirs", "POST /api/folder", "POST /api/setup", "POST /api/office", "POST /api/office/move", "POST /api/restore"}, route) {
+		return nil, errors.New("누가 부탁했는지 알 수 없습니다. 시작 메뉴에서 노아를 다시 여세요")
+	}
+	switch route {
+	case "GET /api/state":
+		s := d.a.State()
+		s.Home = who.Home() // 서비스 계정의 폴더가 아니라 화면을 연 사람의 폴더다
+		return give(s)
+	case "GET /api/dirs":
+		v, err := dirsFor(who, r.URL.Query().Get("path"))
+		if err != nil {
+			return nil, err
+		}
+		return give(v)
+	case "POST /api/folder":
+		var q struct{ Path, Name string }
+		if err := decode(r, &q); err != nil {
+			return nil, err
+		}
+		at, err := who.Readable(q.Path)
+		if err != nil {
+			return nil, err
+		}
+		q.Path = at
+		return d.pass(r, q), nil
+	case "POST /api/setup":
+		var q struct{ Folder, Store string }
+		if err := decode(r, &q); err != nil {
+			return nil, err
+		}
+		at, err := who.Readable(q.Folder)
+		if err != nil {
+			return nil, err
+		}
+		q.Folder = at
+		return d.store(r, who, &q.Store, func() any { return q })
+	case "POST /api/office", "POST /api/office/move":
+		var q struct{ Path string }
+		if err := decode(r, &q); err != nil {
+			return nil, err
+		}
+		return d.store(r, who, &q.Path, func() any { return q })
+	case "POST /api/restore":
+		var q struct{ Item, Store, Snapshot, Sub, Parent string }
+		if err := decode(r, &q); err != nil {
+			return nil, err
+		}
+		if q.Parent == "" {
+			q.Parent = who.Home()
+		}
+		g, err := who.Writable(q.Parent)
+		if err != nil {
+			return nil, err
+		}
+		q.Parent = g.Path
+		j := d.a.RestoreWindows(q.Item, q.Store, q.Snapshot, q.Sub, q.Parent)
+		go func() { // 되살리기가 끝날 때까지 윗폴더를 붙잡아 둔다. 그사이 다른 곳을 가리키는 링크로 바꿔칠 수 없다
+			defer g.Close()
+			_, _ = d.a.Wait(context.Background(), j.ID)
+		}()
+		return give(map[string]string{"job": j.ID})
+	case "POST /api/paper":
+		html, id, err := d.a.MakePaperWindows()
+		if err != nil {
+			return nil, err
+		}
+		return give(map[string]string{"html": html, "id": id})
+	}
+	return nil, nil
+}
+
+// store 는 보관할 곳을 정하는 부탁이다. 새로 만든 폴더는 보통 권한으로 지우거나 고치지 못하게 한다.
+func (d *desk) store(r *http.Request, who *windows.Caller, p *string, body func() any) (*kept, error) {
+	at := filepath.Clean(*p)
+	if *p == "" || filepath.Dir(at) == at {
+		return nil, errors.New(`드라이브 맨 위가 아니라 폴더 이름까지 적어 주세요. 노아가 새로 만듭니다. 예: E:\노아`)
+	}
+	g, err := who.Writable(filepath.Dir(at))
+	if err != nil {
+		return nil, err
+	}
+	defer g.Close()
+	at = filepath.Join(g.Path, filepath.Base(at))
+	fresh := true
+	if st, err := os.Lstat(at); err == nil {
+		if !st.IsDir() {
+			return nil, fmt.Errorf("폴더가 아닙니다: %s", at)
+		}
+		own, err := who.Writable(at) // 이미 있는 폴더면 그 안에도 쓸 수 있는 사람이어야 한다
+		if err != nil {
+			return nil, err
+		}
+		at = own.Path
+		_ = own.Close()
+		l, err := os.ReadDir(at)
+		fresh = err == nil && len(l) == 0
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	if err := d.a.joinShare(at); err != nil {
+		return nil, err
+	}
+	*p = at
+	k := d.pass(r, body())
+	if ok, err := windows.HasRights(at); k.code == http.StatusOK && fresh && err == nil && ok && windows.ShareOf(at) == "" {
+		if err := windows.GuardStore(at); err != nil {
+			return nil, fmt.Errorf("보관할 폴더의 권한을 정하지 못했습니다: %w", err)
+		}
+	}
+	return k, nil
+}
+
+// dirsFor 는 폴더 고르기다. 그 사람이 볼 수 있는 폴더만 나온다. 드라이브 맨 위에서 한 번 더 올라가면 드라이브들이 나온다.
+func dirsFor(who *windows.Caller, p string) (map[string]any, error) {
+	if q := strings.TrimLeft(p, `/\`); len(q) == 2 && q[1] == ':' {
+		p = q + `\`
+	}
+	if p == "/" {
+		return map[string]any{"at": "/", "up": "/", "dirs": windows.Drives()}, nil
+	}
+	if p == "" {
+		p = who.Home()
+	}
+	var at string
+	var l []string
+	if err := who.Do(func() (err error) { at, l, err = Dirs(p); return }); err != nil {
+		return nil, err
+	}
+	l = slices.DeleteFunc(l, func(n string) bool { return strings.HasPrefix(n, "$") || n == "System Volume Information" })
+	up := filepath.Dir(at)
+	if up == at && windows.ShareOf(at) == "" {
+		up = "/"
+	}
+	return map[string]any{"at": at, "up": up, "dirs": l}, nil
+}
+
+// 공유 폴더(NAS)의 계정. 서비스는 사람이 Windows에 저장해 둔 계정을 쓸 수 없어서 따로 받아 DPAPI로 잠가 둔다.
+type shareKey struct{ User, Password string }
+
+func shareName(share string) string {
+	h := sha256.Sum256([]byte(strings.ToLower(share)))
+	return "share." + hex.EncodeToString(h[:12])
+}
+
+func (a *App) joinShare(p string) error {
+	share := windows.ShareOf(p)
+	if share == "" {
+		return nil
+	}
+	b, err := a.plat.LoadSecret(shareName(share))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil // 계정 없이도 열리는 공유 폴더일 수 있다. 안 열리면 여는 쪽이 말한다
+	}
+	var k shareKey
+	if err == nil {
+		err = json.Unmarshal(b, &k)
+	}
+	if err != nil {
+		return errors.New("공유 폴더의 계정을 읽지 못했습니다. drc share로 다시 넣어 주세요")
+	}
+	if err := windows.JoinShare(share, k.User, k.Password); err != nil {
+		return fmt.Errorf("%w\n%w", engine.ErrUnreachable, err)
+	}
+	return nil
+}
+
+func (d *desk) share(w http.ResponseWriter, r *http.Request) {
+	var q struct{ Share, User, Password string }
+	if err := decode(r, &q); err != nil {
+		say(w, http.StatusBadRequest, err)
+		return
+	}
+	at := windows.ShareOf(q.Share)
+	if at == "" || q.User == "" {
+		say(w, http.StatusBadRequest, errors.New(`공유 폴더(\\서버\이름)와 계정 이름을 적어 주세요`))
+		return
+	}
+	windows.LeaveShare(at)
+	if err := windows.JoinShare(at, q.User, q.Password); err != nil {
+		say(w, http.StatusBadRequest, err)
+		return
+	}
+	b, _ := json.Marshal(shareKey{q.User, q.Password})
+	if err := d.a.plat.SaveSecret(shareName(at), b); err != nil {
+		say(w, http.StatusBadRequest, err)
+		return
+	}
+	answer(w, map[string]bool{"ok": true})
+}

@@ -208,7 +208,7 @@ func (Windows) DialLocal(ctx context.Context, stateDir string) (net.Conn, error)
 		return nil, err
 	}
 	for {
-		h, err := win.CreateFile(n, win.FILE_GENERIC_READ|win.FILE_WRITE_DATA, 0, nil, win.OPEN_EXISTING, win.FILE_FLAG_OVERLAPPED|win.SECURITY_SQOS_PRESENT|win.SECURITY_IDENTIFICATION, 0)
+		h, err := win.CreateFile(n, win.FILE_GENERIC_READ|win.FILE_WRITE_DATA, 0, nil, win.OPEN_EXISTING, win.FILE_FLAG_OVERLAPPED|win.SECURITY_SQOS_PRESENT|win.SECURITY_IMPERSONATION, 0)
 		switch {
 		case errors.Is(err, win.ERROR_PIPE_BUSY):
 			select {
