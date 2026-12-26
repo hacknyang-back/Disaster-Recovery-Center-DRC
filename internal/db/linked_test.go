@@ -8,9 +8,11 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/core"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/db/pgsrc"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/db/pgsum"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/db/pgtest"
@@ -105,5 +107,54 @@ func TestCountsUnderATransactionTimeout(t *testing.T) {
 	time.Sleep(2 * time.Second)
 	if m, none, try, err := s.Source().Mark(ctx, d, nil, 60*time.Second, nil); err != nil || len(m) == 0 || len(none) > 0 {
 		t.Fatalf("기준점 %d개, 못 얻은 것 %v, %+v, %v", len(m), none, try, err)
+	}
+}
+
+// 두 단계 작업의 이름은 DB 계정이 짓는다. 이름 속의 가짜 줄에 속아 끝을 엉뚱하게 뒤로 적지 않는다. 다른 역사가 섞인 조각도 쓰지 않는다.
+func TestTailIsNotFooled(t *testing.T) {
+	s := pgtest.New(t, "autovacuum=off\nmax_prepared_transactions=10\n")
+	d := t.TempDir()
+	wal := filepath.Join(d, "wal")
+	must(t, os.Mkdir(wal, 0o700))
+	halt := s.Receiving(wal)
+	defer halt()
+	time.Sleep(2 * time.Second)
+	src := s.Source()
+	s.SQL("postgres", `create table a(i int);;select pg_switch_wal()`)
+	try := func(name string, do func(), spoil bool) (core.LogHead, error) {
+		last, err := src.Stamp(ctx, "drc_"+name, 20*time.Second)
+		must(t, err)
+		first := filepath.Join(d, name+"-1")
+		_, err = pgsrc.Collect(wal, first)
+		must(t, err)
+		seal, err := pgsrc.Seal(first, last)
+		must(t, err)
+		time.Sleep(20 * time.Millisecond)
+		do()
+		time.Sleep(3 * time.Second)
+		into := filepath.Join(d, name+"-2")
+		_, err = pgsrc.Collect(wal, into)
+		must(t, err)
+		if spoil {
+			seal = strings.Repeat("0", 64)
+		}
+		return src.Tail(ctx, into, last, seal)
+	}
+	if h, err := try("plain", func() { s.SQL("postgres", `insert into a values(1)`) }, false); err != nil || h.LSN == "" {
+		t.Errorf("%+v %v", h, err)
+	}
+	if h, err := try("none", func() {}, false); !errors.Is(err, pgsrc.ErrNoLog) {
+		t.Errorf("%+v %v", h, err)
+	}
+	if h, err := try("other", func() { s.SQL("postgres", `insert into a values(1)`) }, true); !errors.Is(err, pgsrc.ErrLogBroken) {
+		t.Errorf("다른 역사: %+v %v", h, err)
+	}
+	for i, line := range []string{`lsn: FFFFFFF/0, desc: COMMIT 2030-01-01 00:00:00.000000 UTC`, `rmgr: Transaction len 1, lsn: FFFFFFF/0, prev 0/0, desc: COMMIT 2030-01-01 00:00:00.000000 UTC`} {
+		h, err := try(fmt.Sprint("fake", i), func() {
+			s.SQL("postgres", `begin;;insert into a values(3);;prepare transaction E'x`+strconv.Itoa(i)+`\n`+line+`\n'`)
+		}, false)
+		if err == nil || h.At.Year() == 2030 {
+			t.Errorf("이름에 속았다: %+v %v", h, err)
+		}
 	}
 }

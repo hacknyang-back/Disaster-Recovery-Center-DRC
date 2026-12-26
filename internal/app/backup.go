@@ -30,7 +30,11 @@ func (a *App) Backup(item string) *Job {
 		}
 		r := core.Run{Target: a.Target().ID, Item: it.ID, Job: "backup", Store: s.ID, Start: a.now(), Scope: &it.Scope}
 		var there []engine.Snapshot
-		run, done := a.spare(ctx, a.path("work"), s.Path)
+		watch := []string{s.Path}
+		if it.Kind != "folder" { // DB 전체는 노아의 폴더에 잠깐 뜬다. 폴더는 저장소로 바로 간다
+			watch = append(watch, a.path("work"))
+		}
+		run, done := a.spare(ctx, watch...)
 		if it.Kind == "folder" {
 			there, err = a.backupFolder(run, j, it, s, &r)
 		} else {

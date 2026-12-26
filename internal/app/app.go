@@ -620,6 +620,11 @@ func (a *App) office(ctx context.Context, path string, move bool) (id string, er
 	if err != nil {
 		return "", err
 	}
+	for _, it := range t.Items { // 옛 곳의 사본은 그대로 남는다. 지금까지의 변경 기록도 짝이 있는 그곳에 마지막으로 담는다
+		if move && it.DB != nil {
+			_, _ = a.SaveLog(ctx, it) // 옛 곳이 고장 나서 옮기는 것일 수 있다. 안 돼도 옮긴다
+		}
+	}
 	return s.ID, a.change(func(t *core.Target) error {
 		for _, it := range t.Items { // 만드는 사이에 지킬 폴더가 더해졌을 수 있다
 			if it.Scope.Path != "" && (inside(dst, it.Scope.Path) || inside(it.Scope.Path, dst)) {

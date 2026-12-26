@@ -117,14 +117,19 @@ func (a *App) brake(ctx context.Context, it core.Item) bool {
 			stop()
 		}
 	}
-	if last {
+	st, now := a.dbState(it.ID), ""
+	if s, err := a.store(""); err == nil {
+		now = s.ID
+	}
+	useless := st.Store != now || len(st.Bases) == 0 // 짝이 되는 전체 사본이 아직 없다. 담아도 되살릴 수 없고, 두면 백업할 자리만 막는다
+	if last || useless {
 		if l, err := os.ReadDir(a.wal(it.ID)); err == nil {
 			for _, e := range l {
 				_ = os.Remove(filepath.Join(a.wal(it.ID), e.Name()))
 			}
 		}
 	}
-	return cut || last
+	return cut || last || useless
 }
 
 // brakeLoop 는 10초마다 본다. 변경 기록 담기가 오래 걸리는 동안에도 봐야 하므로 따로 돈다.

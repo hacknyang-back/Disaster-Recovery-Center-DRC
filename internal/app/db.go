@@ -35,6 +35,7 @@ type dbState struct {
 	Store  string       `json:"store"`
 	Line   string       `json:"line"`           // 끊김 없이 받은 한 줄. 끊기면 새 번호로 새 줄을 시작한다
 	Left   string       `json:"left,omitempty"` // 끊긴 옛 줄. 받아 둔 것이 아직 폴더에 있다
+	Seal   string       `json:"seal,omitempty"` // Last를 담을 때 그 조각의 해시(pgsrc.Seal)
 	Last   core.LogHead `json:"last,omitzero"`  // 마지막으로 담은 끝. 다음 것이 여기서 이어지는지 본다
 	Bases  []dbBase     `json:"bases"`
 }
@@ -487,17 +488,30 @@ func (a *App) backupDB(ctx context.Context, j *Job, it core.Item, s core.Store, 
 func (a *App) suddenDB(past []core.Run, now core.Marks) bool {
 	type table struct {
 		rows    int64
-		settled bool // 가장 최근에 센 것을 이미 봤다
-		blank   bool // 요즘 비어 있던 적이 있다. 비었다 찼다 하는 표다
+		settled bool  // 가장 최근에 센 것을 이미 봤다
+		next    int64 // 바로 뒤의 날에 센 줄 수
+		emptied int   // 차 있다가 빈 횟수
 	}
 	was, seen := map[string]map[string]*table{}, 0 // DB마다, 표마다 마지막으로 셀 수 있었던 때의 줄 수. 어제 못 셌으면 그제 것을 본다
+	known := map[string]bool{}                     // 가장 최근 사본에 있던 DB(못 센 것도). 그 전에 없앤 DB를 날마다 다시 묻지 않는다
 	for i := len(past) - 1; i >= 0 && seen < 10; i-- {
 		var m core.Marks
 		if past[i].Snapshot == "" || pgroom.ReadJSON(a.marks(past[i].Snapshot), core.FormatMarks, &m) != nil {
 			continue
 		}
-		seen++
-		for name, d := range m.Largest() {
+		dbs := m.Largest()
+		if seen++; seen == 1 {
+			for name := range dbs {
+				known[name] = true
+			}
+			for _, name := range m.NoMark {
+				known[name] = true
+			}
+		}
+		for name, d := range dbs {
+			if !known[name] {
+				continue
+			}
 			first := was[name] == nil
 			if first {
 				was[name] = map[string]*table{}
@@ -513,8 +527,10 @@ func (a *App) suddenDB(past []core.Run, now core.Marks) bool {
 				}
 				if !q.settled {
 					q.rows, q.settled = t.Rows, true
+				} else if t.Rows > 0 && q.next == 0 {
+					q.emptied++
 				}
-				q.blank = q.blank || t.Rows == 0
+				q.next = t.Rows
 			}
 		}
 	}
@@ -525,11 +541,10 @@ func (a *App) suddenDB(past []core.Run, now core.Marks) bool {
 		if !ok && slices.Contains(now.NoMark, name) {
 			continue // 이번에는 못 셌다. 없어진 것이 아니다
 		}
-		rows, shapes := map[string]core.TableSum{}, map[string]bool{}
+		rows, fresh := map[string]core.TableSum{}, map[string]int64{} // 새로 생긴 표는 이름의 숫자만 다른 옛 표가 없어졌을 때만 그 몫으로 센다. 아니면 줄어든 것을 가린다
 		for _, t := range n.Tables {
-			if rows[t.Name] = t; l[t.Name] == nil {
-				shapes[digits.ReplaceAllString(t.Name, "#")] = true
-				after += t.Rows
+			if rows[t.Name] = t; l[t.Name] == nil && digits.MatchString(t.Name) {
+				fresh[digits.ReplaceAllString(t.Name, "#")] += t.Rows
 			}
 		}
 		for t, q := range l {
@@ -539,7 +554,13 @@ func (a *App) suddenDB(past []core.Run, now core.Marks) bool {
 			}
 			before, after = before+q.rows, after+r.Rows
 			// 날짜가 붙은 표를 날마다 새로 만들고 옛것을 없애는 것(report_20261227, log_p12)은 늘 있는 일이다
-			if old := !there && shapes[digits.ReplaceAllString(t, "#")]; r.Rows == 0 && !q.blank && !old {
+			shape := digits.ReplaceAllString(t, "#")
+			left, old := fresh[shape]
+			if old = old && !there; old {
+				k := min(left, q.rows)
+				after, fresh[shape] = after+k, left-k
+			}
+			if r.Rows == 0 && q.emptied < 2 && !old { // 요즘 두 번 넘게 비었던 표는 비었다 찼다 하는 표다
 				emptied = max(emptied, q.rows)
 			}
 		}
@@ -569,6 +590,11 @@ func (a *App) saveTail(ctx context.Context, x engine.Session, it core.Item, src 
 	if st.Left == "" {
 		return nil
 	}
+	if s, err := a.store(""); err != nil {
+		return err
+	} else if st.Store != s.ID { // 짝이 되는 전체 사본이 이 저장소에 없다. 보관할 곳을 바꿀 때 옛 곳에 마지막으로 담아 두었다
+		return a.dropTail(it.ID, st)
+	}
 	d, err := os.MkdirTemp(a.path("work"), "tail-")
 	if err != nil {
 		return err
@@ -577,7 +603,7 @@ func (a *App) saveTail(ctx context.Context, x engine.Session, it core.Item, src 
 	from, err := pgsrc.Collect(a.wal(it.ID), filepath.Join(d, drill.WALDir))
 	var h core.LogHead
 	if err == nil {
-		h, err = src.Tail(ctx, filepath.Join(d, drill.WALDir), st.Last)
+		h, err = src.Tail(ctx, filepath.Join(d, drill.WALDir), st.Last, st.Seal)
 	}
 	switch {
 	case ctx.Err() != nil:
@@ -606,11 +632,15 @@ func (a *App) saveTail(ctx context.Context, x engine.Session, it core.Item, src 
 	case !errors.Is(err, pgsrc.ErrLogBroken) && !errors.Is(err, pgsrc.ErrNoLog) && !errors.Is(err, os.ErrNotExist):
 		return err
 	}
-	if err := os.RemoveAll(a.wal(it.ID)); err != nil {
+	return a.dropTail(it.ID, st)
+}
+
+func (a *App) dropTail(item string, st dbState) error {
+	if err := os.RemoveAll(a.wal(item)); err != nil {
 		return err
 	}
 	st.Left = ""
-	return a.saveDBState(it.ID, st)
+	return a.saveDBState(item, st)
 }
 
 func notReady(detail string) error { return fmt.Errorf("%w\n%s", problem(core.ProbDBNotReady), detail) }
@@ -665,6 +695,9 @@ func (a *App) putLog(ctx context.Context, x engine.Session, it core.Item, src pg
 	}
 	if err == nil {
 		st.Last = h
+		if st.Seal, err = pgsrc.Seal(filepath.Join(d, drill.WALDir), h); err != nil {
+			return h, s.ID, err
+		}
 		err = a.saveDBState(it.ID, st)
 	}
 	return h, s.ID, err
