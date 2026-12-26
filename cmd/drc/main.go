@@ -42,8 +42,14 @@ const help = `노아(DRC) %s — 되살려 보지 않은 백업은 초록이 아
                                지킬 PostgreSQL을 더합니다. 비밀번호는 따로 묻습니다
   drc keep <폴더>              보관할 곳을 정합니다 (외장 디스크처럼 다른 디스크)
   drc move <새 폴더>           보관할 곳을 바꿉니다. 옛 폴더는 그대로 둡니다. 복구 종이를 다시 만들어야 합니다
+  drc far                      인터넷 너머의 잠긴 저장소(S3)를 다른 장소로 정합니다. 묻는 대로 답하세요
+  drc far copy|locks|check     지금 복사하기, 잠금 늘리기, 다시 검사하기
+  drc far policy <버킷> [앞에 붙는 이름]
+                               저장소 회사의 화면에 붙여 넣을 권한 문서를 보여 줍니다
   drc backup [항목]            지금 백업합니다
-  drc drill [항목]             지금 되살려 보고 원본 기록과 견줍니다
+  drc drill [항목] [--far] [--at "2026-12-25 02:59"]
+                               지금 되살려 보고 원본 기록과 견줍니다. --far면 다른 장소의 사본으로 하고,
+                               --at을 붙이면 다른 장소를 그때의 모습(누가 건드리기 전)으로 엽니다
   drc copies [항목]            사본 목록
   drc restore <항목> <사본> [--sub 이름] [--to 윗폴더]
                                새 폴더에 되살립니다. 있던 것을 덮지 않습니다
@@ -115,6 +121,7 @@ func run(ctx context.Context, cmd string, args []string) error {
 	}
 	sub, to, out := f.String("sub", "", "사본 안의 폴더나 파일 하나"), f.String("to", "", "새 폴더를 만들 윗폴더"), f.String("out", "", "종이를 쓸 파일")
 	at, pg := f.String("at", "", "DB를 되돌릴 시각. 예: 2026-12-25 02:59 (한국 시각)"), f.String("pg", "", "PostgreSQL 프로그램 폴더")
+	far := f.Bool("far", false, "다른 장소의 사본")
 	name, store := f.String("name", "", "보일 이름"), f.String("store", "", "보관하는 곳 번호")
 	pos, err := parse(f, args)
 	if err != nil {
@@ -189,13 +196,33 @@ func run(ctx context.Context, cmd string, args []string) error {
 			return err
 		}
 		fmt.Fprintf(out1, "깨진 기록장을 %s 로 옮기고 새로 시작했습니다. 다시 되살려 볼 때까지 모두 \"모름\"입니다\n", m.Moved)
+	case "far":
+		return c.far(ctx, arg(0), arg(1), arg(2))
 	case "backup", "drill":
 		items, err := c.items(ctx, arg(0))
 		if err != nil {
 			return err
 		}
+		when, err := moment(*at)
+		if err != nil {
+			return err
+		}
+		if *far {
+			var s app.State
+			if err := c.get(ctx, "/api/state", &s); err != nil {
+				return err
+			}
+			for _, o := range s.Target.Stores {
+				if o.Place == core.PlaceFar {
+					*store = o.ID
+				}
+			}
+			if *store == "" {
+				return errors.New("다른 장소를 아직 정하지 않았습니다. drc far를 치세요")
+			}
+		}
 		for _, it := range items {
-			err = errors.Join(err, c.job(ctx, "/api/"+cmd, map[string]string{"item": it.ID, "store": *store, "snapshot": arg(1)}, it.Label())) // 하나가 안 돼도 나머지를 한다
+			err = errors.Join(err, c.job(ctx, "/api/"+cmd, map[string]any{"item": it.ID, "store": *store, "snapshot": arg(1), "at": when}, it.Label())) // 하나가 안 돼도 나머지를 한다
 		}
 		return errors.Join(err, c.status(ctx))
 	case "copies":
@@ -498,6 +525,71 @@ func word(s core.State) string {
 	return "모름"
 }
 
+// far 는 다른 장소를 정한다. 비밀값은 명령줄로 받지 않는다. 명령줄은 다른 사용자에게도 보인다.
+func (c *client) far(ctx context.Context, do, bucket, prefix string) error {
+	switch do {
+	case "":
+	case "copy", "locks", "check":
+		return errors.Join(c.job(ctx, "/api/far/"+do, map[string]string{}, "다른 장소"), c.status(ctx))
+	case "policy":
+		var d map[string]string
+		if err := c.get(ctx, "/api/far/policy?"+url.Values{"bucket": {bucket}, "prefix": {prefix}}.Encode(), &d); err != nil {
+			return err
+		}
+		for _, r := range farRoles {
+			fmt.Fprintf(out1, "\n── %s (%s)\n%s\n", r.name, r.note, d[r.id])
+		}
+		return nil
+	default:
+		return errors.New("drc far 뒤에는 copy, locks, check, policy만 올 수 있습니다")
+	}
+	in := bufio.NewReader(os.Stdin)
+	fmt.Fprintln(err1, "버킷은 버전 관리와 객체 잠금(규정 준수, 30일)을 켜고 만들어 두어야 합니다. 열쇠의 권한 문서는 drc far policy로 볼 수 있습니다.\n실제 AWS와 네이버 클라우드에서는 아직 확인하지 않은 기능입니다.")
+	q := map[string]any{}
+	for _, x := range [][2]string{{"endpoint", "저장소 주소 (예: s3.ap-northeast-2.amazonaws.com)"}, {"region", "지역 (예: ap-northeast-2)"}, {"bucket", "버킷 이름"}, {"prefix", "앞에 붙는 이름 (비우면 노아가 정합니다)"}} {
+		v, err := ask(in, x[1], false)
+		if err != nil {
+			return err
+		}
+		q[x[0]] = v
+	}
+	for _, r := range farRoles {
+		a, err := ask(in, r.name+"의 이름"+r.skip, false)
+		if err != nil {
+			return err
+		}
+		s := ""
+		if a != "" || r.skip == "" {
+			if s, err = ask(in, r.name+"의 비밀값", true); err != nil {
+				return err
+			}
+		}
+		q[r.id] = map[string]string{"access": a, "secret": s}
+	}
+	var got struct {
+		ID    string
+		Check core.CheckValue
+	}
+	if err := c.post(ctx, "/api/far", q, &got); err != nil {
+		return err
+	}
+	for _, l := range got.Check.Fit {
+		fmt.Fprintf(out1, "  [%s] %s  %s\n", map[string]string{"ok": "맞음", "bad": "고칠 것"}[l.Result]+map[bool]string{true: "모름"}[l.Result != "ok" && l.Result != "bad"], l.Name, l.Note)
+	}
+	if got.Check.Lock == "none" {
+		fmt.Fprintln(out1, "정했지만 잠기지 않는 저장소입니다. 열쇠를 빼앗기면 사본도 지워집니다")
+	}
+	fmt.Fprintln(out1, "다른 장소를 정하고 첫 복사를 시작했습니다. 복구 종이를 새로 만드세요: drc paper --out 종이.html")
+	return nil
+}
+
+var farRoles = []struct{ id, name, note, skip string }{
+	{"up", "올리는 열쇠", "새 사본을 올리기만", ""},
+	{"read", "읽기 열쇠", "되살릴 때 쓰고 복구 종이에 적힘", ""},
+	{"lock", "잠금 지기 열쇠", "잠금을 늘리기만", ""},
+	{"clean", "정리 열쇠", "지울 수 있음. 저장하지 않으니 봉투에 넣어 둘 것", " (검사에 한 번만 씁니다. 없으면 엔터)"},
+}
+
 func (c *client) status(ctx context.Context) error {
 	var s app.State
 	if err := c.get(ctx, "/api/state", &s); err != nil {
@@ -531,6 +623,11 @@ func (c *client) status(ctx context.Context) error {
 		}
 		fmt.Fprintln(out1, "  잃는 시간:", v.RPO.Text)
 		fmt.Fprintln(out1, "  걸리는 시간:", v.RTO.Text)
+	}
+	for _, o := range s.Target.Stores {
+		if l, ok := s.Verdict.Locks[o.ID]; ok && o.Place == core.PlaceFar {
+			fmt.Fprintf(out1, "\n다른 장소: %s\n  잠금: %s\n", o.Where(), l.Text)
+		}
 	}
 	fmt.Fprintln(out1, "\n복구 종이:", s.Verdict.Paper.Text)
 	for _, r := range s.Verdict.Alarms {

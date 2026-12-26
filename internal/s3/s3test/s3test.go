@@ -50,35 +50,53 @@ func New(t testing.TB, days int, prefix string) *Server {
 	if bin == "" {
 		t.Skip("NOT RUN: DRC_TEST_VGW에 versitygw의 경로를 적어야 한다")
 	}
-	d := t.TempDir()
-	s := &Server{t: t, Dir: d, Bucket: "noah-test", Root: Key{"admin" + random()[:6], random()}}
+	s, stop, err := Start(bin, t.TempDir(), days, prefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.t = t
+	t.Cleanup(stop)
+	return s
+}
+
+// Start 는 시험 밖(시연과 연습)에서도 쓴다.
+func Start(bin, d string, days int, prefix string) (s *Server, stop func(), err error) {
+	s = &Server{Dir: d, Bucket: "noah-test", Root: Key{"admin" + random()[:6], random()}}
 	for _, n := range []string{"data", "old", "iam"} {
-		if err := os.Mkdir(filepath.Join(d, n), 0o700); err != nil {
-			t.Fatal(err)
+		if err = os.Mkdir(filepath.Join(d, n), 0o700); err != nil {
+			return
 		}
 	}
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		t.Fatal(err)
+		return
 	}
 	s.Endpoint = l.Addr().String()
 	_ = l.Close()
 	x := exec.Command(bin, "--port", s.Endpoint, "--iam-dir", filepath.Join(d, "iam"), "posix", "--versioning-dir", filepath.Join(d, "old"), filepath.Join(d, "data"))
 	x.Env = []string{"ROOT_ACCESS_KEY=" + s.Root.Access, "ROOT_SECRET_KEY=" + s.Root.Secret, "PATH=/usr/bin:/bin", "HOME=" + d}
 	x.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
-	log, _ := os.Create(filepath.Join(d, "log"))
-	x.Stdout, x.Stderr = log, log
-	if err := x.Start(); err != nil {
-		t.Fatal(err)
+	log, err := os.Create(filepath.Join(d, "log"))
+	if err != nil {
+		return
 	}
-	t.Cleanup(func() { _ = x.Process.Kill(); _ = x.Wait(); _ = log.Close() })
+	x.Stdout, x.Stderr = log, log
+	if err = x.Start(); err != nil {
+		return
+	}
+	stop = func() { _ = x.Process.Kill(); _ = x.Wait(); _ = log.Close() }
+	defer func() {
+		if err != nil {
+			stop()
+		}
+	}()
 	for i := 0; ; i++ {
 		if c, err := net.Dial("tcp", s.Endpoint); err == nil {
 			_ = c.Close()
 			break
 		} else if i > 100 {
 			b, _ := os.ReadFile(filepath.Join(d, "log"))
-			t.Fatalf("versitygw가 켜지지 않는다: %s", b)
+			return s, stop, fmt.Errorf("versitygw가 켜지지 않는다: %s", b)
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
@@ -86,19 +104,23 @@ func New(t testing.TB, days int, prefix string) *Server {
 	if days > 0 {
 		h["x-amz-bucket-object-lock-enabled"] = "true"
 	}
-	s.Admin("PUT", "/"+s.Bucket, "", h, "")
+	if err = s.admin("PUT", "/"+s.Bucket, "", h, ""); err != nil {
+		return
+	}
 	if days > 0 {
-		s.Admin("PUT", "/"+s.Bucket, "object-lock=", nil, fmt.Sprintf(`<ObjectLockConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><ObjectLockEnabled>Enabled</ObjectLockEnabled><Rule><DefaultRetention><Mode>COMPLIANCE</Mode><Days>%d</Days></DefaultRetention></Rule></ObjectLockConfiguration>`, days))
+		if err = s.admin("PUT", "/"+s.Bucket, "object-lock=", nil, fmt.Sprintf(`<ObjectLockConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><ObjectLockEnabled>Enabled</ObjectLockEnabled><Rule><DefaultRetention><Mode>COMPLIANCE</Mode><Days>%d</Days></DefaultRetention></Rule></ObjectLockConfiguration>`, days)); err != nil {
+			return
+		}
 	}
 	for name, k := range map[string]*Key{"up": &s.Up, "read": &s.Read, "lock": &s.Lock, "clean": &s.Clean} {
 		*k = Key{name + random()[:6], random()}
-		out, err := exec.Command(bin, "admin", "--access", s.Root.Access, "--secret", s.Root.Secret, "--endpoint-url", "http://"+s.Endpoint, "create-user", "--access", k.Access, "--secret", k.Secret, "--role", "user").CombinedOutput()
-		if err != nil {
-			t.Fatalf("%s: %s", err, out)
+		out, e := exec.Command(bin, "admin", "--access", s.Root.Access, "--secret", s.Root.Secret, "--endpoint-url", "http://"+s.Endpoint, "create-user", "--access", k.Access, "--secret", k.Secret, "--role", "user").CombinedOutput()
+		if e != nil {
+			return s, stop, fmt.Errorf("%w: %s", e, out)
 		}
 	}
-	s.Admin("PUT", "/"+s.Bucket, "policy=", nil, s3.Policy(s.Bucket, prefix, map[string]string{"up": s.Up.Access, "read": s.Read.Access, "lock": s.Lock.Access, "clean": s.Clean.Access}))
-	return s
+	err = s.admin("PUT", "/"+s.Bucket, "policy=", nil, s3.Policy(s.Bucket, prefix, map[string]string{"up": s.Up.Access, "read": s.Read.Access, "lock": s.Lock.Access, "clean": s.Clean.Access}))
+	return
 }
 
 // Repo 는 이 저장소 안의 자리다.
@@ -110,22 +132,28 @@ func (k Key) Secrets(password string) engine.Secrets {
 	return engine.Secrets{Password: engine.NewSecret(password), AccessKey: k.Access, SecretKey: engine.NewSecret(k.Secret)}
 }
 
-// Admin 은 관리자 열쇠로 보내는 요청이다.
-func (s *Server) Admin(method, path, query string, h map[string]string, body string) string {
-	s.t.Helper()
-	code, b := s.Raw(s.Root, method, path, query, h, body)
-	if code/100 != 2 {
-		s.t.Fatalf("%s %s?%s: %d %s", method, path, query, code, b)
+func (s *Server) admin(method, path, query string, h map[string]string, body string) error {
+	code, b, err := s.Do(s.Root, method, path, query, h, body)
+	if err == nil && code/100 != 2 {
+		err = fmt.Errorf("%s %s?%s: %d %s", method, path, query, code, b)
 	}
-	return b
+	return err
 }
 
 // Raw 는 아무 열쇠로나 아무 요청이나 보낸다. 공격하는 쪽의 시험에 쓴다.
 func (s *Server) Raw(k Key, method, path, query string, h map[string]string, body string) (int, string) {
 	s.t.Helper()
-	q, err := http.NewRequestWithContext(context.Background(), method, "http://"+s.Endpoint+path+"?"+query, strings.NewReader(body))
+	code, b, err := s.Do(k, method, path, query, h, body)
 	if err != nil {
 		s.t.Fatal(err)
+	}
+	return code, b
+}
+
+func (s *Server) Do(k Key, method, path, query string, h map[string]string, body string) (int, string, error) {
+	q, err := http.NewRequestWithContext(context.Background(), method, "http://"+s.Endpoint+path+"?"+query, strings.NewReader(body))
+	if err != nil {
+		return 0, "", err
 	}
 	for a, b := range h {
 		q.Header.Set(a, b)
@@ -138,30 +166,40 @@ func (s *Server) Raw(k Key, method, path, query string, h map[string]string, bod
 	s3.Sign(q, "us-east-1", k.Access, k.Secret, hex.EncodeToString(x[:]), time.Now().UTC())
 	r, err := http.DefaultClient.Do(q)
 	if err != nil {
-		s.t.Fatal(err)
+		return 0, "", err
 	}
 	defer r.Body.Close()
 	var b bytes.Buffer
-	_, _ = io.Copy(&b, r.Body)
-	return r.StatusCode, b.String()
+	_, err = io.Copy(&b, r.Body)
+	return r.StatusCode, b.String(), err
 }
 
 // Wreck 은 올리는 열쇠와 정리 열쇠를 모두 훔친 사람이 하는 일이다. 절반은 쓰레기로 덮고 절반은 숨긴다. 지난 판은 잠겨 있어 못 지운다.
-func (s *Server) Wreck(prefix string) (n int) {
+func (s *Server) Wreck(prefix string) int {
 	s.t.Helper()
+	n, err := s.Attack(prefix)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	return n
+}
+
+func (s *Server) Attack(prefix string) (int, error) {
 	c := s3.New(s.Repo(prefix), s.Read.Secrets(""))
 	defer c.Close()
 	var names []string
 	if err := c.List(context.Background(), "", func(o s3.Object) error { names = append(names, o.Name); return nil }); err != nil {
-		s.t.Fatal(err)
+		return 0, err
 	}
 	for i, x := range names {
 		path := "/" + s.Bucket + "/" + prefix + x
-		if i%2 == 0 {
-			s.Raw(s.Up, "PUT", path, "", nil, "쓰레기")
-		} else {
-			s.Raw(s.Clean, "DELETE", path, "", nil, "")
+		k, how, body := s.Up, "PUT", "쓰레기"
+		if i%2 == 1 {
+			k, how, body = s.Clean, "DELETE", ""
+		}
+		if code, b, err := s.Do(k, how, path, "", nil, body); err != nil || code/100 != 2 {
+			return i, fmt.Errorf("%s %s: %d %s %w", how, x, code, b, err)
 		}
 	}
-	return len(names)
+	return len(names), nil
 }

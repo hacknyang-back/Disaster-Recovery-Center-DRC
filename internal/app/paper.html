@@ -32,7 +32,8 @@ code, pre { font: 9pt/1.5 "JetBrains Mono", Consolas, monospace; } pre { border:
 <section><h2>3. 노아로 되살리기</h2>
 <ol><li>새 컴퓨터(리눅스)에 노아를 받아 풉니다: <code>https://github.com/hacknyang-back/Disaster-Recovery-Center-DRC/releases</code> (이 종이는 {{.Version}}으로 만들었습니다)</li>
 <li><code>./drc rescue --into 되살릴_새_폴더</code> 를 치고, 묻는 대로 이 종이의 값을 넣습니다. QR을 휴대폰으로 읽어 나온 글을 파일로 옮겼으면 <code>--paper 그_파일</code>을 붙입니다.</li>
-<li>노아가 가장 새 사본을 새 폴더에 되살리고, 백업할 때 적어 둔 기록과 하나씩 견줘 결과를 말합니다. 원래 자리로 옮기는 일은 사람이 합니다.</li>
+<li>{{if eq .P.Store.Kind "s3"}}누가 저장소를 건드린 흔적이 있으면 그 바로 앞의 모습으로 저절로 엽니다. 시각을 직접 고르려면 <code>--before "2026-12-25 03:00"</code>을 붙입니다(한국 시각).</li>
+<li>{{end}}노아가 가장 새 사본을 새 폴더에 되살리고, 백업할 때 적어 둔 기록과 하나씩 견줘 결과를 말합니다. 원래 자리로 옮기는 일은 사람이 합니다.</li>
 {{if .DB}}<li>DB가 들어 있습니다. 위에 적힌 것과 <b>주 버전이 같은 PostgreSQL</b>을 먼저 깔아 두세요. 정한 시각으로 되돌리려면 <code>--at "2026-12-25 02:59"</code>를 붙입니다(한국 시각). 노아는 되살린 DB를 꺼 두고, 켜는 명령을 알려 줍니다.</li>{{end}}</ol></section>
 
 <section><h2>4. 노아 없이 되살리기 (리눅스 64비트)</h2>
@@ -47,6 +48,8 @@ read -rsp '자료 암호 32글자: ' KOPIA_PASSWORD; export KOPIA_PASSWORD; echo
 {{if eq .P.Store.Kind "folder"}}./kopia --config-file ~/noah/c repository connect filesystem --readonly --no-persist-credentials --path {{.P.Store.Path | sh}}
 {{else}}read -rp '열쇠 이름: ' AWS_ACCESS_KEY_ID; read -rsp '열쇠 비밀값: ' AWS_SECRET_ACCESS_KEY; export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY; echo
 ./kopia --config-file ~/noah/c repository connect s3 --readonly --no-persist-credentials --endpoint {{.P.Store.Endpoint | sh}} --bucket {{.P.Store.Bucket | sh}} --prefix {{.P.Store.Prefix | sh}}{{if .P.Store.Region}} --region {{.P.Store.Region | sh}}{{end}}{{if .P.Store.Insecure}} --disable-tls{{end}}
+# 목록이 비었거나 오류가 나면 누가 건드린 것일 수 있습니다. 위의 connect 줄 끝에 --point-in-time=2026-12-25T03:00:00+09:00 처럼
+# 그 전 시각을 붙여 다시 칩니다. 언제인지 모르면 하루씩 앞으로 갑니다. 사본이 보이면 그 시각이 맞습니다
 {{end}}
 # 사본 목록을 보고 되살릴 것의 번호(k로 시작)를 새 폴더에 풉니다. 아래의 "들어 있는 것" 번호로 찾습니다
 ./kopia --config-file ~/noah/c snapshot list --all
