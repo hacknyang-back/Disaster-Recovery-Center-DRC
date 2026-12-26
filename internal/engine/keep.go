@@ -10,16 +10,18 @@ var kst = time.FixedZone("KST", 9*3600)
 // Expired 는 보관 규칙에 맞지 않아 지워도 되는 사본의 번호다. 날마다, 주마다, 달마다 가장 새 것을 남긴다.
 // 항목마다 가장 새 사본과 그 앞 48시간의 사본은 규칙과 상관없이 남긴다. 규칙이 모두 0이면 아무것도 지우지 않는다.
 // 되살려 본 사본(Always)도 남긴다. 초록의 근거가 사라지면 안 된다.
+// 기록표가 없는 사본은 백업이 끝까지 되지 않은 것이라 견줄 수 없다. 온전한 사본의 자리를 차지하지 못하게 날·주·달을 셀 때 뺀다.
 // 기록표 사본(이름표 for)은 주인 사본과 함께 남고 함께 사라진다.
 func Expired(all []Snapshot, k KeepRule) (out []string) {
 	if k.Daily <= 0 && k.Weekly <= 0 && k.Monthly <= 0 {
 		return nil
 	}
 	by := map[string][]Snapshot{}
-	there, gone := map[string]bool{}, map[string]bool{}
+	there, gone, full := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for _, s := range all {
 		there[s.ID] = true
-		if s.Tags["for"] != "" {
+		if f := s.Tags["for"]; f != "" {
+			full[f] = true
 			continue
 		}
 		by[s.RecordAs] = append(by[s.RecordAs], s)
@@ -32,9 +34,13 @@ func Expired(all []Snapshot, k KeepRule) (out []string) {
 				keep[s.ID] = true
 			}
 		}
+		count := slices.DeleteFunc(slices.Clone(ss), func(s Snapshot) bool { return !full[s.ID] })
+		if len(count) == 0 { // 온전한 것이 하나도 없으면 없는 것보다는 낫다
+			count = ss
+		}
 		mark := func(n int, name func(time.Time) string) {
 			seen := map[string]bool{}
-			for _, s := range ss {
+			for _, s := range count {
 				if d := name(s.Start.In(kst)); !seen[d] && len(seen) < n {
 					seen[d] = true
 					keep[s.ID] = true

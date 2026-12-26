@@ -50,3 +50,15 @@ func TestExpired(t *testing.T) {
 		t.Errorf("남은 수 %d", n)
 	}
 }
+
+// 끝까지 되지 않은 백업은 같은 날의 온전한 사본을 밀어내지 못한다.
+func TestOrphanDoesNotPushOutWhole(t *testing.T) {
+	at := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	f := func(id string, h int) []Snapshot {
+		return []Snapshot{{ID: id, RecordAs: "/i", Start: at.Add(time.Duration(h) * time.Hour)}, {ID: "rec-" + id, RecordAs: "/r", Start: at.Add(time.Duration(h) * time.Hour), Tags: map[string]string{"for": id}}}
+	}
+	all := slices.Concat(f("whole", 1), f("orphan", 5)[:1], f("new", 240))
+	if gone := Expired(all, KeepRule{Daily: 30, Weekly: 8, Monthly: 12}); !slices.Equal(gone, []string{"orphan"}) {
+		t.Fatalf("지울 것: %v", gone)
+	}
+}

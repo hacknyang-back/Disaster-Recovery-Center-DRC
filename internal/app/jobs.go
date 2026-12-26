@@ -183,7 +183,7 @@ func (a *App) plan() {
 		var last, okRun *core.Run
 		var drill *core.Drill
 		for _, e := range evs {
-			if r := e.Run; r != nil && r.Item == it.ID && r.Job == "backup" {
+			if r := e.Run; r != nil && r.Item == it.ID && r.Job == "backup" && r.Store == office.ID { // 옮기기 전의 백업은 새 곳에 없다
 				last = r
 				if r.Snapshot != "" {
 					okRun = r
@@ -209,7 +209,7 @@ func (a *App) plan() {
 		// 처음 백업했거나, 범위를 바꿨거나, 되살려 본 지 오래됐으면 다시 되살려 본다
 		if okRun != nil && it.Kind == "folder" {
 			old := time.Duration(max(it.Tests.OfficeDays-3, 1)) * 24 * time.Hour
-			need := drill == nil || slices.Contains(redrill, it.ID) || now.Sub(drill.End) > old || okRun.Scope != nil && !drill.Range.Same(*okRun.Scope)
+			need := drill == nil || slices.Contains(redrill, it.ID) || now.Sub(drill.End) > old || okRun.Seq > drill.Seq && okRun.Scope != nil && !drill.Range.Same(*okRun.Scope)
 			wait := time.Hour
 			if drill != nil {
 				switch t := core.Truth(*drill); {
@@ -219,6 +219,8 @@ func (a *App) plan() {
 					need, wait = true, redoAfter
 				case len(t) > 0 && t[0].State == core.Fail && okRun.Seq > drill.Seq: // 실패한 뒤에 새로 백업했다. 나았는지 본다
 					need = true
+				case len(t) > 0 && drill.Result == core.ResPartial && okRun.Seq > drill.Seq && okRun.Result == core.ResOK: // 못 읽던 파일을 이제 읽었다
+					need, wait = true, 20*time.Hour
 				}
 			}
 			if need && (drill == nil || now.Sub(drill.End) > wait) {
@@ -232,7 +234,7 @@ func (a *App) plan() {
 		if c := e.Check; c != nil && c.What == "read_part" && c.Store == office.ID {
 			read = c
 		}
-		backed = backed || e.Run != nil && e.Run.Snapshot != ""
+		backed = backed || e.Run != nil && e.Run.Store == office.ID && e.Run.Snapshot != ""
 	}
 	again := 24 * time.Hour
 	if read != nil && read.Value.Reason != "" { // 읽지도 못했다. 외장 디스크를 다시 꽂았는지 곧 다시 본다

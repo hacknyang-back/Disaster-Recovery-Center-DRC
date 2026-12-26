@@ -438,6 +438,9 @@ func (a *App) AddFolder(path, name string) (id string, err error) {
 	if err != nil {
 		return "", err
 	}
+	if inside(src, "/drc") {
+		return "", errors.New("/drc는 노아가 시험 칸 안에서 쓰는 이름이라 되살려 볼 수 없습니다. 폴더 이름을 바꾼 뒤 더해 주세요")
+	}
 	if inside(src, home) {
 		return "", errors.New("노아의 설정 폴더는 지킬 폴더로 고를 수 없습니다. 설정은 사본마다 함께 들어갑니다")
 	}

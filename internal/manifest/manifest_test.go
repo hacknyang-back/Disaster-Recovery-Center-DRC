@@ -59,7 +59,7 @@ func TestCompareFindsEveryDifference(t *testing.T) {
 	put(t, src, files)
 	_ = os.Mkdir(filepath.Join(src, "빈 폴더"), 0o755)
 	tb, _ := build(t, src, core.Scope{Volatile: []string{"logs/*.log"}, Must: []string{"contracts"}}, Options{})
-	if err := tb.Settle(src, nil); err != nil {
+	if err := tb.Settle(context.Background(), src, nil); err != nil {
 		t.Fatal(err)
 	}
 	p := filepath.Join(t.TempDir(), "m.gz")
@@ -102,7 +102,7 @@ func TestScopeIsFrozenAtBackup(t *testing.T) {
 	put(t, src, files)
 	tb, _ := build(t, src, core.Scope{}, Options{})
 	put(t, src, map[string]string{"logs/app.log": "로그가 자랐다"})
-	if err := tb.Settle(src, nil); err != nil {
+	if err := tb.Settle(context.Background(), src, nil); err != nil {
 		t.Fatal(err)
 	}
 	c, _ := compare(t, tb, copyTree(t, src))
@@ -129,7 +129,7 @@ func TestSettleCatchesChanges(t *testing.T) {
 	put(t, src, map[string]string{"a.txt": "히나", "new.txt": "새 파일"})        // 크기가 같은 다른 내용
 	_ = os.Chtimes(filepath.Join(src, "a.txt"), st.ModTime(), st.ModTime()) // 시각까지 되돌려 놓는다
 	_ = os.Remove(filepath.Join(src, "sub/b.txt"))
-	if err := tb.Settle(src, nil); err != nil {
+	if err := tb.Settle(context.Background(), src, nil); err != nil {
 		t.Fatal(err)
 	}
 	why := map[string]string{}
@@ -216,7 +216,7 @@ func TestDamagedManifest(t *testing.T) {
 	src := t.TempDir()
 	put(t, src, files)
 	tb, _ := build(t, src, core.Scope{}, Options{})
-	_ = tb.Settle(src, nil)
+	_ = tb.Settle(context.Background(), src, nil)
 	p := filepath.Join(t.TempDir(), "m.gz")
 	for _, d := range []int64{1, -1} { // 한 줄이 빠지거나 남는 기록표. 쓸 때 스스로 읽어 보고 알아야 한다
 		tb.Head.Entries += d

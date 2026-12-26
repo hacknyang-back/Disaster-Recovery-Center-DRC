@@ -208,14 +208,17 @@ func (a *App) pick(ctx context.Context, it core.Item, s core.Store, sec engine.S
 		return 0, err
 	}
 	all = whole(all, it.ID)
-	last := ""
+	last, known := "", map[string]bool{}
 	for _, r := range a.runs(it.ID) {
 		if r.Snapshot != "" {
 			last = r.Snapshot
+			known[last] = true
 		}
 	}
-	// 시계가 앞으로 갔을 때 뜬 사본은 언제나 가장 새 것처럼 보인다. 우리가 마지막에 뜬 사본이 있으면 그것이 가장 새 것이다
-	if i := slices.IndexFunc(all, func(q engine.Snapshot) bool { return q.ID == last }); i >= 0 && d.From.Snapshot == "" {
+	// 시계가 앞으로 갔을 때 뜬 사본은 언제나 가장 새 것처럼 보인다. 우리가 마지막에 뜬 사본이 있으면 그것이 가장 새 것이다.
+	// 다만 그 뒤에 우리가 모르는 사본이 있으면 기록이 옛것으로 돌아간 것이다. 그때는 저장소의 말이 맞다
+	lost := func(q engine.Snapshot) bool { return !known[q.ID] && !q.Start.After(a.now().Add(clockSlack)) }
+	if i := slices.IndexFunc(all, func(q engine.Snapshot) bool { return q.ID == last }); i >= 0 && d.From.Snapshot == "" && !slices.ContainsFunc(all[i+1:], lost) {
 		q := all[i]
 		all = append(slices.Delete(all, i, i+1), q)
 	}

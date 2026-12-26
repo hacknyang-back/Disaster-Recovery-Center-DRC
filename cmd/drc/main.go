@@ -432,6 +432,9 @@ func (c *client) job(ctx context.Context, path string, in any, label string) err
 			if r, _ := m["result"].(string); path == "/api/drill" && r != core.ResOK {
 				return errors.New(label + ": 되살려 봤지만 모두 같다고 확인하지 못했습니다. 까닭은 drc status에 나옵니다")
 			}
+			if r, _ := m["result"].(string); path == "/api/backup" && r != core.ResOK {
+				return errors.New(label + ": 사본은 만들었지만 담지 못했거나 도중에 바뀐 것이 있습니다. 무엇인지는 drc status에 나옵니다")
+			}
 			if r, _ := m["ok"].(bool); path == "/api/restore" && !r {
 				return errors.New(label + ": 되살렸지만 모두 같다고 확인하지 못했습니다")
 			}

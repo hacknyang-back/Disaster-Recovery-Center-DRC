@@ -442,7 +442,8 @@ func (x *session) Restore(ctx context.Context, id, sub string, into engine.Empty
 // "../../.ssh/authorized_keys" 같은 이름을 넣어 두면 되살릴 폴더 밖에 쓴다. 하나라도 이상하면 아무것도 풀지 않는다.
 func (x *session) safeNames(ctx context.Context, src string) error {
 	n := &names{prefix: src + "/", seen: map[[16]byte]bool{}}
-	_, _, err := x.start1(ctx, proc.Cmd{Args: []string{"ls", "-r", "--", src}, Out: n})
+	// 못 읽은 파일이 든 폴더에는 엔진이 이름 뒤에 " (1 errors)"를 붙인다. 이름이 아니므로 붙이지 않게 한다
+	_, _, err := x.start1(ctx, proc.Cmd{Args: []string{"ls", "-r", "--no-error-summary", "--", src}, Out: n})
 	if err != nil && len(n.seen) == 0 && !n.have && len(n.buf) == 0 && strings.Contains(err.Error(), "is not a directory object") {
 		return nil // 파일 하나다. 이름은 우리가 정한다
 	}

@@ -181,9 +181,17 @@ func (a *App) backupFolder(ctx context.Context, j *Job, it core.Item, s core.Sto
 	// 엔진은 저장소에 있는 가장 새 사본에 견준다. 그것이 우리가 아는 마지막 사본이 아니면(디스크를 바꿔 꽂았거나 기록 전에 꺼졌으면) 우리가 본 변화와 엔진이 보는 변화가 다르다
 	if all, err := x.List(ctx); err != nil {
 		return nil, err
-	} else if !reread && len(past) > 0 {
-		all = slices.DeleteFunc(all, func(q engine.Snapshot) bool { return q.Tags["kind"] != "folder" || q.Tags["item"] != it.ID })
-		reread = len(all) == 0 || all[len(all)-1].ID != past[len(past)-1].Snapshot
+	} else if !reread { // 기록장을 새로 시작했으면 아는 사본은 없는데 저장소에는 있다. 그때도 다르다
+		known, there := "", ""
+		if len(past) > 0 {
+			known = past[len(past)-1].Snapshot
+		}
+		for _, q := range all {
+			if q.Tags["kind"] == "folder" && q.Tags["item"] == it.ID {
+				there = q.ID
+			}
+		}
+		reread = known != there
 	}
 	h := a.plat.Describe()
 	r.AsOf = a.now()
@@ -199,7 +207,7 @@ func (a *App) backupFolder(ctx context.Context, j *Job, it core.Item, s core.Sto
 		return nil, err
 	}
 	a.step(j, "그사이 바뀐 것이 있는지 다시 봅니다")
-	if err := t.Settle(root, live); err != nil {
+	if err := t.Settle(ctx, root, live); err != nil {
 		return nil, err
 	}
 	r.Snapshot, r.Files, r.Bytes, r.Changed = snap.ID, t.Files(), t.Head.Bytes, notes.Changed
@@ -249,8 +257,20 @@ func (a *App) lastFailed(item, store string) (bad bool) {
 	return
 }
 
-// tested 는 지금 초록의 근거인 사본들이다.
+// tested 는 정리할 때 언제나 남길 사본이다: 지금 초록의 근거와, 항목마다 끝까지 되살려 봐서 모두 같았던 것 가운데 가장 새 것.
+// 뒤의 것은 마지막 시험이 "일부만"이어도 남긴다. 읽지 못하게 된 파일은 그 사본에만 들어 있을 수 있다.
 func (a *App) tested() (out []string) {
+	best := map[[2]string]core.From{}
+	for _, e := range a.Evidence() {
+		if d := e.Drill; d != nil && d.Scope == "full" && len(core.Truth(*d)) == 0 {
+			if k := [2]string{d.Item, d.From.Store}; !d.From.AsOf.Before(best[k].AsOf) {
+				best[k] = d.From
+			}
+		}
+	}
+	for _, f := range best {
+		out = append(out, f.Snapshot)
+	}
 	for _, c := range a.Verdict().Cells {
 		if c.Proven != nil {
 			out = append(out, c.Proven.Snapshot)
@@ -342,6 +362,9 @@ func sudden(past []core.Run, r core.Run) bool {
 // 문제가 있는 항목은 그 항목의 사본을 모두 남기고, 다른 항목은 규칙대로 정리한다. 한 항목의 문제로 디스크가 끝없이 차면 안 된다.
 func (a *App) keep(r core.Run, all []engine.Snapshot) (k engine.KeepRule, ok bool) {
 	t, bad := a.Target(), map[string]bool{}
+	if core.Unreadable(t, a.Evidence()) { // 기록장을 믿을 수 없으면 무엇이 멀쩡한지 모른다
+		return k, false
+	}
 	k = engine.KeepRule{Daily: t.Keep.Daily, Weekly: t.Keep.Weekly, Monthly: t.Keep.Monthly, Always: a.tested()}
 	acked := slices.ContainsFunc(a.Evidence(), func(e core.Evidence) bool {
 		return e.Check != nil && e.Check.What == "ack" && e.Check.Value.Run == r.ID
@@ -353,9 +376,9 @@ func (a *App) keep(r core.Run, all []engine.Snapshot) (k engine.KeepRule, ok boo
 	for _, c := range a.Verdict().Cells {
 		for _, x := range c.Reasons {
 			switch {
-			case slices.Contains([]string{"bad_record", "record_gap", "clock", "tampered", "store_moved"}, x.Code): // 무엇이 멀쩡한지 우리가 모른다
+			case slices.Contains([]string{"record_gap", "clock", "tampered", "store_moved"}, x.Code): // 무엇이 멀쩡한지 우리가 모른다
 				return k, false
-			case x.State == core.Fail || x.Code == "sudden_change" || x.Code == "copy_gone" || x.Code == "newest_gone":
+			case x.State == core.Fail || x.Code == "bad_record" || x.Code == "sudden_change" || x.Code == "copy_gone" || x.Code == "newest_gone":
 				bad[c.Item] = true
 			}
 		}

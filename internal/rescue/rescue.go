@@ -165,7 +165,7 @@ func Run(ctx context.Context, o Options) (out []Result, err error) {
 			r.OK, r.Text = false, "되살리지 못했습니다: "+err.Error()
 		}
 		for _, p := range passed[id] {
-			r.Text += ". " + p
+			r.OK, r.Text = false, r.Text+". "+p
 		}
 		out = append(out, r)
 	}

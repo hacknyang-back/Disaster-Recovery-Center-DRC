@@ -58,14 +58,14 @@ func TestVolatileButAbsent(t *testing.T) {
 	src := t.TempDir()
 	put(t, src, files)
 	tb, _ := build(t, src, core.Scope{Volatile: []string{"logs"}}, Options{})
-	_ = tb.Settle(src, nil)
+	_ = tb.Settle(context.Background(), src, nil)
 	dst := copyTree(t, src)
 	_ = os.Remove(filepath.Join(dst, "logs/app.log"))
 	if c, _ := compare(t, tb, dst); c.Unreadable != 1 || c.Volatile != 0 {
 		t.Errorf("사본에 아예 없는 파일을 정해 둔 것이라고 넘겼다: %+v", c)
 	}
 	_ = os.Remove(filepath.Join(src, "logs/app.log")) // 백업 도중에 원본에서 사라진 것은 괜찮다
-	_ = tb.Settle(src, nil)
+	_ = tb.Settle(context.Background(), src, nil)
 	if c, _ := compare(t, tb, dst); c.Unreadable != 0 || c.Volatile != 0 || c.Extra != 0 {
 		t.Errorf("%+v", c)
 	}
@@ -79,7 +79,7 @@ func TestSaysWhatIsNotInTheCopy(t *testing.T) {
 		_ = os.Symlink(to, filepath.Join(src, n))
 	}
 	tb, _ := build(t, src, core.Scope{}, Options{})
-	_ = tb.Settle(src, nil)
+	_ = tb.Settle(context.Background(), src, nil)
 	dst := filepath.Join(t.TempDir(), "r")
 	_ = os.Mkdir(dst, 0o755)
 	for _, e := range tb.Entries {
@@ -126,7 +126,7 @@ func TestManifestLimits(t *testing.T) {
 	src := t.TempDir()
 	put(t, src, files)
 	tb, _ := build(t, src, core.Scope{}, Options{})
-	_ = tb.Settle(src, nil)
+	_ = tb.Settle(context.Background(), src, nil)
 	p := filepath.Join(t.TempDir(), "m.gz")
 	for i := range 4300 { // 전에는 여기서 머리 줄이 한도를 넘어 되살리지도 못했다
 		tb.Head.Skipped = append(tb.Head.Skipped, fmt.Sprintf("%s-%d", strings.Repeat("긴", 80), i))
@@ -167,7 +167,7 @@ func TestVolatileFolderMayComeAndGo(t *testing.T) {
 	put(t, src, map[string]string{"logs/new/2.log": "2"})
 	dst := copyTree(t, src) // 엔진은 그사이의 모습을 담았다
 	_ = os.RemoveAll(filepath.Join(src, "logs/old"))
-	_ = tb.Settle(src, nil)
+	_ = tb.Settle(context.Background(), src, nil)
 	if c, _ := compare(t, tb, dst); c.Changing+c.Unreadable+c.Extra+c.Missing+c.Mismatch != 0 {
 		t.Errorf("%+v", c)
 	}

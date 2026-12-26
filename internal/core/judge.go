@@ -557,6 +557,10 @@ func (b *book) judgeDrills(it Item, s Store, full, others []Drill, c *Cell) (out
 	// 새 사본의 실패는 그 사본이나 더 새 사본이 되살아나야 풀린다. 옛 사본을 되살려 봤다고 풀리지 않는다
 	var bad []Drill
 	best := d
+	latest := map[string]string{} // 사본마다 마지막 시험. 같은 사본이 그 뒤에 실패했으면 앞의 성공은 근거가 아니다
+	for _, e := range full {
+		latest[e.From.Snapshot] = e.ID
+	}
 	for _, e := range full {
 		t := Truth(e)
 		if len(t) > 0 && t[0].State == Fail {
@@ -565,7 +569,7 @@ func (b *book) judgeDrills(it Item, s Store, full, others []Drill, c *Cell) (out
 			bad = slices.DeleteFunc(bad, func(x Drill) bool { return !b.newer(it.ID, x.From, e.From) })
 		}
 		// 옛 사본을 나중에 되살려 봤어도, 근거로는 더 새 사본의 시험을 쓴다
-		if len(truth) == 0 && len(t) == 0 && e.Seq > b.gap && !b.gone[s.ID][e.From.Snapshot] && e.From.AsOf.After(best.From.AsOf) {
+		if len(truth) == 0 && len(t) == 0 && latest[e.From.Snapshot] == e.ID && e.Seq > b.gap && !b.gone[s.ID][e.From.Snapshot] && e.From.AsOf.After(best.From.AsOf) {
 			best = e
 		}
 	}
