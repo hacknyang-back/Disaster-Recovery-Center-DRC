@@ -20,17 +20,19 @@ with sync_playwright() as p:
     g.goto(url.split('/#')[0] + '/#/paper'); g.get_by_role('button', name=re.compile('복구 종이 만들기')).click()
     f = g.frame_locator('iframe.drc-paper'); expect(f.locator('.pw').first).to_be_visible(timeout=15000)
     lines = [re.sub(r'^\s*\d줄\s*', '', t).split() for t in f.locator('.pw').all_inner_texts()]; snap(g, '3')
-    groups = [x for l in lines for x in l[:4]]
+    groups = [x for l in lines for x in l[:4]]; tail = re.search(r'종이 번호\s+(\S+)', f.locator('body').inner_text())[1][-4:]
     test = g.locator('section.hn-panel', has_text='1. 인쇄가 제대로 됐나요')
     for l in test.locator('label').all():
+        if '종이 번호' in l.inner_text(): l.locator('input').fill(tail); continue
         m = re.search(r'암호 (\d)줄의 (\d)번째', l.inner_text()); l.locator('input').fill(groups[(int(m[1]) - 1) * 4 + int(m[2]) - 1])
     test.get_by_role('button', name='확인').click(); expect(g.get_by_text('글자가 맞습니다')).to_be_visible(timeout=15000)
     two = g.locator('section.hn-panel', has_text='2. 종이만 보고 정말 열리나요').locator('input')
-    for n in (0, 1): two.nth(n).fill(' '.join(lines[n]))
+    two.nth(0).fill(tail)
+    for n in (0, 1): two.nth(n + 1).fill(' '.join(lines[n]))
     g.get_by_role('button', name='종이로 열어 보기').click(); expect(g.get_by_text('열렸습니다. 사본')).to_be_visible(timeout=30000); snap(g, '4')
     g.goto(url.split('/#')[0] + '/#/restore'); g.get_by_role('button', name='펼치기').first.click()
     g.get_by_label('되살릴 곳', exact=False).fill(back); g.get_by_role('button', name='전부 되살리기').click()
-    expect(g.get_by_text('내용이 원본 기록과 같습니다')).to_be_visible(timeout=60000); snap(g, '5')
+    expect(g.get_by_text(re.compile('내용이 백업할 때와 모두 같습니다'))).to_be_visible(timeout=60000); snap(g, '5')
     g2 = b.new_context().new_page(); g2.goto(url); expect(g2.get_by_text('화면을 열 열쇠가 없습니다')).to_be_visible(timeout=10000)  # 표는 한 번만
     b.close()
 bad = [x for x in bad if '401' not in x]
