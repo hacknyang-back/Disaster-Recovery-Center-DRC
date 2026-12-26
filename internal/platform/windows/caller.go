@@ -101,7 +101,7 @@ func (c *Caller) Home() string {
 }
 
 // ErrSystem 은 Windows의 폴더라는 말이다. 보통 창에서 지키게 하거나 거기에 쓰게 하면, 볼 수 없는 것(암호 파일)이 사본으로 나온다.
-var ErrSystem = errors.New("Windows나 프로그램의 폴더가 들어 있는 자리입니다. 자료가 있는 폴더를 고르세요. 꼭 필요하면 관리자 권한으로 연 창에서 drc 명령을 쓰세요")
+var ErrSystem = errors.New("Windows나 프로그램의 폴더가 들어 있는 자리입니다. 자료가 있는 폴더를 고르세요. 꼭 필요하면 관리자 권한으로 연 창에서 drc 명령을 쓰세요. 그 폴더의 내용은 노아의 주인이 모두 볼 수 있게 됩니다")
 
 func (c *Caller) system(p string) error {
 	if c.Admin {
@@ -109,6 +109,12 @@ func (c *Caller) system(p string) error {
 	}
 	for _, id := range []*win.KNOWNFOLDERID{win.FOLDERID_Windows, win.FOLDERID_ProgramFiles, win.FOLDERID_ProgramFilesX86, win.FOLDERID_ProgramData} {
 		if d, err := win.KnownFolderPath(id, win.KF_FLAG_DONT_VERIFY); err == nil && (within(p, d) || within(d, p)) {
+			return ErrSystem
+		}
+	}
+	top, _, _ := strings.Cut(strings.TrimPrefix(p[len(filepath.VolumeName(p)):], `\`), `\`)
+	for _, n := range []string{"Windows.old", "$Recycle.Bin", "Recovery", "System Volume Information", "$WinREAgent"} { // 옛 Windows의 암호 파일, 남의 휴지통
+		if strings.EqualFold(top, n) {
 			return ErrSystem
 		}
 	}

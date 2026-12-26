@@ -1,0 +1,232 @@
+package app
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/manifest"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/platform/windows"
+)
+
+// 지킬 폴더마다 누가 더했는지 적어 둔다(상태 폴더의 people). 날마다 도는 백업은 시스템의 힘으로 읽지만, 더한 사람이 볼 수 없는 파일은 담지 않는다.
+
+var peopleLock sync.Mutex
+
+func (a *App) personFile(folder string) string {
+	h := sha256.Sum256([]byte(strings.ToLower(filepath.Clean(folder))))
+	return a.path("people", hex.EncodeToString(h[:16])+".json")
+}
+
+// knows 는 이미 지키고 있는 폴더인지다. 그러면 더한 사람을 바꿔 적지 않는다.
+func (a *App) knows(folder string) bool {
+	for _, it := range a.Target().Items {
+		if strings.EqualFold(it.Scope.Path, folder) {
+			return true
+		}
+	}
+	return false
+}
+
+// putPerson 은 폴더를 더하기 전에 적는다. 더한 다음에 적으면 그 사이에 도는 백업은 누구의 권한으로 읽을지 모른다.
+func (a *App) putPerson(folder string, c *windows.Caller) error {
+	if a.knows(folder) {
+		return nil
+	}
+	p, err := c.Person()
+	if err != nil {
+		return fmt.Errorf("누가 이 폴더를 더하는지 알 수 없습니다: %w", err)
+	}
+	peopleLock.Lock()
+	defer peopleLock.Unlock()
+	return a.writePerson(a.personFile(folder), p)
+}
+
+// enter 는 지킬 폴더를 받아들이기 바로 앞에서 부른다.
+func (a *App) enter(folder string, c *windows.Caller) error {
+	if err := a.joinShare(folder); err != nil {
+		return err
+	}
+	return a.putPerson(folder, c)
+}
+
+func (a *App) writePerson(file string, p windows.Person) error {
+	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+		return err
+	}
+	b, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(file+".new", b, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(file+".new", file)
+}
+
+func (a *App) readPerson(file string) (p windows.Person, err error) {
+	b, err := os.ReadFile(file)
+	if err == nil {
+		err = json.Unmarshal(b, &p)
+	}
+	return
+}
+
+// freshen 은 화면을 여는 사람이 드는 묶음을 새로 적는다. 묶음에서 빠졌으면 다음 백업부터 그 묶음의 파일을 담지 않는다.
+func (a *App) freshen(c *windows.Caller) {
+	now, err := c.Person()
+	if err != nil {
+		return
+	}
+	peopleLock.Lock()
+	defer peopleLock.Unlock()
+	for _, it := range a.Target().Items {
+		f := a.personFile(it.Scope.Path)
+		if p, err := a.readPerson(f); err == nil && p.SID == now.SID && p.Admin == now.Admin {
+			_ = a.writePerson(f, now)
+		}
+	}
+}
+
+// readerFor 는 이 폴더를 더한 사람이 읽을 수 있는지 답하는 것을 준다. nil이면 가리지 않는다: 관리자가 더했거나, 디스크에 권한이 없거나, 공유 폴더라 저쪽 서버가 가린다.
+func (a *App) readerFor(folder string) (*windows.Reader, error) {
+	if ok, err := windows.HasRights(folder); err != nil || !ok {
+		return nil, err
+	}
+	p, err := a.readPerson(a.personFile(folder))
+	if errors.Is(err, fs.ErrNotExist) && !windows.IsSystem() {
+		return nil, nil // 우리가 그 사람의 권한으로 돌고 있다
+	}
+	if err != nil {
+		return nil, fmt.Errorf("누가 더한 폴더인지 알 수 없어 백업하지 않았습니다. 이 폴더를 빼고 다시 더해 주세요: %s\n%w", folder, err)
+	}
+	if p.Admin {
+		return nil, nil
+	}
+	return windows.NewReader(p)
+}
+
+// hideDenied 는 더한 사람이 읽을 수 없는 것을 "못 읽음"으로 적고, 엔진에게 뺄 것(맨 위의 것만)을 준다. 열어 볼 수 없는 폴더 안의 것은 이름도 적지 않는다.
+func hideDenied(t *manifest.Table, n *manifest.Notes, from string, r *windows.Reader) (top []string, err error) {
+	if r == nil {
+		return nil, nil
+	}
+	if ok, err := r.Can(from); err != nil || !ok {
+		return nil, errors.Join(errors.New("이 폴더를 더한 사람이 이제 이 폴더를 볼 수 없어 백업하지 않았습니다"), err)
+	}
+	slices.SortStableFunc(t.Entries, func(a, b manifest.Entry) int { return strings.Compare(manifest.Name(a), manifest.Name(b)) })
+	shut := map[string]bool{} // 거절된 것과 그 안의 것
+	hidden := func(rel string) bool {
+		for p := rel; p != "." && p != "/"; p = path.Dir(p) {
+			if shut[p] {
+				return true
+			}
+		}
+		return false
+	}
+	left := t.Entries[:0:0]
+	for _, e := range t.Entries {
+		rel := manifest.Name(e)
+		if hidden(rel) {
+			continue
+		}
+		ok, err := r.Can(from + `\` + filepath.FromSlash(rel))
+		if errors.Is(err, fs.ErrNotExist) { // 그사이 없어졌다
+			ok = true
+		}
+		if !ok {
+			shut[rel] = true
+			top = append(top, rel)
+			e.Hash, e.Size, e.Why, e.Vol = "", 0, manifest.WhyUnreadable, false
+		}
+		left = append(left, e)
+	}
+	t.Entries, t.Head.Entries = left, int64(len(left))
+	out := func(s string) bool { return hidden(s) }
+	t.Head.Skipped = slices.DeleteFunc(t.Head.Skipped, out)
+	if n != nil {
+		n.Silent = slices.DeleteFunc(n.Silent, out)
+	}
+	return top, nil
+}
+
+// trueSizes 는 파일을 하나씩 열어 진짜 크기를 본다. Windows의 폴더 목록은 누가 열어 둔 파일의 크기를 옛 값으로 알려 준다.
+// 한 순간을 붙잡았으면 크기만 바로 적는다. 붙잡지 못했으면 지금 바뀌고 있는 파일이므로 견줄 수 없다고 적는다.
+func trueSizes(t *manifest.Table, from string, frozen bool) {
+	t.Head.Bytes = 0
+	for i := range t.Entries {
+		e := &t.Entries[i]
+		if e.Type == "f" && e.Why == "" {
+			st, err := os.Lstat(from + `\` + filepath.FromSlash(manifest.Name(*e)))
+			switch {
+			case err == nil && st.Size() == e.Size:
+			case err == nil && frozen:
+				e.Size = st.Size()
+			case !e.Vol:
+				e.Hash, e.Why = "", manifest.WhyChanging
+			}
+		}
+		t.Head.Bytes += e.Size
+	}
+}
+
+// nests 는 되살리는 동안 우리만 쓰는 폴더다: 경로 → 쥐고 있는 것.
+var nests sync.Map
+
+// nest 는 고른 윗폴더 안에 우리만 쓰는 폴더를 만든다. 되살리기와 견주기를 여기서 끝낸 다음에 사람에게 넘긴다.
+// 처음부터 그 사람이 쓸 수 있으면, 되살리는 동안 폴더를 다른 곳을 가리키는 링크로 바꿔 서비스가 엉뚱한 곳에 쓰게 할 수 있다.
+func (a *App) nest(g *windows.Grip) (*windows.Grip, error) {
+	base := "노아가 되살림 " + a.now().Local().Format("2006-01-02 15시 04분")
+	for n := 1; n < 1000; n++ {
+		name := base
+		if n > 1 {
+			name = fmt.Sprintf("%s %d", base, n)
+		}
+		in, err := g.NewPrivate(name)
+		if errors.Is(err, fs.ErrExist) {
+			continue
+		}
+		if err == nil {
+			nests.Store(in.Path, in)
+		}
+		return in, err
+	}
+	return nil, errors.New("되살릴 폴더를 만들지 못했습니다")
+}
+
+func leaveNest(p string) {
+	if v, ok := nests.LoadAndDelete(p); ok {
+		_ = v.(*windows.Grip).Close()
+		_ = os.Remove(p) // 비어 있을 때만 지워진다: 되살리기를 시작하지 못했다
+	}
+}
+
+// guardStore 는 보관하는 폴더를 보통 권한이 고치지 못하게 한다. 이미 되어 있으면 맨 위만 보고 끝난다. 일은 하나씩 하므로 엔진이 쓰는 중과 겹치지 않는다.
+func (a *App) guardStore(p string) error {
+	if windows.ShareOf(p) != "" {
+		return nil
+	}
+	if ok, err := windows.HasRights(p); err != nil || !ok {
+		return err
+	}
+	if _, err := os.Lstat(p); errors.Is(err, fs.ErrNotExist) {
+		return nil // 없는 까닭은 엔진이 가려서 말한다
+	}
+	ok, err := windows.Guarded(p)
+	if err != nil || ok {
+		return err
+	}
+	if err := windows.GuardStore(p); err != nil {
+		return fmt.Errorf("보관하는 폴더의 권한을 정하지 못했습니다: %w", err)
+	}
+	return nil
+}

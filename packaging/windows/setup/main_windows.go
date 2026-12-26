@@ -266,10 +266,34 @@ func install(dir, owner string) (err error) {
 		}
 		return fmt.Errorf("파일을 놓지 못해 되돌렸습니다: %w", err)
 	}
+	ownerFile := filepath.Join(state, windows.OwnerFile)
+	oldOwner, _ := os.ReadFile(ownerFile)
+	if err := settle(m, dir, ownerFile, who.String()); err != nil { // 새것을 다 갖추지 못했으면 옛것으로 돌아간다. 백업이 멈춘 채로 두지 않는다
+		_, e := stop(m)
+		put.undo()
+		if oldOwner != nil {
+			e = errors.Join(e, os.WriteFile(ownerFile, oldOwner, 0o600))
+		}
+		if len(put.olds) == 0 { // 처음 설치였다. 없는 프로그램을 가리키는 서비스를 남기지 않는다
+			if s, err := m.OpenService(service); err == nil {
+				e = errors.Join(e, s.Delete(), s.Close())
+			}
+		}
+		if was {
+			e = errors.Join(e, run(m))
+		}
+		return errors.Join(fmt.Errorf("설치를 마치지 못해 되돌렸습니다: %w", err), e)
+	}
+	put.done()
+	return nil
+}
+
+// settle 은 파일을 놓은 다음의 일이다.
+func settle(m *mgr.Mgr, dir, ownerFile, owner string) error {
 	if err := windows.GuardStore(filepath.Join(dir, "engine")); err != nil { // 시험 칸(앱 칸)의 프로그램이 엔진을 읽지 못하게 한다
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(state, windows.OwnerFile), []byte(who.String()+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(ownerFile, []byte(owner+"\n"), 0o600); err != nil {
 		return err
 	}
 	if err := register(m, filepath.Join(dir, "noah-service.exe")); err != nil {
@@ -281,11 +305,7 @@ func install(dir, owner string) (err error) {
 	if err := shortcut(filepath.Join(dir, openExe)); err != nil {
 		return fmt.Errorf("시작 메뉴에 넣지 못했습니다: %w", err)
 	}
-	if err := run(m); err != nil {
-		return err
-	}
-	put.done()
-	return nil
+	return run(m)
 }
 
 type placed struct{ news, olds [][2]string }

@@ -282,7 +282,10 @@ func TestOfficeByAnswerKey(t *testing.T) {
 	r := take(first.Snapshot, "")
 	g := key.Mark(r.Path)
 	t.Log("채점:", g)
-	if !g.Perfect() || filepath.Dir(r.Path) != out {
+	if l, err := os.ReadDir(out); err != nil || len(l) != 1 || filepath.Dir(r.Path) != filepath.Join(out, l[0].Name()) {
+		t.Fatalf("고른 자리에 새 폴더 하나만 생겨야 한다: %v %v %s", l, err, r.Path)
+	}
+	if !g.Perfect() {
 		t.Fatal("정답지와 다르다")
 	}
 

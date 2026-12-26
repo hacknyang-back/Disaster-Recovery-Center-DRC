@@ -120,6 +120,8 @@ jobs:
             if ((Get-FileHash "C:\noah-dist\$n" -Algorithm SHA256).Hash -ne $h) { throw "$n 의 SHA-256이 다릅니다" }
             "$h  $n"
           }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: dist, path: "C:\\noah-dist", retention-days: 5 }
       - run: go build -o C:\noah-e2e.exe ./packaging/windows/e2e
       - name: 설치부터 되살리기까지
         run: C:\noah-e2e.exe here -setup (Get-Item C:\noah-dist\noah-setup-*.exe).FullName -out C:\noah-out
@@ -129,8 +131,6 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ always() }}
         with: { name: carry, path: "C:\\noah-out", retention-days: 5 }
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: { name: dist, path: "C:\\noah-dist", retention-days: 5 }
 
   elsewhere:
     needs: install

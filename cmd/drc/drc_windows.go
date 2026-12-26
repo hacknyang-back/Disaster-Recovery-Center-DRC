@@ -79,31 +79,81 @@ func init() {
 		fmt.Fprintln(out1, "브라우저에서 여세요(2분 안에 한 번만 쓸 수 있습니다):")
 		fmt.Fprintln(out1, " ", u.URL)
 		done(nil)
-	default: // 일꾼에게 부탁하는 명령이다. 공통의 connect는 일꾼이 없으면 스스로 켜는데, 그 일꾼은 한 순간을 붙잡을 줄 모른다. 우리 것을 먼저 켜 둔다
-		if _, err := dial(ctx); err != nil {
-			if sys {
-				done(offline(err))
-			}
-			up, fail := make(chan struct{}), make(chan error, 1)
-			go func() { fail <- app.WorkWindows(context.Background(), false, false, func() { close(up) }) }() // 이 명령이 끝나면 함께 끝난다
-			select {
-			case <-up:
-			case err := <-fail:
-				done(err)
-			}
-			for range 200 { // 통로가 열릴 때까지 조금 걸린다
-				if _, err = dial(ctx); err == nil {
-					break
-				}
-				select {
-				case err := <-fail:
-					done(err)
-				case <-time.After(20 * time.Millisecond):
-				}
-			}
+	case "paper": // 종이에는 자료 암호가 있다. 공통의 명령이 만드는 파일은 Windows에서 폴더의 권한을 물려받아 남이 읽을 수 있다
+		if err := wake(ctx, sys); err != nil {
+			done(err)
+		}
+		done(paperFile(ctx, args[1:]))
+	default:
+		if err := wake(ctx, sys); err != nil {
+			done(err)
 		}
 	}
 	off()
+}
+
+// wake 는 일꾼에게 부탁하기 전에 일꾼이 있는지 본다. 공통의 connect는 일꾼이 없으면 스스로 켜는데, 그 일꾼은 한 순간을 붙잡을 줄 모른다. 우리 것을 먼저 켜 둔다.
+func wake(ctx context.Context, sys bool) error {
+	_, err := dial(ctx)
+	if err == nil {
+		return nil
+	}
+	if sys {
+		return offline(err)
+	}
+	up, fail := make(chan struct{}), make(chan error, 1)
+	go func() { fail <- app.WorkWindows(context.Background(), false, false, func() { close(up) }) }() // 이 명령이 끝나면 함께 끝난다
+	select {
+	case <-up:
+	case err := <-fail:
+		return err
+	}
+	for range 200 { // 통로가 열릴 때까지 조금 걸린다
+		if _, err = dial(ctx); err == nil {
+			return nil
+		}
+		select {
+		case err := <-fail:
+			return err
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	return err
+}
+
+// paperFile 은 나만 읽을 수 있는 파일에 종이를 쓴다.
+func paperFile(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("paper", flag.ContinueOnError)
+	out := fs.String("out", "", "종이를 쓸 새 파일(.html)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *out == "" {
+		return errors.New("--out 뒤에 종이를 쓸 파일 이름을 적어 주세요(.html)")
+	}
+	at, err := filepath.Abs(*out)
+	if err != nil {
+		return err
+	}
+	c, err := dial(ctx)
+	if err != nil {
+		return err
+	}
+	var p struct{ HTML, ID string }
+	if err := c.post(ctx, "/api/paper", nil, &p); err != nil {
+		return err
+	}
+	f, err := windows.NewPrivateFile(at)
+	if err != nil {
+		return fmt.Errorf("새 파일이어야 합니다: %w", err)
+	}
+	_, err = f.WriteString(p.HTML)
+	if err = errors.Join(err, f.Close()); err != nil {
+		_ = os.Remove(at)
+		return err
+	}
+	fmt.Fprintf(out1, "복구 종이를 %s에 썼습니다. 암호가 들어 있습니다. 두 장 인쇄한 다음 이 파일을 지우세요.\n", at)
+	return nil
 }
 
 func testingBinary() bool { return strings.HasSuffix(strings.ToLower(os.Args[0]), ".test.exe") }
@@ -156,6 +206,9 @@ func rescueHere(ctx context.Context, args []string) error {
 	err = rescueCmd(ctx, flag.NewFlagSet("rescue", flag.ContinueOnError), args)
 	if ok, e := windows.HasRights(at); fresh && e == nil && ok { // 되살리는 엔진의 울타리가 남긴 표시를 지운다
 		err = errors.Join(err, windows.Private(at, me))
+	}
+	if err != nil && strings.Contains(err.Error(), win.ERROR_PRIVILEGE_NOT_HELD.Error()) {
+		err = fmt.Errorf("사본에 링크가 들어 있습니다. 링크를 만들 권한이 있어야 하니, 관리자 권한으로 연 창에서 새 폴더에 다시 하세요\n%w", err)
 	}
 	return err
 }

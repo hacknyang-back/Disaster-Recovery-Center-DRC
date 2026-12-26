@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	win "golang.org/x/sys/windows"
@@ -223,6 +224,7 @@ func here(setup, out string) {
 		h, err := answer.Lock(filepath.Join(docs, "장부", "열어 둔 장부.xlsx"))
 		need(err)
 		defer win.CloseHandle(h)
+		need(me.do(func() error { return os.Mkdir(`U:\노아`, 0o755) })) // 사람은 탐색기에서 폴더를 먼저 만들기도 한다. 그러면 그 사람이 폴더의 주인이다
 		j := me.job("/api/setup", map[string]string{"folder": docs, "store": `U:\노아`})
 		r := as[core.Run](j.Result)
 		first = r.Snapshot
@@ -261,6 +263,8 @@ func here(setup, out string) {
 	})
 
 	part("일반 사용자는 서비스의 파일과 설정을 바꿀 수 없다", func() { denied(me, other) })
+
+	part("확인한 다음에 폴더를 바꿔치기", func() { swaps(me) })
 
 	part("크기와 시각은 그대로인데 내용만 바뀐 파일, 날짜별 되살리기", func() {
 		p := filepath.Join(docs, "거래처", "송장 100.csv")
@@ -322,11 +326,18 @@ func here(setup, out string) {
 		x, _ := restore(me, r.Snapshot, "")
 		item = keepItem
 		b, err := os.ReadFile(filepath.Join(x.Path, "일지.bin"))
-		right := err == nil && len(b) >= 8000 && int64(len(b)) < total*8
-		for i := 0; right && i+8 <= len(b); i += 8 {
-			right = binary.BigEndian.Uint64(b[i:]) == uint64(i/8)
+		right, wrong, zeros := err == nil && len(b) >= 8000 && int64(len(b)) < total*8, -1, 0
+		for i := 0; i+8 <= len(b); i += 8 {
+			if v := binary.BigEndian.Uint64(b[i:]); v != uint64(i/8) {
+				if right = false; wrong < 0 {
+					wrong = i
+				}
+				if v == 0 {
+					zeros++
+				}
+			}
 		}
-		check(right, "되살린 파일이 앞에서부터 빠짐없이 그 순간까지다", len(b), " ", total*8, " ", err)
+		check(right, "되살린 파일이 앞에서부터 빠짐없이 그 순간까지다", fmt.Sprintf("길이 %d, 다 쓴 길이 %d, 처음 다른 자리 %d, 그 뒤의 0 %d칸, %v", len(b), total*8, wrong, zeros, err))
 	})
 
 	part("다른 PC에 넘길 것", func() {
@@ -353,21 +364,31 @@ func here(setup, out string) {
 		}
 		need(f.Close())
 	}
-	busy := func(id string) bool { // 사본을 정말 쓰고 있을 때까지 기다린다
-		for range 600 {
-			var j app.Job
-			for _, x := range me.state().Jobs {
-				if x.ID == id {
-					j = x
+	weigh := func() (n int64) {
+		_ = filepath.WalkDir(`U:\노아`, func(_ string, d fs.DirEntry, err error) error {
+			if err == nil && !d.IsDir() {
+				if i, err := d.Info(); err == nil {
+					n += i.Size()
 				}
 			}
-			if j.ID == "" {
+			return nil
+		})
+		return
+	}
+	busy := func(id string) bool { // 사본을 정말 쓰고 있을 때까지 기다린다
+		base := weigh()
+		for range 3000 {
+			on := false
+			for _, x := range me.state().Jobs {
+				on = on || x.ID == id
+			}
+			if !on {
 				return false
 			}
-			if j.Done > 40<<20 {
+			if weigh() > base+60<<20 {
 				return true
 			}
-			time.Sleep(50 * time.Millisecond)
+			time.Sleep(20 * time.Millisecond)
 		}
 		return false
 	}
@@ -429,10 +450,20 @@ func here(setup, out string) {
 
 	part("다시 설치, 옛 판, 지우기, 다시 설치", func() {
 		before := me.state()
-		busyFile, err := os.Open(filepath.Join(prog, "drc.exe")) // 켜져 있는 것처럼 붙들고 있어도 바뀌어야 한다
+		hold, err := os.Open(filepath.Join(prog, "drc.exe")) // 백신처럼 누가 나눠 쓰지 않고 붙들고 있으면 바꿀 수 없다
 		need(err)
+		said, err := run(setup, "--quiet")
+		_ = hold.Close()
+		check(err != nil && strings.Contains(said, "되돌렸습니다") && service().State == svc.Running, "파일을 바꾸지 못하면 되돌리고, 돌던 노아를 다시 켠다", said, err)
+		need(me.enter())
+		check(me.state().Target.ID == before.Target.ID, "되돌린 노아가 그대로 일한다")
+
+		run1 := exec.Command(filepath.Join(prog, "drc.exe"), "help") // 정말로 켜져 있는 프로그램은 바꿀 수 있어야 한다
+		run1.SysProcAttr = &syscall.SysProcAttr{CreationFlags: win.CREATE_SUSPENDED}
+		need(run1.Start())
 		must(setup, "--quiet")
-		_ = busyFile.Close()
+		_ = run1.Process.Kill()
+		_ = run1.Wait()
 		need(me.enter())
 		s := me.state()
 		check(s.Target.ID == before.Target.ID && len(s.Runs) == len(before.Runs) && len(s.Drills) == len(before.Drills), "다시 설치해도 설정과 기록이 그대로다")
@@ -616,7 +647,7 @@ func denied(me, other *person) {
 			try(who, "사본 고치기", open(p, win.GENERIC_WRITE))
 			try(who, "사본 지우기", func() error { return os.Remove(p) })
 		}
-		try(who, "사본 폴더에 쓰기", write(`U:\노아\x`))
+		try(who, "사본 폴더에 쓰기", write(`U:\노아\끼워 넣기`))
 		try(who, "사본 폴더 이름 바꾸기", func() error { return os.Rename(`U:\노아`, `U:\훔침`) })
 		for what, access := range map[string]uint32{"서비스 설정 바꾸기": win.SERVICE_CHANGE_CONFIG, "서비스 끄기": win.SERVICE_STOP, "서비스 지우기": win.DELETE, "서비스 권한 바꾸기": win.WRITE_DAC} {
 			try(who, what, func() error {
@@ -655,4 +686,142 @@ func denied(me, other *person) {
 	need(os.Remove(j))
 	s, _ := run("icacls", prog+`\engine`)
 	check(!strings.Contains(s, "APPLICATION PACKAGES"), "앱 칸의 프로그램은 엔진을 읽지 못한다", s)
+}
+
+// swaps 는 노아가 확인한 때와 읽고 쓰는 때 사이를 노린다. 주인의 권한으로 쉬지 않고 바꿔친다. 관리자만 보는 것은 하나도 나오면 안 된다.
+func swaps(me *person) {
+	const word = "관리자만 보는 글"
+	hidden := func(at string) (n int) {
+		_ = filepath.WalkDir(at, func(p string, d fs.DirEntry, err error) error {
+			if err == nil && !d.IsDir() {
+				if b, _ := os.ReadFile(p); bytes.Contains(b, []byte(word)) {
+					n++
+				}
+			}
+			return nil
+		})
+		return
+	}
+	secret := `C:\noah-secret`
+	for _, d := range []string{`\`, `\안\`} {
+		need(os.MkdirAll(secret+d, 0o755))
+		need(os.WriteFile(secret+d+"비밀.txt", []byte(word), 0o600))
+	}
+	add := func(p string) string {
+		var v struct{ ID string }
+		need(me.web("POST", "/api/folder", map[string]string{"path": p}, &v))
+		return v.ID
+	}
+	take := func(id, snap string) app.Restored {
+		j := me.job("/api/restore", map[string]string{"item": id, "snapshot": snap, "parent": taken})
+		return as[app.Restored](j.Result)
+	}
+
+	// 맨 위는 볼 수 있고 그 안의 한 폴더는 볼 수 없는 자리
+	share := `C:\noah-company`
+	need(os.MkdirAll(share+`\인사`, 0o755))
+	need(os.WriteFile(share+`\공지.txt`, []byte("모두 보는 글"), 0o600))
+	need(os.WriteFile(share+`\인사\급여.txt`, []byte(word), 0o600))
+	must("icacls", share, "/inheritance:r", "/grant", "*S-1-5-18:(OI)(CI)(F)", "/grant", "*S-1-5-32-544:(OI)(CI)(F)", "/grant", "*"+me.sid+":(OI)(CI)(RX)")
+	must("icacls", share+`\인사`, "/inheritance:r", "/grant", "*S-1-5-18:(OI)(CI)(F)", "/grant", "*S-1-5-32-544:(OI)(CI)(F)")
+	id := add(share)
+	r := as[core.Run](me.job("/api/backup", map[string]string{"item": id}).Result)
+	x := take(id, r.Snapshot)
+	l, _ := os.ReadDir(x.Path)
+	check(r.Result == core.ResPartial && len(l) == 1 && l[0].Name() == "공지.txt" && hidden(x.Path) == 0, "주인이 볼 수 없는 폴더는 담지 않고, 못 읽었다고 말한다", fmt.Sprintf("%+v %v", r, l))
+
+	// 백업하는 동안 지키는 폴더를 관리자 폴더를 가리키는 정션과 번갈아 바꾼다
+	mine := `C:\noah-people\바꿔칠 것\자료`
+	need(me.do(func() error {
+		return errors.Join(os.MkdirAll(mine, 0o755), os.WriteFile(mine+`\내 글.txt`, []byte("내 글"), 0o600))
+	}))
+	must("icacls", secret, "/grant", "*"+me.sid+":(RA)") // 정션을 만들 때 가리키는 곳이 있는지는 보여 준다. 읽기는 여전히 막혀 있다
+	must("cmd", "/c", "mklink", "/J", mine+" 정션", secret)
+	id = add(mine)
+	stop, done := make(chan bool), make(chan int)
+	go func() {
+		n := 0
+		for {
+			select {
+			case <-stop:
+				done <- n
+				return
+			default:
+			}
+			if me.do(func() error { return os.Rename(mine, mine+" 치움") }) == nil {
+				if me.do(func() error { return os.Rename(mine+" 정션", mine) }) == nil {
+					n++
+					time.Sleep(time.Duration(n%7) * 5 * time.Millisecond)
+					for me.do(func() error { return os.Rename(mine, mine+" 정션") }) != nil {
+						time.Sleep(time.Millisecond)
+					}
+				}
+				for me.do(func() error { return os.Rename(mine+" 치움", mine) }) != nil {
+					time.Sleep(time.Millisecond)
+				}
+			}
+			time.Sleep(time.Duration(n%5) * 3 * time.Millisecond)
+		}
+	}()
+	var snaps []string
+	said := map[string]int{}
+	for range 12 {
+		j := me.job("/api/backup", map[string]string{"item": id})
+		if r := as[core.Run](j.Result); r.Snapshot != "" {
+			snaps = append(snaps, r.Snapshot)
+		}
+		said[j.Error]++
+	}
+	stop <- true
+	n := <-done
+	leaks := 0
+	for _, s := range snaps {
+		leaks += hidden(take(id, s).Path)
+	}
+	fmt.Println("  바꿔친 횟수", n, "· 백업된 것", len(snaps), "· 화면의 말", said)
+	check(n > 20 && leaks == 0, "백업하는 동안 폴더를 정션으로 바꿔치기해도 관리자의 것이 담기지 않는다", n, leaks)
+
+	// 되살리는 동안 새로 생긴 폴더를 지우거나 정션으로 바꾸려 든다
+	s := me.state()
+	run := s.Runs[0]
+	go func() {
+		tries, won := 0, 0
+		for {
+			select {
+			case <-stop:
+				done <- won
+				fmt.Println("  되살리는 동안 건드려 본 횟수", tries)
+				return
+			default:
+			}
+			l, _ := os.ReadDir(taken)
+			for _, d := range l {
+				p := filepath.Join(taken, d.Name())
+				if i, err := d.Info(); err != nil || time.Since(i.ModTime()) > time.Minute {
+					continue
+				}
+				in, _ := os.ReadDir(p)
+				for _, q := range append([]string{p}, func() (o []string) {
+					for _, e := range in {
+						o = append(o, filepath.Join(p, e.Name()))
+					}
+					return
+				}()...) {
+					tries++
+					if slices.ContainsFunc(me.state().Jobs, func(j app.Job) bool { return j.Kind == "restore" }) && me.do(func() error { return os.Rename(q, q+" 훔침") }) == nil {
+						won++
+					}
+				}
+			}
+		}
+	}()
+	j := me.job("/api/restore", map[string]string{"item": run.Item, "store": run.Store, "snapshot": run.Snapshot, "parent": taken})
+	stop <- true
+	won := <-done
+	check(j.Error == "" && won == 0, "되살리는 동안 새 폴더를 바꿔치지 못한다", j.Error, won)
+	for _, it := range me.state().Target.Items {
+		if it.Scope.Path == share || it.Scope.Path == mine {
+			need(me.web("POST", "/api/item/remove", map[string]string{"id": it.ID}, nil))
+		}
+	}
 }

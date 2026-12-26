@@ -236,11 +236,12 @@ func TestWinLeftOutIsSaidEverywhere(t *testing.T) {
 	r := w.backup()
 	w.drill()
 	w.is(core.Partial, "")
+	same(t, "담지 않았다고 말한 링크", sampleOf(r, core.ProbSpecial), []string{"밖"})
 	j := w.wait(w.a.Restore(w.item, "", r.Snapshot, "", t.TempDir()))
-	if r := j.Result.(Restored); r.OK || !strings.Contains(r.Text, "DB의 폴더 1개") || !strings.Contains(r.Text, "링크 1개") {
+	if r := j.Result.(Restored); r.OK || !strings.Contains(r.Text, "DB의 폴더 1개") || r.Files.Special != 1 || !slices.Contains(r.Files.Names, "특수 파일: 밖") || r.Files.Missing+r.Files.Mismatch != 0 {
 		t.Errorf("되살리면서 뺀 것을 말하지 않는다: %+v", r)
 	}
-	if r := w.rescue()[0]; r.OK || !strings.Contains(r.Text, "DB의 폴더 1개") || !strings.Contains(r.Text, "링크 1개") {
+	if r := w.rescue()[0]; r.OK || !strings.Contains(r.Text, "DB의 폴더 1개") || r.Files.Special != 1 || r.Files.Missing+r.Files.Mismatch != 0 {
 		t.Errorf("종이로 되살리면서 뺀 것을 말하지 않는다: %+v", r)
 	}
 }

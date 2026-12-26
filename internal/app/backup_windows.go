@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -66,7 +67,9 @@ func (a *App) doWindows(ctx context.Context, j *Job) (any, error) {
 	s, err := a.store(j.Store)
 	if err == nil && s.Kind == "folder" {
 		if err = a.reach(s.Path); err == nil { // 되살려 보다가 꺼졌으면 칸의 허락이 남아 있다
-			err = windows.LeaveRoom(s.Path)
+			if err = a.guardStore(s.Path); err == nil {
+				err = windows.LeaveRoom(s.Path)
+			}
 		}
 	}
 	if j.Kind == "backup" {
@@ -78,7 +81,14 @@ func (a *App) doWindows(ctx context.Context, j *Job) (any, error) {
 	}
 	res, err := j.do(ctx, j) // 읽기만 하는 일은 닿지 못하면 스스로 그렇게 적는다
 	if r, ok := res.(Restored); ok && r.Path != "" {
-		if e := a.handOver(r.Path); e != nil && err == nil {
+		at := r.Path
+		if _, in := nests.Load(filepath.Dir(at)); in {
+			at = filepath.Dir(at)
+		}
+		if open, e := a.handOver(at); open {
+			r.Text += ". 이 디스크에는 폴더 권한이 없어서, 이 디스크를 여는 사람은 누구나 되살린 자료를 볼 수 있습니다"
+			res = r
+		} else if e != nil && err == nil {
 			err = fmt.Errorf("되살렸지만 폴더의 권한을 넘기지 못했습니다. 관리자로 열어 보세요: %s\n%w", r.Path, e)
 		}
 	}
@@ -86,15 +96,16 @@ func (a *App) doWindows(ctx context.Context, j *Job) (any, error) {
 }
 
 // handOver 는 되살린 폴더를 노아의 주인에게 넘긴다. 되살린 것은 시스템, 관리자, 주인만 볼 수 있다. 원래 폴더의 권한은 사본에 들어 있지 않다.
-func (a *App) handOver(dir string) error {
+// 권한이 없는 디스크(exFAT, 공유 폴더)에서는 가릴 수 없으므로 open으로 알린다.
+func (a *App) handOver(dir string) (open bool, err error) {
 	if ok, err := windows.HasRights(dir); err != nil || !ok {
-		return err
+		return err == nil, err
 	}
 	var more []string
 	if o := windows.Owner(a.o.Dir); o != "" {
 		more = append(more, o)
 	}
-	return windows.Private(dir, more...)
+	return false, windows.Private(dir, more...)
 }
 
 // reach 는 보관하는 곳에 쓰기 전에 본다. 공유 폴더면 저장해 둔 계정으로 먼저 잇는다. 보관하는 폴더가 링크로 바뀌어 있으면 쓰지 않는다.
@@ -150,8 +161,20 @@ func (a *App) backupWindows(ctx context.Context, j *Job, it core.Item, s core.St
 	if st, err := os.Stat(root); err != nil || !st.IsDir() {
 		return nil, fmt.Errorf("%w: 지킬 폴더가 없습니다: %s", os.ErrNotExist, root)
 	}
-	if at := windows.Final(root); !strings.EqualFold(at, root) { // 정션까지 푼다. Go의 EvalSymlinks는 정션을 풀지 않는다
-		return nil, fmt.Errorf("%w\n%s 는 지금 %s 를 가리킵니다", problem("root_is_link"), root, at)
+	g, err := windows.Hold(root) // 붙잡을 때까지 쥐고 있는다. 확인한 폴더와 읽는 폴더가 달라질 틈이 없다. 정션도 여기서 걸린다
+	if errors.Is(err, windows.ErrMoved) {
+		return nil, fmt.Errorf("%w\n%s 는 지금 %s 를 가리킵니다", problem("root_is_link"), root, windows.Final(root))
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer g.Close()
+	may, err := a.readerFor(root)
+	if err != nil {
+		return nil, err
+	}
+	if may != nil {
+		defer may.Close()
 	}
 	sec, err := a.secrets(s)
 	if err != nil {
@@ -193,12 +216,18 @@ func (a *App) backupWindows(ctx context.Context, j *Job, it core.Item, s core.St
 	switch f, err := a.plat.Freeze(ctx, root); {
 	case err == nil:
 		defer f.Release()
+		if err := g.Same(f.Path); err != nil {
+			return nil, err
+		}
 		from = f.Path
 	case ctx.Err() != nil:
 		return nil, ctx.Err()
 	default: // 공유 폴더와 exFAT에는 붙잡는 기능이 없다. 있는 그대로 읽고, 다른 프로그램이 잠근 것은 "못 읽음", 도중에 바뀐 것은 "바뀌는 중"으로 센다
 		if !errors.Is(err, windows.ErrNoFreeze) {
 			return nil, err
+		}
+		if ok, e := windows.HasRights(root); windows.IsSystem() && (e != nil || ok) { // 읽는 도중에 폴더 하나를 링크로 바꿔치면 서비스가 엉뚱한 곳을 읽게 된다. 링크가 없는 디스크와 공유 폴더만 그냥 읽는다
+			return nil, fmt.Errorf("한 순간의 모습을 붙잡지 못해 백업하지 않았습니다. Windows의 \"Volume Shadow Copy\" 서비스와 디스크의 빈 자리를 확인해 주세요\n%w", errors.Join(err, e))
 		}
 		a.mu.Lock()
 		j.Detail = "한 순간의 모습을 붙잡지 못해 파일을 하나씩 읽었습니다. 다른 프로그램이 잠근 파일은 담지 못했을 수 있습니다\n" + err.Error()
@@ -215,7 +244,12 @@ func (a *App) backupWindows(ctx context.Context, j *Job, it core.Item, s core.St
 	if err != nil {
 		return nil, err
 	}
-	bad := setAside(t)
+	hidden, err := hideDenied(t, &notes, from, may)
+	if err != nil {
+		return nil, err
+	}
+	links := a.canLink()
+	bad := slices.Concat(setAside(t), hidden, setLinks(t, from, links))
 
 	a.step(j, "저장합니다")
 	snap, err := x.Backup(ctx, engine.BackupSpec{ReadFrom: from, RecordAs: "/" + it.ID, Exclude: slices.Concat(it.Scope.Exclude, t.Head.Skipped, bad),
@@ -227,6 +261,11 @@ func (a *App) backupWindows(ctx context.Context, j *Job, it core.Item, s core.St
 	if err := t.Settle(ctx, from, nil); err != nil {
 		return nil, err
 	}
+	if _, err := hideDenied(t, nil, from, may); err != nil {
+		return nil, err
+	}
+	setLinks(t, from, links)
+	trueSizes(t, from, from != root)
 	setAside(t) // 그사이 새로 생긴 것 가운데에도 있을 수 있다
 	r.Snapshot, r.Files, r.Bytes, r.Changed = snap.ID, t.Files(), t.Head.Bytes, notes.Changed
 	r.Problems = t.Problems(notes, missing)
@@ -285,6 +324,39 @@ func setAside(t *manifest.Table) (top []string) {
 		}
 	}
 	return
+}
+
+// setLinks 는 담아도 되살릴 수 없는 링크를 "담지 않은 것"으로 적고, 엔진에게 뺄 것을 준다. 하나라도 담기면 그것 때문에 되살리기 전체가 멈춘다(시험에서 드러났다).
+// 폴더를 가리키는 링크는 엔진이 시각을 적지 못하고, 폴더 밖을 가리키는 링크는 어차피 내용이 사본에 없다. 담는 것은 이 사본 안의 파일을 가리키는 링크뿐이다.
+func setLinks(t *manifest.Table, from string, can bool) (out []string) {
+	file := map[string]bool{}
+	for _, e := range t.Entries {
+		file[manifest.Name(e)] = e.Type == "f" && e.Why == ""
+	}
+	for i := range t.Entries {
+		e := &t.Entries[i]
+		if e.Type != "l" || e.Why != "" {
+			continue
+		}
+		n := manifest.Name(*e)
+		to, err := os.Readlink(from + `\` + filepath.FromSlash(n))
+		if err == nil && can && !filepath.IsAbs(to) && !strings.HasPrefix(to, `\`) && file[path.Join(path.Dir(n), filepath.ToSlash(to))] {
+			continue
+		}
+		e.Hash, e.Why, e.Vol = "", manifest.WhySpecial, false
+		out = append(out, n)
+	}
+	return
+}
+
+// canLink 는 이 계정이 링크를 만들 수 있는지다. 보통 권한에서는 만들 수 없어서, 링크가 든 사본은 되살려 볼 수 없다.
+func (a *App) canLink() bool {
+	d, err := os.MkdirTemp(a.o.Dir, "link-")
+	if err != nil {
+		return false
+	}
+	defer os.RemoveAll(d)
+	return os.Symlink("x", filepath.Join(d, "y")) == nil
 }
 
 // 기록표를 읽는 쪽은 "CON" 같은 이름을 폴더 밖으로 보고 표 전체를 거절한다. 그래서 담지 않은 이름은 앞에 말을 붙여 적는다. 사람이 보는 문제 목록에는 진짜 이름이 남는다.

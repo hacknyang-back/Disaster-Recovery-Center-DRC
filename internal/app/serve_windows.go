@@ -129,6 +129,7 @@ func (d *desk) fromPipe() http.Handler {
 		r = r.WithContext(context.WithValue(r.Context(), callerKey{}, who))
 		switch r.Method + " " + r.URL.Path {
 		case "POST /api/own/ticket":
+			d.a.freshen(who)
 			k := keep(d.api, r)
 			var v struct{ URL string }
 			if json.Unmarshal(k.b.Bytes(), &v) == nil {
@@ -137,6 +138,12 @@ func (d *desk) fromPipe() http.Handler {
 				}
 			}
 			k.send(w)
+		case "POST /api/own/stop":
+			if windows.IsSystem() && !who.Admin {
+				say(w, http.StatusForbidden, errors.New("서비스는 Windows의 \"서비스\"에서 관리자가 끕니다"))
+				return
+			}
+			d.ServeHTTP(w, r)
 		case "POST /api/own/share":
 			d.share(w, r)
 		default:
@@ -185,6 +192,8 @@ var words = [][2]string{
 	{`예: /media/me/외장디스크/노아`, `예: E:\\노아`},
 	{`예: /media/me/새디스크/노아`, `예: F:\\노아`},
 	{`이름의 글자가 깨져 있어 그대로 되살릴 수 없는 파일`, `이름을 Windows가 다르게 읽어(CON, 끝의 점, 크기만 다른 같은 이름) 담지 않은 것`},
+	{`소켓이나 장치라 백업할 내용이 없는 파일`, `다른 곳을 가리키는 링크나 정션이라 담지 않은 것`},
+	{`특수 파일`, `링크나 정션`},
 	{`이름의 글자가 깨짐`, `담지 않은 이름`},
 	{`터미널에서 drc ui를 치고, 나온 주소로 여세요.`, `시작 메뉴에서 노아를 여세요.`},
 	{`이 화면은 끝났습니다. 터미널에서 drc ui를 다시 치세요`, `이 화면은 끝났습니다. 시작 메뉴에서 노아를 다시 여세요`},
@@ -259,6 +268,9 @@ func (d *desk) serve(r *http.Request) (*kept, error) {
 		if err != nil {
 			return nil, err
 		}
+		if err := d.a.enter(at, who); err != nil {
+			return nil, err
+		}
 		q.Path = at
 		return d.pass(r, q), nil
 	case "POST /api/setup":
@@ -268,6 +280,9 @@ func (d *desk) serve(r *http.Request) (*kept, error) {
 		}
 		at, err := who.Readable(q.Folder)
 		if err != nil {
+			return nil, err
+		}
+		if err := d.a.enter(at, who); err != nil {
 			return nil, err
 		}
 		q.Folder = at
@@ -291,9 +306,21 @@ func (d *desk) serve(r *http.Request) (*kept, error) {
 			return nil, err
 		}
 		q.Parent = g.Path
+		if ok, err := windows.HasRights(g.Path); err != nil {
+			_ = g.Close()
+			return nil, err
+		} else if ok {
+			in, err := d.a.nest(g)
+			if err != nil {
+				_ = g.Close()
+				return nil, err
+			}
+			q.Parent = in.Path
+		}
 		j := d.a.Restore(q.Item, q.Store, q.Snapshot, q.Sub, q.Parent)
-		go func() { // 되살리기가 끝날 때까지 윗폴더를 붙잡아 둔다. 그사이 다른 곳을 가리키는 링크로 바꿔칠 수 없다
+		go func() { // 되살리기가 끝날 때까지 쥐고 있는다. 그사이 다른 곳을 가리키는 링크로 바꿔칠 수 없다
 			defer g.Close()
+			defer leaveNest(q.Parent)
 			_, _ = d.a.Wait(context.Background(), j.ID)
 		}()
 		return give(map[string]string{"job": j.ID})
@@ -307,7 +334,7 @@ func (d *desk) serve(r *http.Request) (*kept, error) {
 	return nil, nil
 }
 
-// store 는 보관할 곳을 정하는 부탁이다. 새로 만든 폴더는 보통 권한으로 지우거나 고치지 못하게 한다.
+// store 는 보관할 곳을 정하는 부탁이다.
 func (d *desk) store(r *http.Request, who *windows.Caller, p *string, body func() any) (*kept, error) {
 	at := filepath.Clean(*p)
 	if *p == "" || filepath.Dir(at) == at {
@@ -319,7 +346,6 @@ func (d *desk) store(r *http.Request, who *windows.Caller, p *string, body func(
 	}
 	defer g.Close()
 	at = filepath.Join(g.Path, filepath.Base(at))
-	fresh := true
 	if st, err := os.Lstat(at); err == nil {
 		if !st.IsDir() {
 			return nil, fmt.Errorf("폴더가 아닙니다: %s", at)
@@ -330,8 +356,6 @@ func (d *desk) store(r *http.Request, who *windows.Caller, p *string, body func(
 		}
 		at = own.Path
 		_ = own.Close()
-		l, err := os.ReadDir(at)
-		fresh = err == nil && len(l) == 0
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
@@ -339,13 +363,7 @@ func (d *desk) store(r *http.Request, who *windows.Caller, p *string, body func(
 		return nil, err
 	}
 	*p = at
-	k := d.pass(r, body())
-	if ok, err := windows.HasRights(at); k.code == http.StatusOK && fresh && err == nil && ok && windows.ShareOf(at) == "" {
-		if err := windows.GuardStore(at); err != nil {
-			return nil, fmt.Errorf("보관할 폴더의 권한을 정하지 못했습니다: %w", err)
-		}
-	}
-	return k, nil
+	return d.pass(r, body()), nil // 권한은 이 저장소에 하는 첫 일이 정한다(guardStore)
 }
 
 // dirsFor 는 폴더 고르기다. 그 사람이 볼 수 있는 폴더만 나온다. 드라이브 맨 위에서 한 번 더 올라가면 드라이브들이 나온다.
@@ -387,6 +405,9 @@ func (a *App) joinShare(p string) error {
 	}
 	b, err := a.plat.LoadSecret(shareName(share))
 	if errors.Is(err, fs.ErrNotExist) {
+		if windows.IsSystem() { // 계정 없이 열면 시스템의 이름으로 들어간다. 이 PC 자신의 공유 폴더라면 부탁한 사람이 못 보는 것까지 보게 된다
+			return errors.New("이 공유 폴더의 계정을 먼저 맡겨 주세요. PowerShell에서 drc share " + share + " 계정이름")
+		}
 		return nil // 계정 없이도 열리는 공유 폴더일 수 있다. 안 열리면 여는 쪽이 말한다
 	}
 	var k shareKey
