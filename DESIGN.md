@@ -73,7 +73,20 @@
 | 지우기가 거절되면 잠긴 것 (7.5) | 권한이 없어서, 열쇠가 틀려서, 연결이 끊겨서도 거절된다 | 같은 열쇠로 **잠그지 않은 파일은 지워지고 잠근 파일은 안 지워지는지** 견준다 |
 | 시험이 통과하면 그 저장소는 초록 (3.1) | 어느 사본을 확인했는지 흐려진다. 어제 확인한 결과가 오늘 사본에 옮겨 붙는다 | 초록에는 언제나 저장소, 사본, 되살려 본 날이 붙고, 그 뒤의 새 사본은 "아직 되살려 보지 않음"이라고 함께 보인다 |
 
-만들면서 더 찾은 것은 이 표가 아니라 [개발 기록](docs/DEVLOG.md)에 적는다.
+### 0.6 만들면서 바꾼 것 (0.1)
+
+| 설계 | 만든 것 | 이유 |
+|---|---|---|
+| SQLite 색인 + JSON 기록 (5.1, 9) | JSON 기록 하나 | 기록 몇만 줄은 켤 때 다 읽어도 된다. 같은 사실을 두 곳에 두면 서로 다를 수 있다 |
+| systemd의 격리와 계정 둘 (8.1) | 프로그램이 스스로 만드는 네임스페이스. 받기와 비교는 다른 칸이지만 **계정은 하나** | 계정 만들기와 시스템 서비스에는 관리자 권한이 필요하다. systemd의 격리는 조용히 안 걸릴 수 있었다 [시험]. 스스로 만들면 안 걸렸을 때 바로 안다 |
+| 리눅스의 폴더 비교는 네트워크를 끊지 않는다 (8.2) | 끊는다 | 비교하는 칸에는 네트워크가 필요 없다. 끊는 데 드는 것이 없으니 끊는다 |
+| `drc` 계정으로 도는 서비스 (11.4) | 설치한 사용자의 서비스 | 관리자 권한 없이 설치된다. 그 사용자가 못 읽는 파일은 백업하지 못하고, 못 읽었다고 적는다 |
+| 작은 시험(파일 20개)을 날마다 (3.2, 3.3) | 0.1에 없음. 언제나 전체를 되살려 본다 | 초록을 주지 못하는 시험이다. 자료 읽기 검사(날마다 1/30)가 손상을 먼저 찾는다. 큰 자료를 다루는 0.8에서 다시 본다 |
+| 빈자리가 모자라면 작은 시험으로 바꾼다 (3.2) | 시험하지 않고 "모름"이라고 한다 | 위와 같다 |
+| 화면의 열쇠 (11.3) | 쿠키가 아니라 요청의 머리글 | 쿠키는 같은 주소의 **다른 포트**에도 간다. 같은 컴퓨터의 다른 프로그램이 받을 수 있다 |
+| `kopia sync-to`로 복사 (4.4, 7.2) | 0.4에서 노아가 직접 올린다 | 덮지 않기, 이어 보내기, 속도 제한, 변경 기록이 먼저 가기를 확실히 하려고 |
+
+그 밖에 찾은 것과 고친 것은 [개발 기록](docs/DEVLOG.md)에 적는다.
 
 ---
 
@@ -148,19 +161,19 @@ VM 통째 백업, Windows를 통째로 되살리기(디스크 이미지), SQL Se
 | 증거 | 폴더 항목 | DB 항목 |
 |---|---|---|
 | 백업 성공, 복사 성공 | 사본이 있다. 초록은 못 준다 | 같음 |
-| 작은 시험(파일 20개) | 나빠진 것을 찾는다. 초록을 **이어 주지도 새로 주지도 못한다** | 쓰지 않음 |
+| 작은 시험(파일 20개. 0.1에는 없음) | 나빠진 것을 찾는다. 초록을 **이어 주지도 새로 주지도 못한다** | 쓰지 않음 |
 | 자료 읽기 검사 | 손상을 찾는다. 초록은 못 준다 | 손상을 찾는다 |
 | 전체 시험 | **초록을 준다.** 그 저장소에만 | **초록을 준다.** 켜고, 건수와 내용까지 비교했을 때 |
 | "1순위만" 훈련 | 받은 항목에만 | 받은 항목에만 |
 
-처음 백업한 뒤의 "지금 되살려 보기"는 전체 시험이다. 폴더가 5GB를 넘거나 빈자리가 모자라면 작은 시험으로 바꾸고 "파일 20개를 되살려 봤습니다. 전체는 아직입니다"(회색)라고 쓴다.
+처음 백업한 뒤의 "지금 되살려 보기"는 전체 시험이다. 빈자리가 모자라면 시험하지 않고 "모름"(회색)이라고 쓴다.
 
 ### 3.3 기본 주기 [추천]
 
 | 하는 일 | 사무실 사본 | 다른 장소의 사본 |
 |---|---|---|
 | 백업 | 폴더는 매일 밤. DB는 매일 밤 전체와 5분마다 변경 기록 | 백업이 끝날 때마다 복사 |
-| 작은 시험 | 매일. 최근 바뀐 파일 10개, 무작위 10개 | 매주. 되받기 요금의 무료 범위 안에서 |
+| 작은 시험 (0.1에는 없음, 0.6절) | 매일. 최근 바뀐 파일 10개, 무작위 10개 | 매주. 되받기 요금의 무료 범위 안에서 |
 | 자료 읽기 검사 | 매일 1/30씩 **차례로**. 한 달에 한 바퀴 | 따로 하지 않는다. 분기 훈련이 모두 읽는다 |
 | 전체 시험: DB | 매주. 9일이 지나면 "다시 볼 때" | 분기. 92일이 지나면 "다시 볼 때" |
 | 전체 시험: 폴더 | 분기. 92일 | 분기. 92일 |
@@ -323,9 +336,9 @@ flowchart LR
 |---|---|---|---|
 | 언어 | **Go** | Python(DBOC와 같음), Rust | 파일 하나로 리눅스와 Windows에 설치된다. Windows 서비스와 systemd에서 모두 돈다. WFC의 Windows 프로그램이 이미 Go다 [문서]. Python은 PC마다 실행 환경을 함께 넣어야 하고, Rust는 만드는 속도가 느리다 |
 | 화면 | 브라우저 + **HSF 1.3.0** | 데스크톱 앱 | 프레임워크와 빌드 도구가 필요 없다 [문서]. 프로그램 안에 넣는다. 두 운영체제가 같은 화면이다 |
-| 기록 | **SQLite** 파일 하나 + 증거 JSON | PostgreSQL | 설치할 것이 없다. 증거 JSON은 저장소에도 함께 넣어 컴퓨터가 사라져도 남는다 |
+| 기록 | **증거 JSON** 파일 하나(덧붙이기만) | SQLite, PostgreSQL | 설치할 것이 없다. 증거 JSON은 저장소에도 함께 넣어 컴퓨터가 사라져도 남는다 |
 | 엔진 | **Kopia 0.23.1** 별도 실행 | restic, Borg, 새로 만들기 | 5.2 |
-| 리눅스 격리 | **systemd** 설정 | Docker, 가상 머신 | 이미 있다. 네트워크 끊기, 경로 가리기, 쓰기 제한을 설정만으로 한다 |
+| 리눅스 격리 | **커널의 네임스페이스**를 직접 | systemd 설정, Docker, 가상 머신 | 관리자 권한이 필요 없다. 네트워크 끊기, 경로 가리기, 쓰기 제한을 다 하고, 안 걸리면 바로 안다 |
 | S3 시험 | **versitygw** | MinIO | MinIO 공개판은 관리되지 않는다 [조사] |
 
 관리 서버의 목표 크기: CPU 2개, 메모리 2GB, 디스크 10GB로 대상 20대.
@@ -603,15 +616,15 @@ S3 호환이라고 잠금이 같지 않다. 네이버 클라우드는 만들 때
 |---|---|
 | 코드 | 받기와 시험 프로그램에는 "어디에 되살릴지" 받는 칸이 없다. 스스로 만든 시험 폴더에만 쓴다. 운영 DB의 주소를 받는 칸도 없다 |
 | 빌드 | `internal/drill`이 `internal/rescue`나 운영 접속 코드를 가져다 쓰면 빌드가 실패한다 |
-| 권한 | `drc-fetch`와 `drc-drill`은 **저마다 다른 계정**으로 돈다. 일꾼의 계정과도 다르다. 운영 자료에 권한이 없다. 시험 폴더만 두 계정의 공동 그룹으로 넘긴다 |
-| 운영체제 | systemd의 `ProtectSystem=strict`, `ReadWritePaths=`(시험 폴더), `InaccessiblePaths=`(운영 자료). 시험에는 `PrivateNetwork=yes`도 |
+| 칸 | `drc-fetch`와 `drc-drill`은 **저마다 다른 칸**에서 돈다. 칸 안에는 필요한 것만 있다. 받기 칸에는 저장소(읽기만)와 시험 폴더, 비교 칸에는 시험 폴더(읽기만)와 기록표뿐이다. 원본도 우리 설정도 보이지 않는다. 계정을 나누는 것은 관리자 권한이 필요해 아직 하지 않는다 |
+| 운영체제 | 사용자, 파일 자리, 네트워크, 프로세스를 모두 따로 두는 네임스페이스. 새로 만든 빈 뿌리에 허락한 것만 붙이고, 권한을 모두 버린 다음 프로그램을 켠다. 비교 칸에는 네트워크가 없다 |
 | 확인 | 켤 때마다 막혀야 할 일을 **일부러 해 보고, 되면 멈춘다** |
 
 **확인이 꼭 필요한 까닭 [시험]:** 일반 사용자의 systemd 서비스에서 `PrivateNetwork=yes`와 `ProtectSystem=strict`를 걸었다. 서비스는 성공(0)으로 끝났는데 **격리는 하나도 걸리지 않았다.** 막혀야 할 파일이 만들어졌고 네트워크도 그대로였다. 기록에 "설정하지 못해 무시한다"는 한 줄만 남았다. `PrivateUsers=yes`를 함께 걸자 둘 다 막혔다. 설정을 적어 둔 것은 증거가 아니다.
 
 - 네트워크는 바깥 인터넷이 아니라 **같은 컴퓨터에 잠깐 띄운 시험용 문**에 닿는지로 확인한다. 인터넷이 원래 끊긴 사무실에서는 바깥에 못 나가는 것이 격리의 증거가 되지 않는다.
-- 일꾼은 권한이 없어 다른 계정의 프로그램을 직접 켤 수 없다. 설치할 때 systemd 소켓 둘(`drc-fetch.socket`, `drc-drill.socket`)을 만들고 일꾼만 부를 수 있게 한다. 부르면 systemd가 정해진 계정과 격리로 켠다.
-- `drc-fetch`는 열쇠와 암호를 그 소켓으로 받아 메모리에서만 쓴다. `drc-drill`에는 주지 않는다. 사무실 저장소는 `drc-fetch`에만 읽기 전용으로 보인다.
+- `drc-fetch`는 열쇠와 암호를 표준 입력으로 받아 쓴다. `drc-drill`에는 주지 않는다. 사무실 저장소는 `drc-fetch`에만 읽기 전용으로 보인다.
+- 시험하려는 항목이 `/etc`나 `/usr` 같은 시스템 폴더면, 프로그램을 켜는 데 필요해서 칸 안에서도 보인다. 쓰기만 막는다.
 - 다른 장소의 시험에서는 `drc-fetch`에도 사무실 저장소를 가린다. "사무실 것을 하나도 쓰지 않았다"는 말의 증거다.
 
 격리할 수 없으면 시험하지 않는다. "격리하지 못해 시험하지 않았습니다"는 모름(회색)이다.
@@ -630,7 +643,7 @@ S3 호환이라고 잠금이 같지 않다. 네이버 클라우드는 만들 때
 
 **되살아난 DB가 일을 벌이지 못하게 한다.** 운영의 설정 파일을 쓰지 않고 DRC의 작은 설정으로 켠다. 소켓으로만 접속하고, 변경 기록 보관과 복제와 예약 작업(`event_scheduler`, 논리 구독)을 끈다. 설정에 적힌 추가 기능이 없어 안 켜지면 "모름"이고 어떤 기능이 필요한지 적는다. 운영의 비밀번호는 넣지 않는다.
 
-**Windows, 그리고 리눅스의 폴더 시험:** 다른 폴더에 되살려 원본 기록과 비교만 한다. **되살린 것을 아무것도 실행하지 않으므로** 네트워크를 끊지 않아도 된다. 시험 기록에는 `"network":"not_needed"`라고 적는다. 대신 운영 폴더에 쓰지 못하는지는 똑같이 확인한다. Windows에서는 권한이 낮은 계정과 폴더 권한으로 막는다. 무엇이든 실행하는 시험은 네트워크를 끊지 못하면 하지 않는다.
+**Windows의 폴더 시험:** 다른 폴더에 되살려 원본 기록과 비교만 한다. **되살린 것을 아무것도 실행하지 않으므로** 네트워크를 끊지 않아도 된다. 시험 기록에는 `"network":"not_needed"`라고 적는다. 대신 운영 폴더에 쓰지 못하는지는 똑같이 확인한다. Windows에서는 권한이 낮은 계정과 폴더 권한으로 막는다. 무엇이든 실행하는 시험은 네트워크를 끊지 못하면 하지 않는다.
 
 ### 8.3 원본 기록과 비교하기
 
@@ -794,7 +807,6 @@ pg_ctl -D ./db -l ./db.log start
 **순서표** `drc-plan/1`: 단계마다 `id`, `title`, `who`(person 또는 drc), `after`, `goal_min`, `approval`, `action`. `action`은 정해진 이름만 되고 명령을 적는 칸은 없다.
 
 - 기록은 고치지 않고 덧붙인다. **사슬은 대상마다 하나**이고, 쓰는 것은 일꾼뿐이다. 시험 프로그램은 결과를 일꾼에게 돌려주고 일꾼이 `seq`와 `prev`를 붙인다. `prev`는 앞 기록이 파일에 적힌 바이트(줄바꿈 뺌)의 SHA-256이다. 중간이 빠지거나 바뀌면 드러난다. 컴퓨터를 통째로 빼앗은 사람이 처음부터 다시 만드는 것까지는 막지 못한다. S3에 잠긴 채 올라간 지난 기록과 견주면 드러난다.
-- SQLite는 화면을 빨리 그리기 위한 색인이다. 지워져도 JSON 기록에서 다시 만든다.
 - 번호는 다시 쓰지 않는다. 지운 대상의 번호를 새 대상이 받으면 옛 증거가 새 대상에 붙는다. DBOC가 고친 약점이다 [문서].
 
 ---
@@ -875,13 +887,13 @@ HSF 1.3.0을 고치지 않고 넣고, 색 다섯 자리만 `drc.brand.css`에 �
 
 - **관리 서버가 일꾼에게 부탁할 수 있는 것은 "지금 백업", "지금 시험", "결과 다시 보내기" 셋뿐이다.** 되살리기, 열쇠, 보관 기간, 지우기는 그 컴퓨터의 화면에서만 한다.
 - 일꾼이 관리 서버로 먼저 연결한다. 대상 컴퓨터는 바깥에서 들어오는 문을 열지 않는다. 등록은 한 번 쓰고 버리는 등록 번호로 하고, 그 뒤에는 증명서로 서로 확인한다.
-- 화면은 `127.0.0.1`에만 연다. 열 때마다 한 번 쓰는 열쇠를 만들어 우리 화면에만 준다. 모든 변경 요청은 출처를 확인한다. CSP를 건다.
+- 화면은 `127.0.0.1`의 빈 포트에만 연다. `drc ui`가 우리 계정만 열 수 있는 소켓으로 한 번 쓰는 표(2분)를 받고, 화면은 그 표를 열쇠(12시간)로 바꿔 요청마다 머리글로 보낸다. 모든 요청은 부른 이름(Host)과 출처(Origin)를 확인한다. CSP를 건다.
 - 로그인 시도 제한은 비밀번호를 계산하기 전에 센다. 권한이 바뀌면 전의 로그인을 끊는다.
 - 비밀은 기록할 것을 정해 두는 방식으로 막는다. 정해 둔 칸 말고는 로그에 남기지 않는다.
 
 ### 11.4 권한이 높은 부분
 
-- 리눅스: 일꾼은 `drc` 계정으로 돈다. 남의 파일을 읽는 권한(`CAP_DAC_READ_SEARCH`)만 준다. 루트로 돌지 않는다.
+- 리눅스: 일꾼은 설치한 사용자로 돈다. 루트로 설치하지 않는다. 그 사용자가 못 읽는 파일은 "읽지 못함"으로 적히고 노랑이 된다. 여러 사용자의 자료를 한꺼번에 지키는 전용 계정(`CAP_DAC_READ_SEARCH`만 줌)은 뒤 버전의 일이다.
 - Windows: VSS와 모든 파일 읽기에는 높은 권한이 필요하다. 서비스는 정해진 일만 하고, 화면은 일반 사용자로 돈다. 둘 사이는 권한을 건 통로(named pipe)로 잇는다. 프로그램 폴더와 설정 폴더에 일반 사용자가 쓸 수 없는지 켤 때마다 확인하고, 쓸 수 있으면 서비스를 시작하지 않는다.
 
 ---
@@ -987,7 +999,7 @@ HSF 1.3.0을 고치지 않고 넣고, 색 다섯 자리만 `drc.brand.css`에 �
 | 잠긴 S3 | versitygw. 잠금, 지난 판, 열쇠별 권한이 된다 [시험] | 회사마다 다른 동작과 요금 |
 | 운영 DB | 일반 계정으로 켠 임시 DB(소켓만) | 큰 운영 DB의 부하 |
 | 사라진 사무실 | 새 폴더와 빈 캐시, 복구 종이의 값만 | 진짜 다른 장소의 회선 |
-| 끊긴 네트워크 | `unshare -rn`, systemd 사용자 서비스(`PrivateUsers=yes`를 꼭 함께. 없으면 격리가 조용히 무시된다 [시험]) | 설치한 뒤의 시스템 서비스. 제품 주인이 확인한다 |
+| 끊긴 네트워크 | 노아가 만드는 시험 칸 그대로 | Ubuntu 24.04처럼 일반 사용자의 네임스페이스를 막아 둔 컴퓨터 |
 | 느린 회선 | 시험용 중계 프로그램에서 속도와 끊김을 만든다 | 진짜 회선의 변화 |
 | 엔진 오류 | 가짜 엔진(`engine/fake`) | |
 | 시간 | 시계를 끼워 넣는다. 92일 뒤를 바로 시험한다 | 저장소의 잠금 시계 |
@@ -1028,14 +1040,14 @@ sudo, 진짜 서버, 진짜 디스크 작업, 진짜 클라우드 계정은 자�
 | `internal/engine/` | `Engine` 약속, `kopia/`, `fake/`. 나중에 `restic/` | 공통 |
 | `internal/store/` | S3, 적합성 검사, 잠금 지기 | 공통 |
 | `internal/platform/platform.go` | 운영체제 약속 | 공통 |
-| 맨 위 폴더(`go.mod`, `README.md`), `cmd/`, `tools/`, `learn/` | 시작점, 빌드 도구, 설명 자료 | 공통 |
+| 맨 위 폴더(`go.mod`, `README.md`), `cmd/`, `tools/` | 시작점, 빌드 도구 | 공통 |
 | `memory/`, `docs/DEVLOG.md` | 현황, 버전마다 세 줄, 발행 문, 개발 기록 | 공통. Windows 자리는 자기가 발행하는 버전의 세 줄만 `memory/LOG.md`에 쓴다 |
 | `third_party/` | 엔진과 HSF의 버전, 주소, SHA-256. 파일은 빌드할 때 받는다 | 공통 |
 | `docs/common/`, `docs/linux/`, `docs/windows/` 안의 `TO_VERIFY.md` | 자리마다 확인하지 못한 것 | 자리마다 자기 것 |
 | `contracts/tests/expect_windows.json` | 운영체제마다 다른 기대값 | **Windows** (`contracts/`의 하나뿐인 예외) |
 | `internal/rescue/`, `internal/hub/`, `web/` | 구조, 관리 서버, 화면 | 공통 |
 | `internal/drill/` | 시험의 순서와 비교 | 공통 |
-| `internal/platform/linux/`, `internal/drill/linux/` | systemd, 격리 | 리눅스 |
+| `internal/platform/linux/` | 비밀, 통로, 시험 칸 | 리눅스 |
 | `internal/db/` | PostgreSQL, MariaDB, MySQL | 리눅스 |
 | `packaging/linux/`, `docs/linux/` | 설치 파일, 설명 | 리눅스 |
 | `internal/platform/windows/`, `internal/drill/windows/` | 서비스, VSS 확인, ACL, DPAPI | **Windows** |
@@ -1049,37 +1061,38 @@ sudo, 진짜 서버, 진짜 디스크 작업, 진짜 클라우드 계정은 자�
 
 ### 16.2 엔진 약속
 
-엔진마다 다른 부분은 여기서만 다룬다. 다른 코드는 "kopia"라는 말을 모른다.
+엔진마다 다른 부분은 여기서만 다룬다. 코드가 원본이다(`internal/engine/engine.go`).
 
 ```go
 type Engine interface {
-    Info(ctx context.Context) (Info, error)                       // 이름, 버전, SHA-256 확인 결과, 할 수 있는 것
-    Create(ctx context.Context, r Repo, s Secrets) error          // 이미 있으면 ErrRepoExists. 덮지 않는다
+    Info(ctx context.Context) (Info, error)              // 파일의 SHA-256까지 확인한다
+    Create(ctx context.Context, r Repo, s Secrets) error // 이미 있으면 ErrRepoExists. 덮지 않는다
     Open(ctx context.Context, r Repo, s Secrets, o OpenOpts) (Session, error)
 }
 
 type OpenOpts struct {
     ReadOnly bool
     At       time.Time // 비어 있지 않으면 그 시각의 모습. ReadOnly여야 한다
-    CacheDir string    // 시험은 언제나 새 빈 폴더
+    CacheDir string    // 시험은 언제나 새 빈 폴더. 비우면 세션과 함께 사라지는 폴더
 }
 
 type Session interface {
     Backup(ctx context.Context, b BackupSpec, p Progress) (Snapshot, error)
     List(ctx context.Context) ([]Snapshot, error)
-    Files(ctx context.Context, id SnapshotID, dir string, each func(File) error) error
-    Restore(ctx context.Context, id SnapshotID, paths []string, into EmptyDir, p Progress) (RestoreStats, error)
+    // Restore 는 사본을 빈 폴더에 푼다. sub가 폴더면 그 안의 것을, 파일이면 그 파일 하나를 into 바로 안에 둔다
+    Restore(ctx context.Context, id string, sub string, into EmptyDir, p Progress) (RestoreStats, error)
     VerifyPart(ctx context.Context, part, of int) (VerifyResult, error)                       // 차례로 실제로 읽는다. 무작위가 아니다
     CopyTo(ctx context.Context, dst Repo, s Secrets, l Limits, p Progress) (CopyStats, error) // 절대 지우거나 덮지 않는다
-    Prune(ctx context.Context, keep KeepRule) (PruneStats, error)                              // 사무실 저장소에서만
-    Close() error                                                                              // 임시 설정과 열쇠를 지운다
+    Prune(ctx context.Context, keep KeepRule) (PruneStats, error)                             // 사무실 저장소에서만
+    Close() error                                                                             // 임시 설정과 열쇠를 지운다
 }
 
 type BackupSpec struct {
-    ReadFrom string   // 실제로 읽을 절대 경로. Windows에서는 VSS 사본 안의 경로
-    RecordAs string   // 사본에 적을 원래 경로
-    Exclude  []string // 빼는 폴더. 6.1에서 막은 DB 폴더가 저절로 들어간다
-    Tags     map[string]string // 항목 번호, 기준점 이름
+    ReadFrom string            // 실제로 읽을 절대 경로. Windows에서는 VSS 사본 안의 경로
+    RecordAs string            // 사본에 적을 이름. "/항목번호"
+    Exclude  []string          // 빼는 것. ReadFrom에서 본 상대 경로
+    Tags     map[string]string // 항목 번호, 종류
+    Rehash   bool              // 크기와 시각이 같아도 모두 다시 읽는다
 }
 ```
 
@@ -1107,31 +1120,47 @@ type BackupSpec struct {
 ```go
 type Platform interface {
     // 모든 경로는 절대 경로다. Windows의 긴 경로와 드라이브 문자는 이 안에서 처리한다
-    Describe(ctx context.Context) (HostInfo, error)
-    CheckInstall(ctx context.Context) ([]Problem, error)               // 폴더 권한, 서비스 계정
-    SaveSecret(name string, v []byte) error                            // 리눅스 0600, Windows DPAPI + ACL
+    Describe() HostInfo
+    CheckInstall(stateDir string) []Problem // 폴더 권한. 하나라도 있으면 켜지 않는다
+    SaveSecret(name string, v []byte) error // 리눅스 0600, Windows DPAPI + ACL
     LoadSecret(name string) ([]byte, error)
-    Freeze(ctx context.Context, path string) (Frozen, error)           // Windows는 VSS 사본을 만든다. 리눅스는 원래 경로를 그대로 준다
-    LiveDBPaths(ctx context.Context) ([]DBPath, error)                 // 6.1의 막기
-    Fetch(ctx context.Context, f FetchSpec) (EmptyDir, error)          // 받기 계정으로 시험 폴더에 되살린다
-    DrillSandbox(ctx context.Context, dir EmptyDir, runs bool) (Sandbox, error) // runs면 네트워크도 끊는다. 못 하면 ErrNoIsolation
-    ListenLocal() (net.Listener, error)                                // 화면과 일꾼의 통로. 유닉스 소켓, named pipe
-    DialLocal(ctx context.Context) (net.Conn, error)
-    RunService(run func(ctx context.Context) error) error              // 서비스로 켜졌을 때의 시작과 멈춤
-    ShareLogin(ctx context.Context, share string, s Secrets) error     // 암호가 걸린 NAS
-    SameDisk(a, b string) (Answer, error)                              // 예, 아니요, 모름
-    InstallService(ctx context.Context, s ServiceSpec) error
-    RemoveService(ctx context.Context) error                           // 사본과 열쇠는 남긴다
+    DeleteSecret(name string) error
+    Freeze(ctx context.Context, path string) (Frozen, error)
+    LiveDBPaths(ctx context.Context) []DBPath // 켜진 DB의 데이터 폴더. 폴더 백업에서 뺀다
+    Sandbox(ctx context.Context, s SandboxSpec) (proc.Result, error)
+    ListenLocal(stateDir string) (net.Listener, error) // 화면과 일꾼의 통로. 유닉스 소켓, named pipe
+    DialLocal(ctx context.Context, stateDir string) (net.Conn, error)
+    FreeBytes(path string) (int64, error)
+    SameDisk(a, b string) string // yes, no, unknown
 }
 
-type Frozen struct{ Path string; Exact bool; Release func() error }     // Exact: 한 순간의 모습인가
+type SandboxSpec struct {
+    Program  string
+    Args     []string
+    Stdin    []byte   // 비밀은 이리로만 준다
+    ReadOnly []string // 보이지만 쓸 수 없는 것
+    Writable []string // 시험 폴더뿐
+    Network  bool     // 받기에만 켠다
+    Probe    Probe    // 안에서 일부러 해 볼 것. Network가 꺼져 있으면 문 두드리기가 저절로 더해진다
+}
 
-type Sandbox interface {
-    Run(ctx context.Context, c Command) (Output, error)                // 시험 폴더에만 쓰기. runs가 아니면 거절
-    Prove(ctx context.Context) (Proof, error)                          // 일부러 나가 보고 막히는지 확인
-    Close() error
+type Probe struct {
+    Hidden    []string `json:"hidden,omitempty"`     // 읽을 수 없어야 하는 것
+    DenyWrite []string `json:"deny_write,omitempty"` // 쓸 수 없어야 하는 것
+    Door      string   `json:"door,omitempty"`       // 같은 컴퓨터에 띄운 시험용 문. 닿으면 안 된다
+    Knock     string   `json:"knock,omitempty"`      // 문에서 받을 말
+}
+
+type Proof struct {
+    Network   string   `json:"network"`    // none, open
+    ProdWrite string   `json:"prod_write"` // denied, allowed
+    Hidden    bool     `json:"hidden"`     // 가려야 할 것을 하나도 읽지 못했다
+    Leaks     []string `json:"leaks,omitempty"`
+    Tried     int      `json:"tried"`
 }
 ```
+
+코드가 원본이다(`internal/platform/platform.go`). 서비스 설치와 암호가 걸린 NAS는 쓰는 자리가 생길 때 더한다: 리눅스의 서비스는 설치 스크립트가 만든다.
 
 DB는 `internal/db`의 `Source` 약속을 쓴다. 부르는 차례대로 적으면 `Check`(버전, 권한, 빈자리) → `StreamLog`(변경 기록을 계속 받기) → `Dump`(전체 뜨기) → `Mark`(뜬 **뒤에** 기준점과 값)이고, 시험할 때는 `Prepare` → `StartIn(Sandbox)` → `CheckMark`(비교할 수 있는 기준점인지) → `Measure`(건수와 내용 합)이다. `Mark`를 `Dump`보다 먼저 부르면 오류를 돌려준다.
 
@@ -1152,7 +1181,7 @@ DB는 `internal/db`의 `Source` 약속을 쓴다. 부르는 차례대로 적으�
 | C9 | 모두 지운 뒤 지난 시각으로 열어 되살리면 같다 |
 | C10 | 명령줄, 로그, 남은 파일에 비밀이 없다 |
 | C11 | `contracts/examples`의 좋은 예는 읽히고 나쁜 예는 정해진 오류로 거절된다 |
-| C12 | `Prove`가 격리를 확인한다. 격리를 끄면, 그리고 인터넷이 원래 없는 컴퓨터에서 끄더라도 `ErrNoIsolation` |
+| C12 | 칸 안에서 막혀야 할 일을 정말 해 보고(`Probe.Try`) 격리를 확인한다. 격리를 끄면, 그리고 인터넷이 원래 없는 컴퓨터에서 끄더라도 `ErrNoIsolation` |
 
 C7~C9는 S3가 필요하므로 0.4부터 두 자리에서 돌린다. Windows에서는 다른 컴퓨터의 versitygw에 연결한다.
 
