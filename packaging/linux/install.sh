@@ -12,7 +12,8 @@ KOPIA_URL="https://github.com/kopia/kopia/releases/download/v$KOPIA/kopia-$KOPIA
 from=$(cd -- "$(dirname -- "$0")" && pwd)
 lib="$HOME/.local/lib/drc"
 cmd="$HOME/.local/bin/drc"
-unit="$HOME/.config/systemd/user/drc.service"
+units="$HOME/.config/systemd/user"
+unit="$units/drc.service"
 service=yes engine= remove=
 die() { echo "안 됐습니다: $*" >&2; exit 1; }
 while [ $# -gt 0 ]; do
@@ -30,8 +31,8 @@ has_systemd() { command -v systemctl >/dev/null 2>&1 && systemctl --user show-en
 
 if [ -n "$remove" ]; then
   if [ -f "$unit" ]; then
-    if has_systemd; then systemctl --user disable --now drc.service >/dev/null 2>&1 || true; fi
-    rm -f -- "$unit"
+    if has_systemd; then systemctl --user disable --now drc.service drc-guard.timer >/dev/null 2>&1 || true; fi
+    rm -f -- "$unit" "$units/drc-guard.service" "$units/drc-guard.timer"
     if has_systemd; then systemctl --user daemon-reload || true; fi
   fi
   [ ! -x "$lib/drc" ] || "$lib/drc" stop >/dev/null || true
@@ -42,7 +43,7 @@ if [ -n "$remove" ]; then
 fi
 
 tmp=$(mktemp -d); trap 'rm -rf -- "$tmp"' EXIT
-for f in drc drc-fetch drc-drill; do [ -f "$from/bin/$f" ] || die "묶음에 $f 이(가) 없습니다. 다시 받아 주세요"; done
+for f in drc drc-fetch drc-drill drc-guard; do [ -f "$from/bin/$f" ] || die "묶음에 $f 이(가) 없습니다. 다시 받아 주세요"; done
 if [ -z "$engine" ]; then
   echo "백업 엔진 Kopia $KOPIA 을(를) 공식 배포처에서 받습니다"
   engine="$tmp/kopia.tar.gz"
@@ -68,7 +69,7 @@ if [ -f "$unit" ] && has_systemd && systemctl --user is-active --quiet drc.servi
 new="$lib.new"
 rm -rf -- "$new"; mkdir -m 700 "$new" "$new/engine"
 touch "$new/.drc"
-for f in drc drc-fetch drc-drill; do install -m 755 "$from/bin/$f" "$new/$f"; done
+for f in drc drc-fetch drc-drill drc-guard; do install -m 755 "$from/bin/$f" "$new/$f"; done
 install -m 755 "$tmp/engine/kopia" "$new/engine/kopia"
 install -m 644 "$tmp/engine/LICENSE" "$new/engine/LICENSE"
 for f in LICENSE THIRD_PARTY.md; do install -m 644 "$from/$f" "$new/$f"; done
@@ -93,12 +94,35 @@ IOSchedulingClass=idle
 [Install]
 WantedBy=default.target
 UNIT
+    # 일꾼이 죽어 있어도 1분마다 DB 디스크를 본다. 지킬 DB가 없으면 켜지지 않는다
+    cat > "$units/drc-guard.service" <<UNIT
+[Unit]
+Description=Noah database disk guard
+ConditionPathExists=%h/.local/share/drc/db
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/lib/drc/drc-guard
+UNIT
+    cat > "$units/drc-guard.timer" <<UNIT
+[Unit]
+Description=Noah database disk guard
+
+[Timer]
+OnActiveSec=1min
+OnUnitInactiveSec=1min
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
+UNIT
     systemctl --user daemon-reload
+    systemctl --user enable --now drc-guard.timer >/dev/null 2>&1 || echo "DB 디스크 지킴이를 켜지 못했습니다. systemctl --user status drc-guard.timer 를 보세요"
     systemctl --user enable --now drc.service >/dev/null 2>&1 || die "일꾼을 켜지 못했습니다. systemctl --user status drc 를 보세요"
     echo "일꾼을 켰습니다. 정해 둔 시각에 백업합니다."
     [ "$(loginctl show-user "$(id -un)" -p Linger --value 2>/dev/null)" = yes ] || echo "로그아웃하면 일꾼도 꺼집니다. 늘 켜 두려면 관리자에게 loginctl enable-linger 를 부탁하세요."
   else
-    echo "이 컴퓨터에는 사용자 서비스(systemd --user)가 없어 일꾼을 켜지 않았습니다. drc agent 를 켜 두어야 정한 시각에 백업합니다."
+    echo "이 컴퓨터에는 사용자 서비스(systemd --user)가 없어 일꾼을 켜지 않았습니다. drc agent 를 켜 두어야 정한 시각에 백업합니다. DB를 지키면 $lib/drc-guard 도 1분마다 켜지게 하세요(cron)."
   fi
 elif [ -n "$running" ]; then systemctl --user start drc.service; fi
 echo "노아 $("$lib/drc" version) 을(를) 설치했습니다. 이제 drc ui 를 치세요."

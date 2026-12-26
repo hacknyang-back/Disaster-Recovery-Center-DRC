@@ -277,7 +277,7 @@ func trouble(runs []Run, word string) (out []Reason) {
 		far = far || runs[i].Result != ResInterrupted
 	}
 	if n >= strikes {
-		return []Reason{{Fail, "unreachable", fmt.Sprintf("%s가 %d번 이어서 끊겼습니다", word, n), nil}}
+		return []Reason{{Fail, "unreachable", fmt.Sprintf("%s %d번 이어서 끊겼습니다", word, n), nil}}
 	}
 	if far { // 아직 빨강은 아니지만, 사본이 거기 그대로 있는지 모르므로 초록도 아니다
 		out = append(out, unreached)
@@ -289,7 +289,7 @@ func trouble(runs []Run, word string) (out []Reason) {
 	switch r := runs[i]; r.Result {
 	case ResOK, ResPartial, ResNotRun:
 	case ResFailed, ResCorrupt, ResMismatch:
-		out = append(out, Reason{Fail, first(r.Problems, r.Result), fmt.Sprintf("마지막 %s가 실패했습니다: %s", word, ProblemText(r.Problems)), sample(r.Problems)})
+		out = append(out, Reason{Fail, first(r.Problems, r.Result), fmt.Sprintf("마지막 %s 실패했습니다: %s", word, ProblemText(r.Problems)), sample(r.Problems)})
 	default:
 		out = append(out, Reason{Unknown, "bad_record", "모르는 결과가 적혀 있습니다: " + r.Result, nil})
 	}
@@ -306,8 +306,14 @@ func (b *book) cell(it Item, s Store) Cell {
 	// 1. 백업, 변경 기록, 복사가 실패했나
 	backups := b.jobs("backup", it.ID, b.officeOf(s))
 	if s.Place == PlaceOffice {
-		add(trouble(backups, "백업")...)
-		add(trouble(b.jobs("log", it.ID, s.ID), "변경 기록 저장")...)
+		add(trouble(backups, "백업이")...)
+		logs := b.jobs("log", it.ID, s.ID)
+		for _, r := range backups { // DB 전체를 뜰 때는 변경 기록도 함께 담는다. 그 앞에서 끊긴 것은 다시 떠서 풀렸다
+			if r.Snapshot != "" {
+				logs = slices.DeleteFunc(logs, func(l Run) bool { return l.Seq < r.Seq })
+			}
+		}
+		add(trouble(logs, "변경 기록 저장이")...)
 		for _, far := range b.t.Stores { // 복사가 멈춘 까닭이 사무실 저장소에 있으면 사무실의 실패다
 			if far.Place != PlaceFar {
 				continue
@@ -325,7 +331,7 @@ func (b *book) cell(it Item, s Store) Cell {
 				own = append(own, r)
 			}
 		}
-		add(trouble(own, "다른 장소로 복사")...)
+		add(trouble(own, "다른 장소로 복사가")...)
 	}
 	add(b.readPart(s)...)
 

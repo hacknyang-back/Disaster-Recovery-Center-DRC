@@ -5,7 +5,7 @@ set -eu
 v=${1:?버전을 적어 주세요}; cd "$(dirname "$0")/../.."
 name="noah-$v-linux-amd64"; at=$(git log -1 --format=%ct); d="dist/$name"
 rm -rf dist; mkdir -p "$d/bin"
-for p in drc drc-fetch drc-drill; do
+for p in drc drc-fetch drc-drill drc-guard; do
   CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -buildvcs=false -ldflags "-s -w -buildid= -X github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/app.Version=$v" -o "$d/bin/$p" "./cmd/$p"
 done
 cp LICENSE third_party/THIRD_PARTY.md packaging/linux/install.sh "$d/"

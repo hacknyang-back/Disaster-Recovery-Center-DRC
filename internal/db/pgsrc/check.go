@@ -37,6 +37,14 @@ type Info struct {
 	Confs     map[string]string
 }
 
+// Of 는 항목에 적힌 DB에 붙는 길이다. 슬롯 이름은 항목의 번호로 정해지므로 남의 슬롯을 건드리지 않는다.
+func Of(d core.DBConn, password, item string) Source {
+	return Source{Addr: pgsum.Addr{Host: d.Host, Port: d.Port, User: d.User, Password: password}, BinDir: d.BinDir, Slot: "drc_" + strings.TrimPrefix(item, "i_")}
+}
+
+// SecretName 은 그 항목의 DB 비밀번호를 넣어 두는 이름이다.
+func SecretName(item string) string { return "db_" + item }
+
 // Account 는 관리자가 한 번 붙여 넣을 명령이다. 표를 고치는 권한은 없다.
 func Account(password string, keepGB int64) string {
 	s := `CREATE ROLE drc_backup LOGIN REPLICATION BYPASSRLS PASSWORD '` + strings.ReplaceAll(password, "'", "''") + `';

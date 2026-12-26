@@ -26,8 +26,10 @@ type dbWorld struct {
 	pg *pgtest.Server
 }
 
-func newDB(t *testing.T) *dbWorld {
-	pg := pgtest.New(t, "")
+func newDB(t *testing.T) *dbWorld { return newDBOn(t, pgtest.New(t, "")) }
+
+func newDBOn(t *testing.T, pg *pgtest.Server) *dbWorld {
+	t.Helper()
 	pg.SQL("postgres", `create database shop template template0`)
 	pg.SQL("shop", orders)
 	if bin == "" {

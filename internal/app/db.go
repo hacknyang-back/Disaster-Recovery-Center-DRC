@@ -15,7 +15,6 @@ import (
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/core"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/db/pgroom"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/db/pgsrc"
-	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/db/pgsum"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/drill"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/engine"
 )
@@ -49,8 +48,6 @@ type receiver struct {
 
 func (a *App) wal(item string) string { return a.path("db", item, "wal") }
 
-func secretDB(item string) string { return "db_" + item }
-
 func (a *App) dbState(item string) (s dbState) {
 	if b, err := os.ReadFile(a.path("db", item, "state.json")); err == nil {
 		_ = json.Unmarshal(b, &s)
@@ -66,19 +63,15 @@ func (a *App) saveDBState(item string, s dbState) error {
 	return writeFile(a.path("db", item, "state.json"), b)
 }
 
-func sourceOf(d core.DBConn, password, item string) pgsrc.Source {
-	return pgsrc.Source{Addr: pgsum.Addr{Host: d.Host, Port: d.Port, User: d.User, Password: password}, BinDir: d.BinDir, Slot: "drc_" + strings.TrimPrefix(item, "i_")}
-}
-
 func (a *App) source(it core.Item) (pgsrc.Source, error) {
 	if it.Kind != "postgres" || it.DB == nil {
 		return pgsrc.Source{}, errors.New("이 DB는 아직 백업할 수 없습니다")
 	}
-	p, err := a.plat.LoadSecret(secretDB(it.ID))
+	p, err := a.plat.LoadSecret(pgsrc.SecretName(it.ID))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return pgsrc.Source{}, err
 	}
-	return sourceOf(*it.DB, string(p), it.ID), nil
+	return pgsrc.Of(*it.DB, string(p), it.ID), nil
 }
 
 func sameMachine(host string) bool {
@@ -108,7 +101,7 @@ func (a *App) CheckDB(ctx context.Context, d core.DBConn, password string) (DBCh
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	src := sourceOf(d, password, "check")
+	src := pgsrc.Of(d, password, "check")
 	in, find, err := src.Check(ctx)
 	if err != nil {
 		if s := err.Error(); strings.Contains(s, "28P01") || strings.Contains(s, "28000") {
@@ -148,7 +141,7 @@ func (a *App) AddDB(ctx context.Context, d core.DBConn, password, name string) (
 		}
 	}
 	id = core.NewID("i")
-	if err := a.plat.SaveSecret(secretDB(id), []byte(password)); err != nil {
+	if err := a.plat.SaveSecret(pgsrc.SecretName(id), []byte(password)); err != nil {
 		return "", c, err
 	}
 	err = a.change(func(t *core.Target) error {
@@ -162,7 +155,7 @@ func (a *App) AddDB(ctx context.Context, d core.DBConn, password, name string) (
 		return nil
 	})
 	if err != nil {
-		_ = a.plat.DeleteSecret(secretDB(id))
+		_ = a.plat.DeleteSecret(pgsrc.SecretName(id))
 		return "", c, err
 	}
 	return id, c, nil
@@ -177,7 +170,7 @@ func (a *App) leaveDB(it core.Item) error {
 		defer cancel()
 		err = src.DropSlot(ctx)
 	}
-	_ = a.plat.DeleteSecret(secretDB(it.ID))
+	_ = a.plat.DeleteSecret(pgsrc.SecretName(it.ID))
 	_ = os.RemoveAll(a.path("db", it.ID))
 	if err != nil {
 		return fmt.Errorf("더는 지키지 않습니다. 그런데 DB에 노아의 자리(복제 슬롯)를 지우지 못했습니다. 그대로 두면 DB 서버의 디스크가 찰 수 있으니 관리자가 이 명령을 치세요: SELECT pg_drop_replication_slot('%s');", src.Slot)

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -71,6 +72,23 @@ func (s Source) dropSlot(ctx context.Context, c *pgsum.Conn) error {
 		time.Sleep(100 * time.Millisecond)
 	}
 	return errors.New("슬롯을 지우지 못했습니다")
+}
+
+// Relieve 는 우리 슬롯이 붙들고 있는 변경 기록이 atLeast보다 많으면 슬롯을 지우고, 붙들고 있던 양을 준다. 지우지 않았으면 0이다.
+func (s Source) Relieve(ctx context.Context, atLeast int64) (freed int64, err error) {
+	c, err := s.dial(ctx, home)
+	if err != nil {
+		return 0, err
+	}
+	defer c.Close()
+	rows, err := c.Rows(ctx, `select coalesce(pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn),0)::bigint::text from pg_replication_slots where slot_name=$1`, s.Slot)
+	if err != nil || len(rows) == 0 {
+		return 0, err
+	}
+	if freed, err = strconv.ParseInt(rows[0][0], 10, 64); err != nil || freed < atLeast {
+		return 0, err
+	}
+	return freed, s.dropSlot(ctx, c)
 }
 
 // Receive 는 변경 기록을 dir에 계속 받는다. ctx가 끝나거나 끊길 때까지 돌아오지 않는다.
