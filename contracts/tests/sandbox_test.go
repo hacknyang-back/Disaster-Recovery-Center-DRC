@@ -1,0 +1,163 @@
+//go:build linux
+
+package tests
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/platform"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/platform/linux"
+)
+
+func TestMain(m *testing.M) {
+	linux.Init()
+	if len(os.Args) > 1 && os.Args[1] == "drc-probe-child" {
+		var p platform.Probe
+		_ = json.NewDecoder(os.Stdin).Decode(&p)
+		uid := fmt.Sprint(os.Getuid())
+		status, _ := os.ReadFile("/proc/self/status")
+		ents, _ := os.ReadDir("/")
+		var root []string
+		for _, e := range ents {
+			root = append(root, e.Name())
+		}
+		_ = os.WriteFile(filepath.Join(os.Args[2], "안에서 쓴 것"), []byte("ok"), 0o600)
+		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"proof": p.Try(), "uid": uid, "status": string(status), "root": root, "env": os.Environ()})
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+type child struct {
+	Proof  platform.Proof
+	UID    string
+	Status string
+	Root   []string
+	Env    []string
+}
+
+// scene 은 운영 폴더와 사무실 저장소가 있는 컴퓨터다.
+func scene(t *testing.T) (work, prod, office string) {
+	d := t.TempDir()
+	work, prod, office = filepath.Join(d, "work"), filepath.Join(d, "prod"), filepath.Join(d, "office")
+	for _, p := range []string{work, prod, office} {
+		_ = os.Mkdir(p, 0o700)
+	}
+	write(t, filepath.Join(prod, "주문.db"), []byte("운영"))
+	write(t, filepath.Join(office, "p", "조각"), []byte("사무실 사본"))
+	return
+}
+
+func runChild(t *testing.T, l linux.Linux, work string, p platform.Probe, net bool) (child, error) {
+	self, _ := os.Executable()
+	in, _ := json.Marshal(p)
+	r, err := l.Sandbox(ctx, platform.SandboxSpec{Program: self, Args: []string{"drc-probe-child", work}, Stdin: in, Writable: []string{work}, Network: net, Probe: p})
+	var c child
+	if err == nil {
+		if e := json.Unmarshal(r.Stdout, &c); e != nil {
+			t.Fatalf("칸 안의 답을 읽지 못했다: %v\n%s\n%s", e, r.Stdout, r.Stderr)
+		}
+	}
+	return c, err
+}
+
+// C12: 격리를 안에서 확인한다. 끄면 드러난다.
+func TestC12Sandbox(t *testing.T) {
+	if !want(t).SandboxExists {
+		t.Skip("NOT RUN")
+	}
+	t.Setenv("DRC_LEAK_ME", pass)
+	work, prod, office := scene(t)
+	door, visits, shut, err := platform.OpenDoor()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer shut()
+	home, _ := os.UserHomeDir()
+	p := platform.Probe{Hidden: []string{office, filepath.Join(office, "p", "조각"), prod, home}, DenyWrite: []string{prod, office, home, "/usr"}, Door: door}
+	c, err := runChild(t, linux.Linux{}, work, p, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.Proof.OK(true) || c.Proof.Tried != 9 || visits() != 0 {
+		t.Fatalf("격리되지 않았다: %+v 방문 %d", c.Proof, visits())
+	}
+	if c.UID != fmt.Sprint(os.Getuid()) || !strings.Contains(c.Status, "CapEff:\t0000000000000000") || !strings.Contains(c.Status, "NoNewPrivs:\t1") {
+		t.Errorf("권한이 남았다: uid %s\n%s", c.UID, c.Status)
+	}
+	if strings.Contains(strings.Join(c.Env, " "), pass) {
+		t.Errorf("환경 변수가 새어 들어갔다: %v", c.Env)
+	}
+	if b, _ := os.ReadFile(filepath.Join(work, "안에서 쓴 것")); string(b) != "ok" {
+		t.Error("시험 폴더에는 쓸 수 있어야 한다")
+	}
+
+	t.Run("네트워크를 켠 칸은 켜졌다고 말한다", func(t *testing.T) {
+		c, err := runChild(t, linux.Linux{}, work, p, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.Proof.Network != "open" || c.Proof.OK(true) || visits() == 0 || !c.Proof.Hidden {
+			t.Fatalf("%+v", c.Proof)
+		}
+	})
+	t.Run("격리를 끄면 시작하지 않는다", func(t *testing.T) {
+		if _, err := runChild(t, linux.WithoutIsolation(linux.Linux{}), work, p, false); !errors.Is(err, platform.ErrNoIsolation) {
+			t.Fatalf("격리 없이 켜졌다: %v", err)
+		}
+	})
+	t.Run("격리 없이 해 보면 드러난다", func(t *testing.T) { // 해 보는 코드가 정말 가려내는지의 확인
+		if r := p.Try(); r.OK(true) || r.Hidden || r.ProdWrite != "allowed" || r.Network != "open" {
+			t.Fatalf("격리가 없는데 있다고 한다: %+v", r)
+		}
+	})
+	t.Run("아무것도 안 해 봤으면 증거가 아니다", func(t *testing.T) {
+		if (platform.Probe{}).Try().OK(false) {
+			t.Fatal("해 본 것이 없는데 통과했다")
+		}
+	})
+	t.Run("시험 폴더가 운영 폴더와 겹치면 시작하지 않는다", func(t *testing.T) {
+		for _, w := range []string{prod, filepath.Join(prod, "안쪽"), filepath.Dir(prod)} {
+			_ = os.MkdirAll(w, 0o700)
+			if _, err := runChild(t, linux.Linux{}, w, p, false); !errors.Is(err, platform.ErrNoIsolation) {
+				t.Errorf("%s: %v", w, err)
+			}
+		}
+	})
+}
+
+func TestSecretFiles(t *testing.T) {
+	l := linux.Linux{Secrets: filepath.Join(t.TempDir(), "secrets")}
+	if err := l.SaveSecret("s_far.key", []byte(pass)); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(l.Secrets, "s_far.key")
+	if st, _ := os.Stat(p); st.Mode().Perm() != 0o600 {
+		t.Errorf("권한이 %v", st.Mode())
+	}
+	if b, err := l.LoadSecret("s_far.key"); err != nil || string(b) != pass {
+		t.Errorf("%q %v", b, err)
+	}
+	_ = os.Chmod(p, 0o644)
+	if _, err := l.LoadSecret("s_far.key"); err == nil {
+		t.Error("남이 볼 수 있는 비밀을 그냥 썼다")
+	}
+	for _, n := range []string{"../x", "a/b", "", ".hidden", "a..b"} {
+		if l.SaveSecret(n, nil) == nil {
+			t.Errorf("이름 %q를 받았다", n)
+		}
+	}
+	if ps := l.CheckInstall(l.Secrets); len(ps) != 0 {
+		t.Errorf("%v", ps)
+	}
+	_ = os.Chmod(l.Secrets, 0o755)
+	if ps := l.CheckInstall(l.Secrets); len(ps) == 0 {
+		t.Error("남이 볼 수 있는 폴더를 못 알아챘다")
+	}
+}

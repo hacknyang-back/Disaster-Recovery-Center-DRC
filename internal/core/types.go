@@ -150,6 +150,7 @@ const (
 	ProbUnreadable    = "file_unreadable"    // 읽지 못한 파일
 	ProbChanging      = "file_changing"      // 백업 도중에 바뀐 파일. 늘 바뀌는 파일로 정해 두지 않은 것
 	ProbSpecial       = "file_special"       // 소켓, 장치처럼 내용이 없는 파일
+	ProbBadName       = "file_bad_name"      // 엔진이 이름을 그대로 담지 못하는 파일
 	ProbSkippedDB     = "db_folder"          // 켜진 DB의 폴더라 제품이 스스로 뺌
 	ProbSilentChange  = "silent_change"      // 크기와 시각은 그대로인데 내용이 다른 파일
 	ProbMustMissing   = "must_missing"       // 꼭 있어야 하는 것이 없음

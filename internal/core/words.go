@@ -53,6 +53,7 @@ var problemWords = map[string]string{
 	ProbUnreadable:    "읽지 못한 파일",
 	ProbChanging:      "백업 도중에 바뀐 파일",
 	ProbSpecial:       "소켓이나 장치라 백업할 내용이 없는 파일",
+	ProbBadName:       "이름의 글자가 깨져 있어 그대로 되살릴 수 없는 파일",
 	ProbSkippedDB:     "켜진 DB의 폴더라 뺀 것",
 	ProbSilentChange:  "크기와 시각은 그대로인데 내용이 바뀐 파일",
 	ProbMustMissing:   "꼭 있어야 하는데 없는 것",

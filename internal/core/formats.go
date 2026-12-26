@@ -19,12 +19,13 @@ type ManifestHead struct {
 // ManifestEntry 는 파일, 폴더, 링크 하나다. 해시가 없으면 Why에 까닭이 있다.
 type ManifestEntry struct {
 	Path string `json:"p"`
+	Raw  []byte `json:"b,omitempty"`      // 이름이 UTF-8이 아니면 원래 바이트. Path에는 보이는 모양만 적는다
 	Type string `json:"t" enum:"f,d,l,s"` // 파일, 폴더, 링크, 특수 파일
 	Size int64  `json:"s,omitempty"`
 	Mod  int64  `json:"m,omitempty"` // 1970년부터의 나노초
 	Mode uint32 `json:"o,omitempty"`
 	Hash string `json:"h,omitempty"` // SHA-256. 링크면 가리키는 곳의 해시
-	Why  string `json:"w,omitempty" enum:"changing,unreadable,special,size_only"`
+	Why  string `json:"w,omitempty" enum:"changing,unreadable,special,size_only,bad_name"`
 	Vol  bool   `json:"v,omitempty"` // 늘 바뀌는 파일로 미리 정해 둔 것
 }
 

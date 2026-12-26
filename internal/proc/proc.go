@@ -42,7 +42,7 @@ func Run(ctx context.Context, c Cmd) (Result, error) {
 	if c.Max == 0 {
 		c.Max = 64 << 20
 	}
-	out, tail := &capped{max: c.Max}, &tailBuf{max: 64 << 10}
+	out, tail := &Capped{Max: c.Max}, &tailBuf{max: 64 << 10}
 	x := exec.CommandContext(ctx, c.Path, c.Args...)
 	x.Env, x.Dir, x.Stdin, x.Stderr = append([]string{}, c.Env...), c.Dir, c.Stdin, tail
 	if x.Stdout = c.Out; c.Out == nil {
@@ -51,7 +51,7 @@ func Run(ctx context.Context, c Cmd) (Result, error) {
 	group(x)
 	x.WaitDelay = 8 * time.Second
 	err := x.Run()
-	r := Result{Code: x.ProcessState.ExitCode(), Stdout: out.b.Bytes(), Stderr: tail.String(), Over: out.over}
+	r := Result{Code: x.ProcessState.ExitCode(), Stdout: out.Bytes(), Stderr: tail.String(), Over: out.Over}
 	if ctx.Err() != nil {
 		return r, ctx.Err()
 	}
@@ -62,15 +62,19 @@ func Run(ctx context.Context, c Cmd) (Result, error) {
 	return r, err
 }
 
-type capped struct {
+// Capped 는 정한 만큼만 모은다. 넘으면 Over가 켜지고, 그 출력은 믿지 않는다.
+type Capped struct {
 	b    bytes.Buffer
-	max  int64
-	over bool
+	Max  int64
+	Over bool
 }
 
-func (c *capped) Write(p []byte) (int, error) {
-	if room := c.max - int64(c.b.Len()); int64(len(p)) > room {
-		c.over = true
+func (c *Capped) Bytes() []byte  { return c.b.Bytes() }
+func (c *Capped) String() string { return c.b.String() }
+
+func (c *Capped) Write(p []byte) (int, error) {
+	if room := c.Max - int64(c.b.Len()); int64(len(p)) > room {
+		c.Over = true
 		c.b.Write(p[:max(room, 0)])
 	} else {
 		c.b.Write(p)
