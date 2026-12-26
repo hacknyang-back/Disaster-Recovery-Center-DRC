@@ -2,14 +2,26 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"os"
 
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/drill"
 )
 
 func main() {
-	r := drill.Compare(context.Background(), os.Stdin)
+	b, _ := io.ReadAll(io.LimitReader(os.Stdin, 16<<20))
+	var kind struct {
+		DB bool `json:"db"`
+	}
+	_ = json.Unmarshal(b, &kind) // 읽지 못하면 아래에서 그렇다고 답한다
+	var r any
+	if kind.DB {
+		r = drill.DB(context.Background(), bytes.NewReader(b))
+	} else {
+		r = drill.Compare(context.Background(), bytes.NewReader(b))
+	}
 	_ = json.NewEncoder(os.Stdout).Encode(r)
 }

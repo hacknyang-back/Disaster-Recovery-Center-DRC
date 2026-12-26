@@ -36,7 +36,7 @@ type FetchJob struct {
 	SecretKey    string         `json:"secret_key,omitempty"`
 	At           time.Time      `json:"at,omitzero"` // 공격 전으로 열 시각
 	Snapshot     string         `json:"snapshot"`
-	Logs         []string       `json:"logs,omitempty"` // DB: 함께 받을 변경 기록 사본
+	Log          string         `json:"log,omitempty"` // DB: 함께 받을 변경 기록 사본
 	Room         string         `json:"room"`
 	Probe        platform.Probe `json:"probe"`
 	NoNetwork    bool           `json:"no_network"`
@@ -107,6 +107,11 @@ func fetchInto(ctx context.Context, x engine.Session, j FetchJob, r FetchResult,
 	}
 	if err := get(j.Snapshot, DataDir); err != nil {
 		return fail(err)
+	}
+	if j.Log != "" {
+		if err := get(j.Log, LogDir); err != nil {
+			return fail(err)
+		}
 	}
 	return r
 }

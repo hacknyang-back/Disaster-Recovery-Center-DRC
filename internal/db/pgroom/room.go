@@ -22,6 +22,7 @@ import (
 
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/core"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/db/pgsum"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/engine"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/proc"
 )
 
@@ -33,6 +34,23 @@ var (
 	// ErrUnsafe 는 되살리다가 이 폴더 밖을 건드릴 수 있는 사본이다.
 	ErrUnsafe = errors.New("되살리면 폴더 밖을 건드릴 수 있는 사본입니다")
 )
+
+// Verify 는 폴더의 파일이 하나도 빠지거나 바뀌지 않았는지, 켜는 데 필요한 변경 기록이 있는지 본다.
+func Verify(ctx context.Context, bin, data string) error {
+	r, err := proc.Run(ctx, proc.Cmd{Path: filepath.Join(bin, "pg_verifybackup"), Args: []string{"--quiet", "--exit-on-error", data}, Env: env(bin)})
+	if err != nil {
+		return err
+	}
+	if r.Code != 0 {
+		return engine.Detail(engine.ErrCorrupt, r.Stderr)
+	}
+	return nil
+}
+
+// env 는 PostgreSQL 프로그램이 제 옆의 라이브러리를 찾게 한다. 칸 안에서는 깔릴 때와 다른 자리에 붙어 있을 수 있다.
+func env(bin string) []string {
+	return []string{"LC_ALL=C", "TZ=UTC", "PATH=/usr/bin:/bin", "HOME=/nonexistent", "PGPASSFILE=/dev/null", "LD_LIBRARY_PATH=" + filepath.Join(filepath.Dir(bin), "lib")}
+}
 
 // Room 은 되살린 폴더 하나다.
 type Room struct {
@@ -143,7 +161,7 @@ func (r *Room) wal(ctx context.Context) error {
 	}
 	// 전체를 뜬 뒤에 표 공간을 새로 만들었으면, 다시 돌릴 때 **원래 경로**에 폴더를 만든다. 운영의 자리일 수 있다
 	slices.Sort(names)
-	x, err := proc.Run(ctx, proc.Cmd{Path: filepath.Join(r.Bin, "pg_waldump"), Env: []string{"LC_ALL=C"}, Args: []string{"--rmgr=Tablespace", filepath.Join(r.WAL, names[0]), filepath.Join(r.WAL, names[len(names)-1])}})
+	x, err := proc.Run(ctx, proc.Cmd{Path: filepath.Join(r.Bin, "pg_waldump"), Env: env(r.Bin), Args: []string{"--rmgr=Tablespace", filepath.Join(r.WAL, names[0]), filepath.Join(r.WAL, names[len(names)-1])}})
 	if err != nil {
 		return err
 	}
@@ -154,7 +172,7 @@ func (r *Room) wal(ctx context.Context) error {
 }
 
 func (r *Room) major(ctx context.Context) (int, error) {
-	x, err := proc.Run(ctx, proc.Cmd{Path: filepath.Join(r.Bin, "postgres"), Args: []string{"--version"}, Env: []string{"LC_ALL=C"}})
+	x, err := proc.Run(ctx, proc.Cmd{Path: filepath.Join(r.Bin, "postgres"), Args: []string{"--version"}, Env: env(r.Bin)})
 	if err != nil {
 		return 0, err
 	}
@@ -184,7 +202,7 @@ func (r *Room) conf(g Goal) string {
 	set := map[string]string{
 		"listen_addresses": "", "unix_socket_directories": r.run, "port": "5432", "hba_file": filepath.Join(r.run, "pg_hba.conf"), "ident_file": "",
 		"hot_standby": "on", "archive_mode": "off", "primary_conninfo": "", "shared_buffers": "128MB", "max_wal_size": "2GB",
-		"autovacuum": "off", "jit": "off", "logging_collector": "off", "log_destination": "stderr", "lc_messages": "C", "log_min_messages": "info",
+		"autovacuum": "off", "dynamic_shared_memory_type": "mmap", "jit": "off", "logging_collector": "off", "log_destination": "stderr", "lc_messages": "C", "log_min_messages": "info",
 		"max_logical_replication_workers": "0", "shared_preload_libraries": "", "ssl": "off", "restart_after_crash": "off",
 	}
 	if r.Fast {
@@ -244,7 +262,7 @@ func (r *Room) Start(ctx context.Context, g Goal) (*pgsum.Conn, error) {
 	defer f.Close()
 	_ = os.Chmod(r.data(), 0o700)
 	x := exec.Command(filepath.Join(r.Bin, "postgres"), "-D", r.data(), "-c", "config_file="+filepath.Join(r.run, "postgresql.conf"))
-	x.Env = []string{"LC_ALL=C", "TZ=UTC", "PATH=/usr/bin:/bin", "HOME=/nonexistent"}
+	x.Env = env(r.Bin)
 	x.Dir, x.Stdout, x.Stderr = r.run, f, f
 	die(x)
 	up := make(chan error, 1)
@@ -329,6 +347,24 @@ func (r *Room) Close() {
 	if r.run != "" {
 		_ = os.RemoveAll(r.run)
 	}
+}
+
+// Leave 는 되살린 DB를 끄고, 사람이 켤 수 있는 작은 설정을 남긴다. 원본의 설정은 .origin으로 옆에 있다.
+// 같은 컴퓨터의 같은 사용자만 소켓으로 들어올 수 있다. 밖에 여는 것은 사람이 확인하고 한다.
+func (r *Room) Leave() error {
+	r.Stop()
+	set := "# 노아가 되살린 DB의 설정입니다. 원본의 설정은 옆의 postgresql.conf.origin에 있습니다.\n# 내용을 확인한 다음 필요한 것만 옮기세요. 그대로 옮기면 운영과 같은 곳에 변경 기록을 보낼 수 있습니다.\n" +
+		"listen_addresses = ''\nunix_socket_directories = '/tmp'\nunix_socket_permissions = 0700\nport = 5433\narchive_mode = off\n"
+	for _, k := range slices.Sorted(maps.Keys(r.Srv.Settings)) {
+		if n, err := strconv.Atoi(r.Srv.Settings[k]); err == nil && strings.HasPrefix(k, "max_") {
+			set += fmt.Sprintf("%s = %d\n", k, n)
+		}
+	}
+	var err error
+	for n, s := range map[string]string{"postgresql.conf": set, "postgresql.auto.conf": "", "pg_hba.conf": "local all all trust\n", "pg_ident.conf": ""} {
+		err = errors.Join(err, os.WriteFile(filepath.Join(r.data(), n), []byte(s), 0o600))
+	}
+	return err
 }
 
 // ReadJSON 은 저장소가 준 기록 하나를 정한 크기까지만, 아는 칸만 읽는다.

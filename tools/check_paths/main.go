@@ -47,11 +47,12 @@ func allowed(branch, p string) bool {
 
 // banned 는 시험 프로그램이 가져다 쓰면 안 되는 것이다.
 var banned = map[string][]string{
-	"internal/drill":  {"internal/app", "internal/rescue", "web"},
-	"cmd/drc-fetch":   {"internal/app", "internal/rescue", "web"},
-	"cmd/drc-drill":   {"internal/app", "internal/rescue", "web"},
-	"internal/core":   {"internal/engine", "internal/app", "internal/platform"},
-	"internal/rescue": {"internal/app", "internal/platform/local"},
+	"internal/drill":     {"internal/app", "internal/rescue", "web", "internal/db/pgsrc"},
+	"internal/db/pgroom": {"internal/db/pgsrc", "internal/app"},
+	"cmd/drc-fetch":      {"internal/app", "internal/rescue", "web"},
+	"cmd/drc-drill":      {"internal/app", "internal/rescue", "web"},
+	"internal/core":      {"internal/engine", "internal/app", "internal/platform"},
+	"internal/rescue":    {"internal/app", "internal/platform/local"},
 }
 
 func out(name string, args ...string) (string, error) {

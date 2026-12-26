@@ -23,7 +23,7 @@ func (r *Room) Compare(ctx context.Context, c *pgsum.Conn, m core.Mark, out *cor
 		return false, 0, err
 	}
 	for _, d := range m.DBs {
-		got, err := r.sum(ctx, d.Name)
+		got, err := r.Sum(ctx, d.Name)
 		if err != nil {
 			return false, rows, fmt.Errorf("%s: %w", d.Name, err)
 		}
@@ -35,7 +35,8 @@ func (r *Room) Compare(ctx context.Context, c *pgsum.Conn, m core.Mark, out *cor
 	return true, rows, nil
 }
 
-func (r *Room) sum(ctx context.Context, db string) (core.DBSum, error) {
+// Sum 은 켜져 있는 DB 하나의 표를 모두 읽는다.
+func (r *Room) Sum(ctx context.Context, db string) (core.DBSum, error) {
 	c, err := pgsum.Dial(ctx, pgsum.Addr{Host: r.run, Port: 5432, User: r.Srv.Admin, DB: db})
 	if err != nil {
 		return core.DBSum{}, err
@@ -93,7 +94,7 @@ func hidden(ctx context.Context, c *pgsum.Conn, snapshot string) (int, error) {
 
 // Amcheck 는 글자 정렬이 다른 컴퓨터에서 되살렸을 때 색인을 하나씩 확인한다. DB가 열려 있어야 한다.
 func (r *Room) Amcheck(ctx context.Context) (ok bool, detail string, err error) {
-	x, err := proc.Run(ctx, proc.Cmd{Path: filepath.Join(r.Bin, "pg_amcheck"), Env: []string{"LC_ALL=C", "PGPASSFILE=/dev/null", "HOME=/nonexistent"},
+	x, err := proc.Run(ctx, proc.Cmd{Path: filepath.Join(r.Bin, "pg_amcheck"), Env: env(r.Bin),
 		Args: []string{"--all", "--install-missing", "--heapallindexed", "--no-dependent-toast", "--host=" + r.run, "--port=5432", "--username=" + r.Srv.Admin, "--no-password"}})
 	if err != nil {
 		return false, "", err

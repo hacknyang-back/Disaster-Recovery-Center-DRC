@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/db/pgroom"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/db/pgsum"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/engine"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/proc"
@@ -58,22 +59,10 @@ func (s Source) Base(ctx context.Context, in Info, into engine.EmptyDir, fast bo
 	if r.Code != 0 {
 		return nil, engine.Detail(fail(r.Stderr), r.Stderr)
 	}
-	if err := Verify(ctx, s.BinDir, data); err != nil {
+	if err := pgroom.Verify(ctx, s.BinDir, data); err != nil {
 		return nil, err
 	}
 	return s.confs(ctx, c, in, filepath.Join(root, ConfDir))
-}
-
-// Verify 는 폴더의 파일이 하나도 빠지거나 바뀌지 않았는지, 켜는 데 필요한 변경 기록이 있는지 본다.
-func Verify(ctx context.Context, bin, data string) error {
-	r, err := proc.Run(ctx, proc.Cmd{Path: filepath.Join(bin, "pg_verifybackup"), Args: []string{"--quiet", "--exit-on-error", data}, Env: []string{"LC_ALL=C", "PATH=/usr/bin:/bin"}})
-	if err != nil {
-		return err
-	}
-	if r.Code != 0 {
-		return engine.Detail(engine.ErrCorrupt, r.Stderr)
-	}
-	return nil
 }
 
 // fail 은 PostgreSQL 도구의 말을 우리 오류의 이름으로 바꾼다. 모르면 모른다고 한다.
