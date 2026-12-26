@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -76,6 +77,8 @@ func (p NewPC) Run(ctx context.Context, in io.Reader, out io.Writer, args ...str
 	defer r.Close()
 	a := []string{"-rm", "/bin/bash", "-c", stage, "stage", desk, p.PG, strconv.Itoa(os.Getuid()), strconv.Itoa(os.Getgid()), strconv.Itoa(len(p.Gone))}
 	a = append(append(a, p.Gone...), args...)
+	runtime.LockOSThread() // 부모가 죽으면 함께 죽는 설정은 스레드에 묶인다. 다른 일이 이 스레드를 버리면 새 컴퓨터도 꺼진다
+	defer runtime.UnlockOSThread()
 	c := exec.CommandContext(ctx, "/usr/bin/unshare", a...)
 	c.Env = []string{"HOME=" + Home, "PATH=/usr/bin:/bin", "LANG=C.UTF-8"}
 	c.Stdin, c.ExtraFiles = in, []*os.File{w}

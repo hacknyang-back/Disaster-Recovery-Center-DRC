@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -81,10 +82,20 @@ func Start(bin, d string, days int, prefix string) (s *Server, stop func(), err 
 		return
 	}
 	x.Stdout, x.Stderr = log, log
-	if err = x.Start(); err != nil {
+	up, down := make(chan error, 1), make(chan struct{})
+	go func() { // 부모가 죽으면 함께 죽는 설정은 스레드에 묶인다. 끌 때까지 스레드를 놓지 않는다
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		defer close(down)
+		err := x.Start()
+		if up <- err; err == nil {
+			_ = x.Wait()
+		}
+	}()
+	if err = <-up; err != nil {
 		return
 	}
-	stop = func() { _ = x.Process.Kill(); _ = x.Wait(); _ = log.Close() }
+	stop = func() { _ = x.Process.Kill(); <-down; _ = log.Close() }
 	defer func() {
 		if err != nil {
 			stop()
