@@ -20,6 +20,9 @@ var bin string // drc-fetch와 drc-drill을 빌드해 둔 곳
 
 func TestMain(m *testing.M) {
 	local.Init()
+	if os.Getenv("DRC_CRASH") != "" {
+		crashChild()
+	}
 	if os.Getenv("DRC_TEST_KOPIA") != "" {
 		bin, _ = os.MkdirTemp("", "drc-bin-")
 		for _, p := range []string{"drc-fetch", "drc-drill"} {
@@ -292,4 +295,83 @@ func TestPlacesThatAreRefused(t *testing.T) {
 	if err == nil {
 		t.Errorf("보관하는 곳을 품은 폴더를 받았다: %s", id)
 	}
+}
+
+// 백업하다가, 되살려 보다가 아무 때나 강제로 꺼도 전 사본은 모두 읽힌다.
+func TestKilledAnytime(t *testing.T) {
+	w := newWorld(t)
+	first := w.backup()
+	for i := range 40 {
+		b := make([]byte, 1<<20)
+		for k := range b {
+			b[k] = byte(k*7 + i*131 + k>>8*i)
+		}
+		put(t, w.src, map[string]string{"큰 것/" + string(rune('가'+i)): string(b)})
+	}
+	w.stop()
+	self, err := os.Executable()
+	must(t, err)
+	killed := 0
+	for i, ms := range []int{80, 300, 700, 1200, 1800, 2500} {
+		kind := []string{"backup", "drill"}[i%2]
+		x := exec.Command(self)
+		x.Env = append(os.Environ(), "DRC_CRASH="+kind, "DRC_CRASH_DIR="+w.dir, "DRC_CRASH_BIN="+bin)
+		must(t, x.Start())
+		time.Sleep(time.Duration(ms) * time.Millisecond)
+		if x.Process.Kill() == nil {
+			killed++
+		}
+		_ = x.Wait()
+		time.Sleep(100 * time.Millisecond) // 함께 죽는 프로그램들이 정리될 틈
+	}
+	if killed == 0 {
+		t.Fatal("한 번도 끄지 못했다")
+	}
+	w.open()
+	for _, d := range []string{"tmp", "work"} {
+		if left, _ := os.ReadDir(filepath.Join(w.dir, d)); len(left) != 0 {
+			t.Errorf("꺼진 뒤에 남은 것을 치우지 않았다: %s %v", d, left)
+		}
+	}
+	s, _ := w.a.store("")
+	j := w.wait(w.a.Drill(w.item, s.ID, first.Snapshot))
+	if d, ok := j.Result.(core.Drill); !ok || d.Result != core.ResOK {
+		t.Fatalf("강제로 끈 뒤 전 사본을 되살리지 못한다: %+v %s", j.Result, j.Error)
+	}
+	if r := w.backup(); r.Result != core.ResOK {
+		t.Fatalf("%+v", r)
+	}
+	if d := w.drill(); d.Result != core.ResOK || d.Files.HashEqual != 45 {
+		t.Fatalf("%+v", d.Files)
+	}
+	w.is(core.Due, "sudden_change") // 45개 가운데 40개가 새로 생겼다. 사람이 확인하기 전에는 초록이 아니다
+	runs := w.a.State().Runs
+	last := runs[len(runs)-1]
+	if w.a.mayPrune(nil, last) {
+		t.Error("확인하지 않은 날에 옛 사본을 정리하려 한다")
+	}
+	if w.a.Ack(last.ID, " ") == nil || w.a.Ack(first.ID, "이사") == nil || w.a.Ack("r_none", "이사") == nil {
+		t.Error("까닭이 없거나 엉뚱한 기록인데 확인됐다")
+	}
+	must(t, w.a.Ack(last.ID, "큰 자료를 옮겨 왔음"))
+	w.is(core.Proven, "")
+	if !w.a.mayPrune(nil, last) {
+		t.Error("확인했는데도 정리하지 않는다")
+	}
+}
+
+// crashChild 는 위의 시험이 강제로 끌 일꾼이다.
+func crashChild() {
+	a, err := Open(Options{Dir: os.Getenv("DRC_CRASH_DIR"), Engine: os.Getenv("DRC_TEST_KOPIA"), Programs: os.Getenv("DRC_CRASH_BIN")})
+	if err != nil {
+		os.Exit(3)
+	}
+	it := a.Target().Items[0].ID
+	if os.Getenv("DRC_CRASH") == "backup" {
+		a.Backup(it)
+	} else {
+		s, _ := a.store("")
+		a.Drill(it, s.ID, "")
+	}
+	a.Run(ctx, false)
 }

@@ -1,0 +1,289 @@
+// 노아의 화면. 모든 글자는 HN.h로 넣어서 HTML로 해석되지 않는다. 판정은 서버가 증거에서 계산한 것을 그대로 보인다.
+(() => {
+'use strict';
+const { h, icon } = HN, KEY = 'drc.key';
+let key = '', state = null, shell = null, view = null, at = null, page = null, dead = false;
+
+// ── 서버
+async function call(method, path, body) {
+  const r = await fetch(path, { method, headers: { 'X-DRC-Key': key, ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined });
+  const v = await r.json().catch(() => ({ error: '답을 읽지 못했습니다' }));
+  if (!r.ok) { if (r.status === 401) locked(v.error); throw Object.assign(new Error(v.error || '안 됐습니다'), { detail: v.detail }); }
+  return v;
+}
+const get = p => call('GET', p), post = (p, b = {}) => call('POST', p, b), q = o => new URLSearchParams(Object.entries(o).filter(([, v]) => v)).toString();
+
+// ── 글자
+const two = n => String(n).padStart(2, '0');
+const kst = t => new Date(new Date(t).getTime() + 9 * 3600e3);
+const day = t => { const d = kst(t); return `${d.getUTCMonth() + 1}월 ${d.getUTCDate()}일`; };
+const when = t => { if (!t) return '-'; const d = kst(t); return `${d.getUTCFullYear()}-${two(d.getUTCMonth() + 1)}-${two(d.getUTCDate())} ${two(d.getUTCHours())}:${two(d.getUTCMinutes())}`; };
+const size = n => { const u = ['B', 'KB', 'MB', 'GB', 'TB']; let i = 0; while (n >= 1024 && i < 4) { n /= 1024; i++; } return `${i && n < 10 ? n.toFixed(1) : Math.round(n)} ${u[i]}`; };
+const num = n => Number(n || 0).toLocaleString('ko');
+const span = s => { s = Math.max(0, Math.round(s)); return s < 60 ? `${s}초` : s < 3600 ? `${Math.floor(s / 60)}분${s % 60 ? ` ${s % 60}초` : ''}` : `${Math.floor(s / 3600)}시간${Math.floor(s / 60) % 60 ? ` ${Math.floor(s / 60) % 60}분` : ''}`; };
+// 글 방향을 뒤집는 글자로 이름을 속이지 못하게 보이게 바꾼다
+const plain = s => String(s ?? '').replace(/[\u0000-\u001f\u007f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, c => `‹${c.codePointAt(0).toString(16)}›`);
+const MARK = { green: 'check', yellow: 'alert', red: 'close', gray: 'info' }, BADGE = { green: 'ok', yellow: 'warn', red: 'err', gray: '' };
+const badge = (color, word) => h(`span.hn-badge${BADGE[color] ? '.' + BADGE[color] : ''}`, icon(MARK[color] || 'info'), ' ' + word);
+const AXIS = { ok: 'green', met: 'green', late: 'yellow', over: 'yellow', cannot: 'yellow', bad: 'red', none: 'gray', unknown: 'gray', unset: 'gray' };
+const PLACE = { office: '가까운 사본', far: '다른 장소 사본' };
+const itemOf = id => state.target.items.find(i => i.id === id), label = it => plain(it ? it.name || it.scope.path || it.id : '없앤 항목');
+const office = () => state.target.stores.find(s => s.place === 'office');
+
+// ── 부품
+const head = (title, help, ...rest) => h('header.hn-page-head', h('div', h('h1.hn-h1', title), help ? h('p.hn-lead', help) : null), ...rest);
+const panel = (title, ...body) => h('section.hn-panel', title ? h('div.hn-panel-head', h('h2', title)) : null, h('div.hn-panel-body', h('div.drc-stack', ...body)));
+const ask = id => h('a.hn-btn.ghost', { href: '#/learn/' + id, title: '설명 보기', 'aria-label': '이것이 무엇인지 설명 보기' }, '?');
+function button(text, run, cls = '') {
+  const b = h('button.hn-btn' + cls, { type: 'button' }, text);
+  b.addEventListener('click', async () => { b.disabled = true; try { await run(); } catch (e) { fail(text, e); } finally { b.disabled = false; } });
+  return b;
+}
+const out = h('div', { 'aria-live': 'polite' });
+const tell = (...n) => { out.replaceChildren(...n); if (n.length) out.scrollIntoView({ block: 'nearest' }); };
+const fail = (title, e) => tell(HN.result({ status: 'failed', title, reason: plain(e.message + (e.detail ? ` (자세히: ${String(e.detail).slice(0, 600)})` : '')) }));
+const good = (title, observed) => tell(HN.result({ status: 'success', title, observed }));
+const field = (name, input, note) => h('label.drc-label', name, input, note ? h('span.drc-note', note) : null);
+const input = (value = '', o = {}) => { const e = h('input.hn-input', { type: 'text', autocomplete: 'off', spellcheck: 'false', ...o }); e.value = value; return e; };
+const choice = (value, list) => { const e = h('select.hn-input', list.map(([v, t]) => h('option', { value: v }, t))); if (!list.some(([v]) => String(v) === String(value))) e.append(h('option', { value }, String(value))); e.value = value; return e; };
+
+/** 폴더 고르기: 직접 적거나 목록에서 고른다 */
+function folderInput(value, placeholder) {
+  const text = input(value, { placeholder, class: 'drc-path' }), list = h('div.drc-pick', { hidden: true, role: 'group', 'aria-label': '폴더 목록' });
+  const open = async p => {
+    const d = await get('/api/dirs?' + q({ path: p }));
+    text.value = d.at; list.hidden = false;
+    list.replaceChildren(...(d.up !== d.at ? [h('button', { type: 'button', onclick: () => open(d.up).catch(e => fail('폴더 열기', e)) }, icon('logout'), '윗폴더로')] : []),
+      ...d.dirs.map(n => h('button', { type: 'button', onclick: () => open(d.at.replace(/\/$/, '') + '/' + n).catch(e => fail('폴더 열기', e)) }, icon('box'), plain(n))));
+    if (!d.dirs.length) list.append(h('p.drc-note.drc-pad', '안에 폴더가 없습니다. 이 폴더를 쓰면 됩니다.'));
+  };
+  const el = h('div.drc-stack', h('div.drc-row', h('div.grow', text), button('폴더 고르기', () => open(text.value.trim()))), list);
+  return { el, get value() { return text.value.trim(); }, focus: () => text.focus() };
+}
+
+function progress() {
+  if (!state.jobs.length) return null;
+  const j = state.jobs[0], names = { backup: '백업', drill: '되살려 보기', restore: '되살리기', read_part: '저장한 자료 읽어 보기' };
+  const pct = j.total > 0 ? Math.min(100, Math.floor(j.done / j.total * 100)) : null;
+  return h('section.hn-panel', h('div.hn-panel-body', h('div.drc-stack', h('div.drc-row', h('strong.grow', `${names[j.kind] || j.kind}${j.item ? ' · ' + label(itemOf(j.item)) : ''}: ${plain(j.step)}`), button('멈추기', () => post('/api/cancel', { job: j.id }).then(refresh))),
+    pct == null ? h('p.drc-note', j.done > 0 ? `${size(j.done)} 했습니다` : '하고 있습니다') : h('div', { role: 'progressbar', 'aria-valuenow': String(pct), 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-label': j.step }, h('div.drc-bar', h('i', { style: `width:${pct}%` })), h('p.drc-note', `${size(j.done)} / ${size(j.total)} (${pct}%)`)),
+    state.jobs.length > 1 ? h('p.drc-note', `기다리는 일 ${state.jobs.length - 1}개`) : null)));
+}
+/** 시킨 일이 끝날 때까지 기다렸다가 결과를 알린다 */
+async function follow(j, title, done) {
+  await refresh();
+  for (;;) {
+    const r = await get('/api/wait?' + q({ job: j.job }));
+    if (!r.end) continue;
+    await refresh();
+    if (r.error) throw Object.assign(new Error(r.error), { detail: r.detail });
+    return done ? done(r) : good(title, '끝났습니다');
+  }
+}
+const backupNow = it => post('/api/backup', { item: it.id }).then(j => follow(j, '백업', r => good('백업', `${when(r.result.as_of)} 사본, 파일 ${num(r.result.files)}개. ${r.result.result === 'ok' ? '' : '비교하지 못할 파일이 있습니다. '}되살려 보기 전에는 "모름"입니다`)));
+const drillNow = (it, store, snapshot) => post('/api/drill', { item: it.id, store, snapshot }).then(j => follow(j, '되살려 보기', r => { const f = r.result.files || {}; good('되살려 보기', `파일 ${num(f.total)}개 가운데 ${num(f.hash_equal)}개의 내용이 원본 기록과 같음. ${span(r.result.seconds.total)} 걸림`); }));
+
+// ── 처음 시작
+function hello(box) {
+  const what = folderInput('', '예: /home/me/문서'), where = folderInput('', '예: /media/me/외장디스크/노아'), more = h('p.drc-note', '보관할 곳은 비어 있는 폴더이거나 아직 없는 폴더여야 합니다. 노아가 만듭니다. 원본과 다른 디스크가 좋습니다.');
+  const start = button('시작', async () => {
+    if (!what.value) { what.focus(); throw new Error('지킬 폴더를 골라 주세요'); }
+    if (!where.value) { where.focus(); throw new Error('보관할 곳을 골라 주세요'); }
+    const j = await post('/api/setup', { folder: what.value, store: where.value });
+    await refresh(); location.hash = '#/home'; show(at);
+    await follow(j, '첫 백업', () => good('첫 백업', '끝났습니다. 이제 되살려 보고 원본과 견줍니다'));
+  }, '.primary');
+  box.append(h('div.drc-hello', h('div.top', h('img.face', { src: '/img/noah.webp', alt: '노아: 선장 모자를 쓰고 방주를 든 고양이', width: '120', height: '120' }), h('div', h('h1.hn-h1', '안녕하세요, 노아입니다'), h('p.hn-lead', '자료를 백업하고, 정말 되살아나는지 되살려 봅니다. 둘만 고르면 시작합니다.'))), out,
+    h('section.hn-panel', h('div.hn-panel-body', h('div.drc-stack', h('h2', { class: 'drc-row' }, h('span', h('span.drc-num', '1'), '무엇을 지킬까요?')), what.el))),
+    h('section.hn-panel', h('div.hn-panel-body', h('div.drc-stack', h('h2', { class: 'drc-row' }, h('span', h('span.drc-num', '2'), '어디에 둘까요?')), where.el, more))),
+    h('div.drc-row', start, h('span.drc-note', '날마다 새벽 2시에 백업합니다. 나중에 바꿀 수 있습니다.')),
+    h('details', h('summary', '자세히'), h('div.drc-note.drc-stack', h('p', '사본은 노아가 만든 암호로 잠급니다. 시작한 뒤에 복구 종이를 인쇄하세요. 이 컴퓨터가 고장 나면 그 종이가 있어야 열 수 있습니다.'), h('p', '원본은 읽기만 합니다. 되살릴 때도 새 폴더에만 씁니다.'), h('p', '첫 백업이 끝나면 저절로 한 번 되살려 보고 견줍니다.')))));
+}
+
+// ── 첫 화면
+const ACT = { add_far: '#/stores', paper: '#/paper', lock: '#/stores', goal: '#/items', add_item: '#/items' };
+function answer(v) {
+  const a = v.answer, n = a.next, it = n.item && itemOf(n.item);
+  let act = null;
+  if (n.code === 'drill' && it) act = button(n.text, () => drillNow(it, n.store), '.primary');
+  else if (n.code === 'backup' && it) act = button(n.text, () => backupNow(it), '.primary');
+  else if (ACT[n.code]) act = h('a.hn-btn.primary', { href: ACT[n.code] }, plain(n.text));
+  else if (n.code === 'see') act = h('p.drc-note', '아래에서 까닭을 보세요');
+  return h('section.hn-panel.drc-answer', h('div.drc-row', h('h2.grow', '사무실이 통째로 사라져도 살릴 수 있나?'), ask('place')),
+    h('p.word.drc-tone-' + a.color, icon(MARK[a.color]), h('span', plain(a.word))),
+    h('ul', (a.reasons || []).map(r => h('li', plain(r)))), act ? h('div.drc-row', act) : null);
+}
+function cell(c, withItem) {
+  const it = itemOf(c.item), p = c.proven, names = r => (r.names || []).length ? h('details', h('summary', `이름 ${r.names.length}개 보기`), h('ul.drc-plain', r.names.map(n => h('li.drc-path', plain(n))))) : null;
+  const axes = [['백업', c.on_time], ['잃는 시간', c.rpo], ['걸리는 시간', c.rto]];
+  if (c.place === 'far') axes.splice(1, 0, ['잠금', state.verdict.locks[c.store]]);
+  return h('div.drc-cell', h('div.drc-row', h('strong.grow', withItem ? label(it) + ' · ' + PLACE[c.place] : PLACE[c.place]), badge(c.color, c.state === 'proven' ? '되살려 봤음' : c.word)),
+    p ? h('p.drc-note', `${when(p.as_of)} 사본을 ${when(p.tested_at)}에 되살려 봤습니다. ${span(p.seconds)} 걸렸습니다.${c.untested > 0 ? ` 새 사본 ${c.untested}개는 아직 되살려 보지 않았습니다.` : ''}`) : c.newest ? h('p.drc-note', `가장 새 사본: ${when(c.newest.as_of)}`) : null,
+    h('ul.drc-plain', (c.reasons || []).map(r => h('li', h('span', plain(r.text)), names(r)))),
+    (c.declared || []).length ? h('ul.drc-plain.drc-note', c.declared.map(d => h('li', '· ' + plain(d)))) : null,
+    h('dl.drc-axes', axes.filter(([, a]) => a).flatMap(([k, a]) => [h('dt', k), h('dd', plain(a.text), a.fix && AXIS[a.state] !== 'green' ? h('span.drc-note', ' → ' + plain(a.fix)) : null)])));
+}
+function home(box) {
+  const v = state.verdict;
+  if (!state.target.items.length || !state.target.stores.length) return hello(box);
+  const sudden = state.runs.filter(r => r.sudden_change && !state.checks.some(c => c.what === 'ack' && c.value.run === r.id));
+  box.append(h('div.drc', out, progress(), ...(v.alarms || []).map(a => h('section.hn-panel.drc-pad', badge('red', '경보'), ' ', plain(a.text))), answer(v),
+    ...sudden.slice(-1).map(r => { const why = input('', { placeholder: '예: 사진을 정리해서 옮겼음', 'aria-label': '무엇을 했는지' }); return panel('갑자기 많이 바뀌었습니다', h('p', `${label(itemOf(r.item))}: ${when(r.as_of)} 백업에서 파일 ${num(r.files)}개 가운데 ${num(r.changed)}개가 바뀌었습니다. 랜섬웨어일 수도 있고, 이사나 프로그램 업데이트일 수도 있습니다.`), h('div.drc-row', h('div.grow', why), button('내가 한 일이 맞음', () => post('/api/ack', { run: r.id, reason: why.value }).then(refresh).then(() => good('확인', '기록에 남겼습니다'))))); }),
+    h('div.drc-cols', state.target.items.map(it => panel(label(it), ...v.cells.filter(c => c.item === it.id).map(c => cell(c)),
+      h('div.drc-row', button('지금 백업', () => backupNow(it)), button('지금 되살려 보기', () => drillNow(it)), h('a.hn-btn.ghost', { href: '#/items' }, '고치기')),
+      h('p.drc-note', state.next[it.id] ? `다음 백업: ${when(state.next[it.id])}` : '백업할 시각을 정하지 않았습니다')))),
+    panel('복구 종이', h('div.drc-row', h('p.grow', plain(v.paper.text)), v.paper.state === 'ok' ? badge('green', '확인함') : h('a.hn-btn', { href: '#/paper' }, plain(v.paper.fix || '보기'))))));
+}
+
+// ── 되살리기
+function restore(box) {
+  const pick = choice(state.target.items[0]?.id, state.target.items.map(i => [i.id, label(i)])), store = choice(state.target.stores[0]?.id, state.target.stores.map(s => [s.id, PLACE[s.place]]));
+  const copies = h('div'), files = h('div');
+  if (!state.target.items.length) return box.append(h('div.drc', head('되살리기'), HN.block('empty', { title: '아직 지키는 것이 없습니다' })));
+  async function browse(snap, dir = '') {
+    const r = await get('/api/files?' + q({ item: pick.value, store: store.value, snapshot: snap.id, dir })), to = input(state.home, { class: 'drc-path' });
+    const go = sub => post('/api/restore', { item: pick.value, store: store.value, snapshot: snap.id, sub, parent: to.value.trim() }).then(j => follow(j, '되살리기', x => good('되살리기', `${plain(x.result.path)} 에 두었습니다. 파일 ${num(x.result.files.hash_equal)}개의 내용이 원본 기록과 같습니다`)));
+    files.replaceChildren(panel(`${when(snap.as_of)} 사본 ${dir ? '· ' + plain(dir) : ''}`, field('되살릴 곳 (이 안에 새 폴더를 만듭니다. 있던 파일은 덮지 않습니다)', to),
+      h('div.drc-row', button(dir ? '이 폴더 되살리기' : '전부 되살리기', () => go(dir), '.primary'), dir ? button('윗폴더로', () => browse(snap, dir.includes('/') ? dir.slice(0, dir.lastIndexOf('/')) : '')) : null),
+      h('div.hn-table-wrap', h('table.hn-table', h('thead', h('tr', h('th', '이름'), h('th.num', '크기'), h('th', '바뀐 때'), h('th', ''))), h('tbody', r.files.map(f => { const path = dir ? dir + '/' + f.name : f.name; return h('tr', h('td', f.dir ? h('button.hn-btn.ghost', { type: 'button', onclick: () => browse(snap, path).catch(e => fail('폴더 열기', e)) }, icon('box'), ' ' + plain(f.name)) : plain(f.name)), h('td.num', f.dir ? '' : size(f.size)), h('td', f.dir ? '' : when(f.mod)), h('td', button('되살리기', () => go(path)))); })))),
+      r.more ? h('p.drc-note', `너무 많아 ${num(r.more)}개는 보이지 않습니다. 폴더째 되살리세요.`) : null));
+    files.scrollIntoView({ block: 'start' });
+  }
+  async function load() {
+    copies.replaceChildren(HN.block('loading')); files.replaceChildren();
+    try {
+      const l = await get('/api/copies?' + q({ item: pick.value, store: store.value })), bad = l.findIndex(c => c.sudden);
+      copies.replaceChildren(l.length ? panel('날짜를 고르세요', bad >= 0 && l[bad + 1] ? h('p', `${when(l[bad].as_of)}에 갑자기 많이 바뀌었습니다. 그 앞의 ${when(l[bad + 1].as_of)} 사본을 권합니다.`) : null,
+        h('div.hn-table-wrap', h('table.hn-table', h('thead', h('tr', h('th', '사본의 때'), h('th.num', '파일'), h('th.num', '크기'), h('th', '되살려 봤나'), h('th', ''))), h('tbody', l.map(c => h('tr', h('td', when(c.as_of), c.sudden ? h('div', badge('yellow', '갑자기 많이 바뀐 날')) : null), h('td.num', num(c.files)), h('td.num', size(c.bytes)), h('td', c.tested ? badge({ proven: 'green', fail: 'red', partial: 'yellow' }[c.result] || 'gray', `${day(c.tested)} ${{ proven: '모두 같음', fail: '실패', partial: '일부만' }[c.result] || '모름'}`) : badge('gray', '해 보지 않음')), h('td', button('펼치기', () => browse(c))))))))) : HN.block('empty', { title: '아직 사본이 없습니다', detail: '백업이 끝나면 여기에 나옵니다' }));
+    } catch (e) { copies.replaceChildren(HN.block('error', { title: '사본 목록을 읽지 못했습니다', detail: plain(e.message) })); }
+  }
+  pick.addEventListener('change', load); store.addEventListener('change', load);
+  box.append(h('div.drc', head('되살리기', '날짜를 고르고, 필요한 것만 새 폴더에 꺼냅니다.'), out, progressBox(), h('div.drc-row', field('무엇을', pick), field('어느 사본에서', store)), copies, files));
+  load();
+}
+
+// ── 되살려 보기
+function drills(box) {
+  const l = [...state.drills].reverse(), word = { ok: ['green', '모두 같음'], partial: ['yellow', '일부만'], mismatch: ['red', '원본과 다름'], corrupt: ['red', '자료가 깨짐'], failed: ['red', '실패'], interrupted: ['gray', '도중에 멈춤'], not_run: ['gray', '시작하지 못함'] };
+  box.append(h('div.drc', head('되살려 보기', '떼어 놓은 시험 칸에 되살린 다음, 백업할 때의 원본 기록과 하나씩 견줍니다.', ask('why')), out, progressBox(),
+    h('div.drc-row', state.target.items.flatMap(it => state.target.stores.map(s => button(`${label(it)} · ${PLACE[s.place]} 되살려 보기`, () => drillNow(it, s.id))))),
+    l.length ? h('div.drc-stack', l.map(d => { const [c, w] = word[d.result] || ['gray', d.result], f = d.files, m = d.db, s = d.seconds;
+      return h('section.hn-panel', h('div.hn-panel-body', h('div.drc-stack', h('div.drc-row', h('strong.grow', `${when(d.start)} · ${label(itemOf(d.item))} · ${PLACE[d.from.place]}`), badge(c, w)),
+        h('dl.drc-axes', h('dt', '사본'), h('dd', `${when(d.from.as_of)}`), f ? [h('dt', '비교한 것'), h('dd', `파일 ${num(f.total)}개 가운데 내용이 같음 ${num(f.hash_equal)}개`)] : null,
+          m ? [h('dt', '비교한 것'), h('dd', `표 ${num(m.tables)}개 가운데 내용이 같음 ${num(m.content_equal)}개, 줄 ${num(d.data.rows)}개. 기준점 ${m.marks_tried}번 가운데 ${m.marks_got}번 얻음`)] : null,
+          f ? [h('dt', '비교 못 한 것'), h('dd', f.changing + f.unreadable + f.special + f.size_only + f.extra ? `도중에 바뀜 ${num(f.changing)}, 읽지 못함 ${num(f.unreadable)}, 특수 파일 ${num(f.special)}, 크기만 ${num(f.size_only)}, 기록에 없음 ${num(f.extra)}` : '없음', f.volatile ? `. 미리 정해 둔 늘 바뀌는 파일 ${num(f.volatile)}개` : '')] : null,
+          h('dt', '걸린 시간'), h('dd', `받기와 되살리기 ${span(s.fetch + s.start + s.replay)}, 비교하기 ${span(s.compare)}, 모두 ${span(s.total)}`), h('dt', '크기와 컴퓨터'), h('dd', `${size(d.data.bytes)}, CPU ${d.machine.cpus}개, 메모리 ${size(d.machine.memory_mb * 1048576)}${d.machine.link === 'same_machine' ? ', 이 컴퓨터에 붙은 저장소' : ''}`)),
+        (d.problems || []).length ? h('p', '까닭: ' + d.problems.map(p => plain(p.code)).join(', ')) : null, (f?.names || m?.names || []).length ? h('details', h('summary', '이름 보기'), h('ul.drc-plain', (f?.names || m.names).map(n => h('li.drc-path', plain(n))))) : null))); })) : HN.block('empty', { title: '아직 되살려 보지 않았습니다' })));
+}
+
+// ── 지킬 것
+const lines = a => (a || []).join('\n'), unlines = e => e.value.split('\n').map(s => s.trim()).filter(Boolean);
+function items(box) {
+  const add = folderInput('', '예: /srv/shop/uploads'), name = input('', { placeholder: '안 적으면 폴더 이름' });
+  box.append(h('div.drc', head('지킬 것', '무엇을 백업하고, 얼마나 잃어도 되는지 정합니다.'), out, progressBox(), state.target.items.map(it => {
+    const nm = input(it.name), g = it.goal || {}, sc = it.scope, area = (v, p) => { const e = h('textarea.hn-input', { spellcheck: 'false', placeholder: p }); e.value = lines(v); return e; };
+    const rpo = choice(g.rpo_min || 0, [[0, '정하지 않음'], [15, '15분 치'], [60, '1시간 치'], [240, '4시간 치'], [1440, '하루 치'], [1500, '하루 치와 여유 1시간'], [2880, '이틀 치'], [10080, '일주일 치']]), rto = choice(g.rto_min || 0, [[0, '정하지 않음'], [15, '15분 안'], [60, '1시간 안'], [240, '4시간 안'], [480, '8시간 안'], [1440, '하루 안'], [4320, '사흘 안']]);
+    const full = choice(it.schedule.full, [['daily@02:00', '날마다 새벽 2시'], ['daily@13:00', '날마다 낮 1시'], ['daily@22:00', '날마다 밤 10시'], ['every@360', '6시간마다'], ['every@60', '1시간마다'], ['every@15', '15분마다'], ['manual', '내가 누를 때만']]);
+    const ex = area(sc.exclude, '한 줄에 하나. 예: 임시파일'), vo = area(sc.volatile, '한 줄에 하나. 예: logs/*.log'), mu = area(sc.must, '한 줄에 하나. 예: 계약서'), sug = state.suggest[it.id];
+    const save = () => post('/api/item', { id: it.id, name: nm.value, scope: { exclude: unlines(ex), volatile: unlines(vo), must: unlines(mu) }, goal: { rpo_min: +rpo.value, rto_min: +rto.value }, schedule: { ...it.schedule, full: full.value } }).then(refresh).then(() => { show(at); good('고치기', '저장했습니다. 범위는 다음 백업부터 쓰입니다'); });
+    return panel(label(it), h('p.drc-path', plain(sc.path || it.kind)), h('div.drc-cols', field('이름', nm), field('언제 백업할까요', full), field('자료를 얼마 치까지 잃어도 되나요', rpo, '사고가 나면 마지막 사본 뒤의 자료는 잃습니다'), field('얼마 안에 다시 열어야 하나요', rto, '되살려 본 시간과 견줍니다')),
+      sug ? h('p', '백업할 때마다 바뀌는 파일이 있습니다: ', h('span.drc-path', sug.map(plain).join(', ')), ' ', button('늘 바뀌는 파일 칸에 옮겨 적기', () => { vo.value = [...unlines(vo), ...sug].join('\n'); vo.closest('details').open = true; vo.focus(); })) : null,
+      h('details', h('summary', '자세히: 꼭 있어야 하는 것, 늘 바뀌는 파일, 뺄 것'), h('div.drc-cols', field('꼭 있어야 하는 것', mu, '하나라도 없거나 비면 빨강이 됩니다'), field('늘 바뀌는 파일', vo, '백업은 하고 비교하지 않습니다. 결과에 늘 보입니다'), field('백업에서 뺄 것', ex, '사본에 들어가지 않습니다')), h('p.drc-note', '정한 것은 다음 백업부터 쓰입니다. 이미 끝난 시험의 결과는 바뀌지 않습니다.')),
+      h('div.drc-row', button('저장', save, '.primary'), ask('scope'), button('더 지키지 않기', async () => { if (confirm('더는 백업하지 않습니다. 이미 만든 사본은 지우지 않습니다. 계속할까요?')) { await post('/api/item/remove', { id: it.id }); await refresh(); show(at); } }, '.ghost')));
+  }), panel('폴더 더하기', add.el, field('이름', name), h('div.drc-row', button('더하기', () => post('/api/folder', { path: add.value, name: name.value }).then(refresh).then(() => { show(at); good('폴더 더하기', '지킬 것에 넣었습니다'); }))))));
+}
+
+// ── 보관하는 곳
+function stores(box) {
+  const l = state.target.stores, add = folderInput('', '예: /media/me/외장디스크/노아');
+  box.append(h('div.drc', head('보관하는 곳', '사본이 어디에 있고, 믿을 수 있는지.', ask('place')), out, progressBox(), l.map(s => { const last = [...state.checks].reverse().filter(c => c.what === 'read_part' && c.store === s.id), bad = last.find((c, i) => c.value.bad > 0 && last.findIndex(d => (d.value.part || 0) === (c.value.part || 0)) === i);
+    return panel(s.place === 'far' ? '다른 장소' : '가까운 곳', h('p.drc-path', plain(s.path || `${s.endpoint}/${s.bucket}/${s.prefix || ''}`)),
+      h('dl.drc-axes', s.kind === 'folder' ? [h('dt', '남은 자리'), h('dd', state.free[s.id] != null ? size(state.free[s.id]) : '알 수 없음(뽑혀 있나요?)')] : null, state.verdict.locks[s.id] ? [h('dt', '잠금'), h('dd', plain(state.verdict.locks[s.id].text))] : null,
+        s.place === 'office' ? [h('dt', '자료 읽어 보기'), h('dd', last.length ? `${when(last[0].at)}에 ${(last[0].value.part || 0) + 1}번째 묶음(모두 ${last[0].value.of}묶음)을 읽음. ${bad ? '깨진 것이 있습니다' : '깨진 것 없음'}` : '아직 하지 않았습니다. 날마다 1/30씩 읽습니다')] : null),
+      state.same_disk[s.id] ? h('p', badge('yellow', '같은 디스크'), ' 원본과 같은 디스크에 있습니다. 디스크가 고장 나면 함께 사라집니다. 다른 디스크를 쓰세요.') : null,
+      s.place === 'office' ? h('div.drc-row', button('지금 한 묶음 읽어 보기', () => post('/api/read', { store: s.id }).then(j => follow(j, '자료 읽어 보기', r => good('자료 읽어 보기', `자료 조각 ${num(r.result.Checked)}개를 끝까지 읽었습니다`))))) : null); }),
+    !office() ? panel('가까운 곳 정하기', add.el, h('div.drc-row', button('여기에 보관', () => post('/api/office', { path: add.value }).then(refresh).then(() => { show(at); good('보관할 곳', '만들었습니다'); }), '.primary'))) : null,
+    !l.some(s => s.place === 'far') ? panel('다른 장소', h('p', '아직 다른 장소에 보관한 사본이 없습니다. 불이 나거나 컴퓨터를 통째로 잃으면 가까운 사본도 함께 사라집니다.'), h('p.drc-note', '인터넷 너머의 잠긴 저장소에 복사하는 기능은 0.4에서 나옵니다. 그때까지는 외장 디스크를 하나 더 두고 번갈아 다른 건물에 두는 것을 권합니다.')) : null));
+}
+
+// ── 복구 종이
+function paper(box) {
+  const p = state.verdict.paper, made = !!state.target.paper_id, sheet = h('div.drc-stack'), test = h('div.drc-stack');
+  const make = button(made ? '새 종이 만들기' : '복구 종이 만들기', async () => {
+    if (made && !confirm('새 종이를 만들면 전의 종이를 확인한 기록은 효력이 없어집니다. 계속할까요?')) return;
+    const r = await post('/api/paper'), f = h('iframe.drc-paper', { title: '복구 종이', sandbox: 'allow-same-origin allow-modals', srcdoc: r.html });
+    sheet.replaceChildren(h('div.drc-row', button('인쇄', async () => { f.contentWindow.focus(); f.contentWindow.print(); }, '.primary'), h('span.drc-note', '암호가 보입니다. 두 장 인쇄한 다음 이 화면을 떠나면 사라집니다.')), f); await refresh(false);
+    confirmBox();
+  }, made ? '' : '.primary');
+  async function confirmBox() {
+    const x = await post('/api/paper/ask'), a = input('', { maxlength: '4' }), b = input('', { maxlength: '4' }), nth = n => `자료 암호 ${n < 4 ? 1 : 2}줄의 ${n % 4 + 1}번째 묶음`;
+    const pw = [input('', { type: 'password' }), input('', { type: 'password' })], far = state.target.stores.some(s => s.place === 'far'), acc = input(''), sec = input('', { type: 'password' });
+    test.replaceChildren(h('div.drc-cols', panel('1. 인쇄가 제대로 됐나요', h('p.drc-note', '종이를 보고 네 글자씩 쳐 주세요.'), field(nth(x[0]), a), field(nth(x[1]), b), h('div.drc-row', button('확인', () => post('/api/paper/confirm', { first: a.value, second: b.value }).then(refresh).then(() => good('종이 확인', '글자가 맞습니다. 이제 종이로 열어 보세요'), e => confirmBox().then(() => { throw e; }))))),
+      panel('2. 종이만 보고 정말 열리나요', h('p.drc-note', '이 컴퓨터에 저장된 암호를 쓰지 않고, 지금 친 글자만으로 열어 봅니다.'), field('자료 암호 1줄 (확인 글자까지)', pw[0]), field('자료 암호 2줄 (확인 글자까지)', pw[1]), far ? [field('열쇠 이름', acc), field('열쇠 비밀값', sec)] : null, h('div.drc-row', button('종이로 열어 보기', () => post('/api/paper/open', { password: pw.map(e => e.value).join(' '), access: acc.value, secret: sec.value }).then(async r => { await refresh(); show(at); good('종이로 열어 보기', `열렸습니다. 사본 ${num(r.copies)}개가 보입니다`); }), '.primary')))));
+  }
+  box.append(h('div.drc', head('복구 종이', '컴퓨터가 사라져도 이 종이와 사본만 있으면 되살립니다.', ask('paper')), out,
+    panel('', h('div.drc-row', h('p.grow', plain(p.text)), badge(AXIS[p.state] || 'gray', { ok: '확인함', late: '다시 볼 때', none: '없음' }[p.state] || '확인 전')), h('p', '이 종이의 암호를 잃으면 노아를 만든 사람도 자료를 살리지 못합니다.'), h('div.drc-row', make)), sheet, test));
+  if (made) confirmBox().catch(e => fail('복구 종이', e));
+}
+
+// ── 기록
+function history(box) {
+  const jobs = { backup: '백업', log: '변경 기록 저장', copy: '다른 장소로 복사', extend_locks: '잠금 늘리기', prune: '정리' }, res = { ok: ['green', '됨'], partial: ['yellow', '일부만'], failed: ['red', '실패'], corrupt: ['red', '깨짐'], mismatch: ['red', '다름'], interrupted: ['gray', '멈춤'], not_run: ['gray', '못 함'] };
+  const whats = { read_part: '저장한 자료 읽어 보기', store_fit: '보관하는 곳 검사', lock_floor: '잠금 확인', paper: '복구 종이', clock: '시계', ack: '사람이 확인함', mark: '기준점' };
+  const rows = [...state.runs.map(r => [r.start, jobs[r.job] || r.job, label(itemOf(r.item)), res[r.result], [r.files ? `파일 ${num(r.files)}개, 바뀐 것 ${num(r.changed)}개` : '', ...(r.problems || []).map(p => `${p.code}${p.count ? ' ' + p.count + '개' : ''}${p.sample ? ': ' + p.sample.slice(0, 3).map(plain).join(', ') : ''}`)].filter(Boolean).join(' · ')]),
+    ...state.drills.map(d => [d.start, '되살려 보기', label(itemOf(d.item)), res[d.result], `${PLACE[d.from.place]}, ${span(d.seconds.total)}`]), ...state.checks.map(c => [c.at, whats[c.what] || c.what, '', c.value.bad > 0 ? res.corrupt : res.ok, c.what === 'ack' ? plain(c.value.reason) : c.what === 'paper' ? (c.value.opened ? '종이로 열어 봄' : '글자를 확인함') : ''])].sort((a, b) => new Date(b[0]) - new Date(a[0])).slice(0, 200);
+  box.append(h('div.drc', head('기록', '언제 무엇을 했나. 실패한 것도 지우지 않습니다.'), out, progressBox(), rows.length ? h('section.hn-panel', h('div.hn-table-wrap', h('table.hn-table.stack', h('thead', h('tr', ['때', '한 일', '무엇을', '결과', '자세히'].map(t => h('th', t)))), h('tbody', rows.map(([t, w, i, [c, r], d]) => h('tr', h('td', { 'data-label': '때' }, when(t)), h('td', { 'data-label': '한 일' }, w), h('td', { 'data-label': '무엇을' }, i === '없앤 항목' ? '' : i), h('td', { 'data-label': '결과' }, badge(c, r)), h('td', { 'data-label': '자세히' }, d))))))) : HN.block('empty', { title: '아직 기록이 없습니다' })));
+}
+function learn(box) {
+  const id = location.hash.split('/')[2];
+  box.append(h('div.drc.drc-learn', head('배우기', '짧게 읽고 바로 써먹는 설명입니다.'), LEARN.map(x => h('article.hn-panel', { id: 'learn-' + x.id }, h('h2', x.title), x.text.map(t => h('p', t))))));
+  if (id) document.getElementById('learn-' + id)?.scrollIntoView();
+}
+
+// ── 틀
+let bars = [];
+function progressBox() { const b = h('div'); b.append(progress() || ''); bars.push(b); return b; }
+const pages = { home, restore, drills, items, stores, paper, history, learn };
+const nav = [{ id: 'now', label: '지금', icon: 'home', items: [{ id: 'home', label: '첫 화면', icon: 'home', href: '#/home' }, { id: 'items', label: '지킬 것', icon: 'box', href: '#/items' }, { id: 'stores', label: '보관하는 곳', icon: 'data', href: '#/stores' }] },
+  { id: 'back', label: '되살리기', icon: 'refresh', items: [{ id: 'restore', label: '되살리기', icon: 'refresh', href: '#/restore' }, { id: 'drills', label: '되살려 보기', icon: 'check', href: '#/drills' }, { id: 'paper', label: '복구 종이', icon: 'ticket', href: '#/paper' }] },
+  { id: 'more', label: '기록과 설명', icon: 'list', items: [{ id: 'history', label: '기록', icon: 'list', href: '#/history' }, { id: 'learn', label: '배우기', icon: 'info', href: '#/learn' }] }];
+function show(item) {
+  at = item; page = item ? item.id : (location.hash.match(/^#\/(\w+)/) || [])[1] || 'home'; bars = [];
+  document.title = `${item ? item.label : '노아'} · 노아`; tell();
+  view.show(box => (pages[page] || home)(box));
+}
+let seen = '';
+async function refresh(draw = true) {
+  if (dead) return;
+  state = await get('/api/state');
+  for (const b of bars) b.replaceChildren(progress() || '');
+  const v = state.verdict, sum = JSON.stringify([v.answer, v.cells.map(c => [c.state, c.word, c.untested]), v.paper, state.jobs, state.runs.length, state.drills.length]);
+  if (draw && sum !== seen && page === 'home' && !document.activeElement?.closest?.('.drc input, .drc textarea, .drc-hello')) { const keep = [...out.childNodes], y = scrollY; view.show(box => home(box)); out.replaceChildren(...keep); scrollTo(0, y); }
+  seen = sum;
+  shell?.setTarget({ name: plain(state.target.name) || '이 컴퓨터', icon: 'server' });
+}
+function locked(text) {
+  dead = true; sessionStorage.removeItem(KEY);
+  document.getElementById('app').replaceChildren(h('main.hn-page.drc', HN.block('denied', { title: '화면을 열 열쇠가 없습니다', detail: text || '터미널에서 drc ui를 치고, 나온 주소로 여세요.' })));
+}
+async function start() {
+  const t = location.hash.match(/^#enter=([0-9a-f]{64})$/);
+  if (t) {
+    window.history.replaceState(null, '', '/#/home');
+    const r = await fetch('/api/enter', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ticket: t[1] }) }), v = await r.json();
+    if (!r.ok) return locked(v.error);
+    sessionStorage.setItem(KEY, v.key);
+  }
+  key = sessionStorage.getItem(KEY) || '';
+  if (!key) return locked();
+  state = await get('/api/state');
+  if (!/^#\/\w/.test(location.hash)) window.history.replaceState(null, '', '#/home');
+  shell = HN.createShell(document.getElementById('app'), { brand: { family: 'HackNyang', name: '노아', href: '#/home', mascot: { src: '/img/noah.webp', alt: '' } }, nav, routing: 'hash', storagePrefix: 'drc', lookPicker: { system: true }, target: { name: plain(state.target.name) || '이 컴퓨터', icon: 'server' }, onRoute: show, status: [h('span', `노아 ${plain(state.version)}`), h('span', '이 화면은 이 컴퓨터 안에서만 열립니다')] });
+  view = HN.outlet(shell.main);
+  show(nav.flatMap(n => n.items).find(i => location.hash.startsWith(i.href)) || null);
+  let slow = 0;
+  HN.every(1500, async () => { if (dead || (!state.jobs.length && ++slow % 6)) return; try { await refresh(); } catch (e) { if (!dead) fail('다시 읽기', e); } });
+}
+window.addEventListener('hashchange', () => { if (page === 'learn' && at?.id === 'learn') { const id = location.hash.split('/')[2]; if (id) document.getElementById('learn-' + id)?.scrollIntoView(); } });
+start().catch(e => { if (!dead) locked(e.message); });
+})();

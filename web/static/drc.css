@@ -1,0 +1,54 @@
+/* 노아의 화면에만 있는 모양. 색은 모두 공통 틀의 토큰을 쓴다 */
+.drc { display: grid; gap: 16px; align-content: start; }
+.drc > *, .drc-cols > * { min-width: 0; }
+.drc p { margin: 0; }
+.drc .hn-btn { white-space: normal; text-align: center; }
+.drc .hn-btn:disabled { opacity: .55; cursor: not-allowed; }
+.drc-stack { display: grid; gap: 12px; }
+.drc-row { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
+.drc-row.end { justify-content: flex-end; }
+.drc-row > .grow { flex: 1 1 220px; min-width: 0; }
+.drc-cols { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); align-items: start; }
+.drc-note { color: var(--hn-text-2, inherit); font-size: 13px; line-height: 1.6; }
+.drc-pad { padding: 20px; }
+.drc-path { font-family: "JetBrains Mono", monospace; font-size: 13px; overflow-wrap: anywhere; }
+.drc-label { display: grid; gap: 6px; font-size: 13px; font-weight: 600; }
+.drc-label .hn-input, .drc-label select, .drc-label textarea { width: 100%; font-weight: 400; }
+.drc textarea.hn-input { min-height: 74px; height: auto; padding: 8px 10px; resize: vertical; }
+
+/* 첫 화면의 답 하나 */
+.drc-answer { padding: 24px; display: grid; gap: 14px; }
+.drc-answer h2 { margin: 0; font-size: 16px; font-weight: 600; }
+.drc-answer .word { display: flex; gap: 12px; align-items: center; font-size: 30px; line-height: 1.25; font-weight: 700; }
+.drc-answer .word .hn-i { width: 34px; height: 34px; flex: none; }
+.drc-answer ul, .drc-plain { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; }
+.drc-tone-green { color: var(--hn-ok); } .drc-tone-yellow { color: var(--hn-warn); } .drc-tone-red { color: var(--hn-err); } .drc-tone-gray { color: var(--hn-text-2, inherit); }
+
+/* 항목 하나의 두 사본 */
+.drc-cell { padding: 14px 0; display: grid; gap: 8px; border-top: 1px solid var(--hn-line, rgba(128, 128, 128, .3)); }
+.drc-cell:first-child { border-top: 0; padding-top: 0; }
+.drc-axes { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; font-size: 13px; margin: 0; }
+.drc-axes dt { font-weight: 600; } .drc-axes dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.drc details > summary { cursor: pointer; font-size: 13px; font-weight: 600; padding: 6px 0; }
+.drc details > :not(summary) { margin-top: 8px; }
+.drc-bar { height: 8px; border-radius: 4px; background: var(--hn-line, rgba(128, 128, 128, .3)); overflow: hidden; }
+.drc-bar > i { display: block; height: 100%; background: var(--hn-ink, currentColor); }
+
+/* 처음 시작 */
+.drc-hello { display: grid; gap: 20px; max-width: 760px; }
+.drc-hello .face { width: 120px; height: 120px; border-radius: 50%; display: block; }
+.drc-hello .top { display: flex; gap: 20px; align-items: center; flex-wrap: wrap; }
+.drc-hello .top > div { flex: 1 1 260px; }
+.drc-num { display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; border: 1.5px solid currentColor; font-weight: 700; margin-right: 8px; flex: none; }
+
+.drc-pick { max-height: 260px; overflow: auto; border: 1px solid var(--hn-line, rgba(128, 128, 128, .3)); border-radius: 8px; }
+.drc-pick button { display: flex; gap: 8px; align-items: center; width: 100%; text-align: left; padding: 8px 12px; min-height: 36px; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; overflow-wrap: anywhere; }
+.drc-pick button:hover, .drc-pick button:focus-visible { background: var(--hn-bg-hover, rgba(128, 128, 128, .15)); }
+.drc-pick .hn-i { width: 18px; height: 18px; flex: none; }
+.drc-paper { width: 100%; height: 70vh; border: 1px solid var(--hn-line, rgba(128, 128, 128, .3)); border-radius: 8px; background: #fff; }
+.drc-learn article { padding: 20px; display: grid; gap: 10px; line-height: 1.7; } .drc-learn h2 { margin: 0; font-size: 16px; }
+.drc .hn-table td, .drc .hn-table th { overflow-wrap: anywhere; }
+@media (max-width: 700px) { .drc-answer .word { font-size: 24px; } .drc-answer { padding: 18px; } .drc-axes { grid-template-columns: 1fr; gap: 0 0; } .drc-axes dd { margin-bottom: 8px; } }
+.drc input.hn-input, .drc-hello input.hn-input { width: 100%; }
+:root[data-skin="dense"] :is(.drc, .drc-hello) { padding: 12px; gap: 12px; }
+.drc > div:empty { display: none; }

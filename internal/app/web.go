@@ -189,10 +189,10 @@ type State struct {
 	Runs     []core.Run          `json:"runs"`
 	Drills   []core.Drill        `json:"drills"`
 	Checks   []core.Check        `json:"checks"`
-	Suggest  map[string][]string `json:"suggest,omitempty"` // 늘 바뀌는 파일의 후보. 저절로 정하지 않는다
-	Next     map[string]string   `json:"next,omitempty"`
-	SameDisk map[string]string   `json:"same_disk,omitempty"`
-	Free     map[string]int64    `json:"free,omitempty"`
+	Suggest  map[string][]string `json:"suggest"` // 늘 바뀌는 파일의 후보. 저절로 정하지 않는다
+	Next     map[string]string   `json:"next"`
+	SameDisk map[string]string   `json:"same_disk"`
+	Free     map[string]int64    `json:"free"`
 	Home     string              `json:"home"`
 }
 
