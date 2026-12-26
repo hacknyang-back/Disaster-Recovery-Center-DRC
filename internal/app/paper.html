@@ -78,7 +78,7 @@ see</pre>
 {{end}}{{end}}</table></section>
 {{if .DB}}
 <section><h2>⑤ PostgreSQL을 켭니다</h2>
-<p class="small">2번 표에 적힌 것과 주 버전이 같은 PostgreSQL을 깔고, 관리자(root)가 아닌 계정으로 합니다. DB가 여럿이면 하나를 끝낸 뒤 <code>~/noah/db</code>와 <code>~/noah/log</code>의 이름을 바꾸고 다음 것을 합니다. 틀렸으면 처음부터 다시 쳐도 됩니다.</p>
+<p class="small">2번 표에 적힌 것과 주 버전이 같은 PostgreSQL을 깔고, 관리자(root)가 아닌 계정으로 합니다. DB가 여럿이면 하나를 끝낸 뒤 <code>~/noah/db</code>와 <code>~/noah/log</code>의 이름을 바꾸고 다음 것을 합니다. 틀렸으면 처음부터 다시 쳐도 됩니다. 되돌릴 시각이 있으면 ④에서 DB 전체는 그 시각보다 <b>앞에</b> 뜬 것 가운데 가장 새 것을 고릅니다.</p>
 <pre class="sh" id="pg"># 되돌릴 시각. 끝까지 되살리려면 비워 둡니다. 예: T='2026-12-25 02:59:00+09'
 T=''
 V=$(cat ~/noah/db/data/PG_VERSION)

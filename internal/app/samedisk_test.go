@@ -58,6 +58,9 @@ func TestOurLogDoesNotFillTheDatabaseDisk(t *testing.T) {
 			braked++
 		}
 	}
+	if r, err := w.a.SaveLog(ctx, it); err == nil || !slices.ContainsFunc(r.Problems, func(p core.Problem) bool { return p.Code == core.ProbLogBroken }) { // 5분마다 도는 담기가 받아 둔 것을 저장소로 옮기고 치운다
+		t.Fatalf("끊겼는데 말하지 않는다: %+v", r)
+	}
 	if t.Logf("가장 적을 때 빈자리 %d%%, 지금 %d%%, 우리가 멈춘 횟수 %d, 지킴이가 자른 적 %v", low, free(), braked, cut); braked != 1 || low < 5 || free() < 40 {
 		t.Fatal("디스크를 지키지 못했다")
 	}

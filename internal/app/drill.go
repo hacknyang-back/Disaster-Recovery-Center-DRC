@@ -41,7 +41,8 @@ func (a *App) DrillAt(item, store, snap string, at time.Time) *Job {
 			Isolation: core.Isolation{Network: "open", ProdWrite: "unknown"}, Range: it.Scope}
 		d.From.Where = s.Where()
 		t0 := time.Now()
-		err = a.drill(ctx, j, it, s, &d)
+		run, done := a.spare(ctx, a.path("work"))
+		err = done(a.drill(run, j, it, s, &d))
 		if d.Seconds.Total == 0 {
 			d.Seconds.Total = time.Since(t0).Seconds()
 		}
@@ -145,7 +146,7 @@ func (a *App) drill(ctx context.Context, j *Job, it core.Item, s core.Store, d *
 			d.Problems = append(d.Problems, core.Problem{Code: "cleanup"})
 		}
 	}()
-	if free, err := a.plat.FreeBytes(room); err != nil || free < size+size/10+logRoom(it)+256<<20 {
+	if free, err := a.plat.FreeBytes(room); err != nil || free < size+size/10+logRoom(it)+256<<20 || a.tight(room, size+size/10, false) {
 		return problem(core.ProbNoSpace)
 	}
 	t0 := time.Now()

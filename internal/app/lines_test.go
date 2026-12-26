@@ -205,6 +205,14 @@ func TestOddDatabasesAreSaid(t *testing.T) {
 	if c := w.cell(); r.Result != core.ResPartial || c.State == core.Proven || !strings.Contains(strings.Join(d.DB.Names, " "), "arch") {
 		t.Fatalf("견주지 못한 DB를 말하지 않는다: %s %+v", c.State, d.DB)
 	}
+	// 지우다가 끊긴 DB. 서버도 쓰지 못한다
+	w.pg.SQL("postgres", `create database gone template template0`)
+	w.pg.SQL("postgres", `update pg_database set datconnlimit=-2 where datname='gone'`)
+	r = w.backup()
+	d = w.drill()
+	if r.Result != core.ResPartial || d.Result != core.ResPartial || !strings.Contains(strings.Join(d.DB.Names, " "), "gone") {
+		t.Fatalf("지우다 만 DB 하나로 시험이 실패한다: %s %s %+v", r.Result, d.Result, d.Problems)
+	}
 	w.pg.SQL("postgres", `revoke connect on database shop from public`)
 	it, err := w.a.item(w.item)
 	must(t, err)

@@ -331,15 +331,20 @@ func (a *App) restoreDB(ctx context.Context, j *Job, it core.Item, store, snap, 
 	}
 	hidden, _ := a.prod("")
 	hidden = slices.DeleteFunc(hidden, func(p string) bool { return inside(into.Path(), p) })
+	ctx, done := a.spare(ctx) // 사람이 부탁한 되살리기는 멈추지 않는다. 도는 동안 변경 기록 받기도 끊지 않는다
 	t0 := time.Now()
 	a.step(j, "새 폴더에 되살립니다")
 	r, err := dbrescue.Restore(ctx, x, dbrescue.Spec{Host: drill.Host{Plat: a.plat, Programs: a.o.Programs}, Item: it.ID, Into: into, Truth: drill.Truths(all)[base.ID], Base: base, Log: log,
 		At: at, Bin: bin, Hidden: hidden, Say: func(t string) { a.step(j, t) }, Prog: a.progress(j, base.Bytes+log.Bytes)})
+	err = done(err)
 	out := Restored{Path: into.Path(), Snapshot: base.ID, AsOf: r.AsOf, Seconds: time.Since(t0).Seconds(), Missing: r.Missing, Notes: r.Notes, DB: &r.DB}
 	if err != nil {
 		return out, err
 	}
 	out.Start = r.HowToStart()
+	if a.tight(into.Path(), 0, false) {
+		out.Notes = append(out.Notes, "되살린 폴더가 운영 DB와 같은 디스크에 있고, 빈자리가 얼마 남지 않았습니다. 다 보고 나면 지우거나 다른 디스크로 옮기세요")
+	}
 	if out.OK, out.Text = r.Said(at); r.DB.Mismatch > 0 || !r.DB.SchemaEqual && r.DB.Mark == "exact" {
 		return out, errors.New("되살렸지만 " + out.Text)
 	}

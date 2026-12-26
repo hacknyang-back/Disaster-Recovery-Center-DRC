@@ -40,6 +40,9 @@ type table struct {
 
 // Fix 는 이 연결의 글 모양을 고정한다.
 func Fix(ctx context.Context, c *Conn) error {
+	if _, err := c.Rows(ctx, `select set_config(name,'0',false) from pg_settings where name in ('transaction_timeout','idle_session_timeout')`); err != nil { // 17부터 있는 것도 있다. 켜져 있으면 큰 표를 세다가 끊긴다
+		return err
+	}
 	return c.Exec(ctx, `set session statement_timeout=0; set lock_timeout='1s'; set idle_in_transaction_session_timeout=0; set search_path='pg_catalog';
  set row_security=off; set timezone='UTC'; set datestyle='ISO, YMD'; set intervalstyle='postgres'; set extra_float_digits=3; set bytea_output='hex'; set lc_monetary='C'; set jit=off`)
 }
@@ -200,7 +203,7 @@ func reason(state string) string {
 
 // Databases 는 접속할 수 있는 DB들이다. 본뜨는 틀(template)도 센다: 되살린 것이 같아야 하므로.
 func Databases(ctx context.Context, c *Conn) (out []string, err error) {
-	rows, err := c.Rows(ctx, `select datname from pg_database where datallowconn order by datname`)
+	rows, err := c.Rows(ctx, `select datname from pg_database where datallowconn and datconnlimit<>-2 order by datname`)
 	for _, r := range rows {
 		out = append(out, r[0])
 	}

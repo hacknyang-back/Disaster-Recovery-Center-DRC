@@ -30,11 +30,13 @@ func (a *App) Backup(item string) *Job {
 		}
 		r := core.Run{Target: a.Target().ID, Item: it.ID, Job: "backup", Store: s.ID, Start: a.now(), Scope: &it.Scope}
 		var there []engine.Snapshot
+		run, done := a.spare(ctx, a.path("work"), s.Path)
 		if it.Kind == "folder" {
-			there, err = a.backupFolder(ctx, j, it, s, &r)
+			there, err = a.backupFolder(run, j, it, s, &r)
 		} else {
-			there, err = a.backupDB(ctx, j, it, s, &r)
+			there, err = a.backupDB(run, j, it, s, &r)
 		}
+		err = done(err)
 		r.End = a.now()
 		if err != nil {
 			r.Problems = append([]core.Problem{{Code: problemCode(err)}}, r.Problems...)

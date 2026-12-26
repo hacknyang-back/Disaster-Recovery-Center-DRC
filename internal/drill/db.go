@@ -140,6 +140,9 @@ func DB(ctx context.Context, in io.Reader) (r DBResult) {
 	}
 
 	goal, asOf := pgroom.Goal{Name: l.Name}, l.At
+	if l.Name == "" { // 끊긴 줄의 끝. 이름표를 남길 수 없었으므로 시각으로 멈춘다
+		goal = pgroom.Goal{Time: l.At}
+	}
 	if !j.At.IsZero() && j.At.Before(l.At) {
 		goal, asOf = pgroom.Goal{Time: j.At}, j.At
 	}

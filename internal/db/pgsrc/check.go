@@ -128,11 +128,11 @@ func (s Source) Check(ctx context.Context) (in Info, out []Finding, err error) {
 	if in.Server.Libc, err = c.One(ctx, `select coalesce((select pg_collation_actual_version(oid) from pg_collation where collprovider='c' and pg_collation_actual_version(oid) is not null limit 1),'')`); err != nil {
 		return
 	}
-	shut, err := c.Rows(ctx, `select datname, quote_ident(datname), datallowconn::text from pg_database where datname<>'template0' and (not datallowconn or not has_database_privilege(oid,'connect')) order by 1`)
+	shut, err := c.Rows(ctx, `select datname, quote_ident(datname), datallowconn::text, (datconnlimit=-2)::text from pg_database where datname<>'template0' and (not datallowconn or datconnlimit=-2 or not has_database_privilege(oid,'connect')) order by 1`)
 	if err != nil {
 		return
 	}
-	if v, e := c.One(ctx, `select coalesce(sum(pg_database_size(oid)),0)::text from pg_database where has_database_privilege(oid,'connect')`); e == nil {
+	if v, e := c.One(ctx, `select coalesce(sum(pg_database_size(oid)),0)::text from pg_database where datconnlimit<>-2 and has_database_privilege(oid,'connect')`); e == nil {
 		in.Bytes, _ = strconv.ParseInt(v, 10, 64)
 	}
 	in.DataDir = get["data_directory"]
@@ -158,7 +158,10 @@ func (s Source) Check(ctx context.Context) (in Info, out []Finding, err error) {
 		}
 	}
 	for _, r := range shut {
-		if r[2] == "true" {
+		if r[3] == "true" {
+			in.Closed = append(in.Closed, r[0])
+			add("broken_db", "DB "+r[0]+"은(는) 지우다가 끊겨 쓸 수 없는 상태입니다. 그대로 두면 초록이 되지 않습니다", "DROP DATABASE "+r[1]+";", false)
+		} else if r[2] == "true" {
 			add("no_connect", "DB "+r[0]+"에 접속할 권한이 없습니다", "GRANT CONNECT ON DATABASE "+r[1]+" TO "+who+";", true)
 		} else {
 			in.Closed = append(in.Closed, r[0])
@@ -184,7 +187,10 @@ func (s Source) Check(ctx context.Context) (in Info, out []Finding, err error) {
 		add("sync_all", "synchronous_standby_names에 *가 있습니다. 노아가 멈추면 운영의 쓰기가 함께 멈춥니다. 복제본의 이름을 하나씩 적으세요", "", true)
 	}
 	if in.SlotKeep < 0 {
-		add("slot_no_limit", "노아가 오래 멈추면 운영 DB의 디스크에 변경 기록이 끝없이 쌓여 운영이 멈출 수 있습니다. 한도를 정해야 시작합니다(DB 디스크 빈자리의 절반쯤)", "ALTER SYSTEM SET max_slot_wal_keep_size = '10GB'; SELECT pg_reload_conf();", true)
+		add("slot_no_limit", "노아가 오래 멈추면 운영 DB의 디스크에 변경 기록이 끝없이 쌓여 운영이 멈출 수 있습니다. 한도를 정해야 시작합니다. DB 디스크 빈자리의 절반보다 작게 정하세요. 빈자리가 20GB보다 적으면 아래의 10GB도 줄여야 합니다", "ALTER SYSTEM SET max_slot_wal_keep_size = '10GB'; SELECT pg_reload_conf();", true)
+	}
+	if in.SlotKeep >= 0 && in.SlotKeep < 1024 {
+		add("slot_small", fmt.Sprintf("변경 기록을 붙들어 두는 한도가 %dMB입니다. 노아가 잠깐 멈추거나 쓰기가 몰리면 자주 끊깁니다", in.SlotKeep), "ALTER SYSTEM SET max_slot_wal_keep_size = '4GB'; SELECT pg_reload_conf();", false)
 	}
 	if get["full_page_writes"] == "off" || get["fsync"] == "off" {
 		add("unsafe_settings", "fsync나 full_page_writes가 꺼져 있습니다. 서버가 갑자기 꺼지면 DB가 깨질 수 있는 설정입니다", "", false)

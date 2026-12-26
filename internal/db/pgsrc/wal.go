@@ -5,8 +5,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -111,6 +113,8 @@ func (s Source) Receive(ctx context.Context, dir string) error {
 
 // Stamp 는 변경 기록에 이름표를 남기고, 받는 쪽이 거기까지 받을 때까지 기다린다. 여기까지는 우리 손에 있다.
 func (s Source) Stamp(ctx context.Context, name string, wait time.Duration) (h core.LogHead, err error) {
+	ctx, stop := context.WithTimeout(ctx, wait+30*time.Second) // 죽은 복제본을 기다리는 서버면 작업이 끝나지 않는다. 우리까지 붙잡히지 않는다
+	defer stop()
 	c, err := s.dial(ctx, home)
 	if err != nil {
 		return h, err
@@ -191,16 +195,118 @@ func (s Source) Linked(ctx context.Context, dir string, last, h core.LogHead) er
 		return err
 	}
 	defer os.RemoveAll(d)
-	find := &finder{want: []string{"RESTORE_POINT " + last.Name + "\n", "RESTORE_POINT " + h.Name + "\n"}}
-	r, err := proc.Run(ctx, proc.Cmd{Path: filepath.Join(s.BinDir, "pg_waldump"), Env: []string{"LC_ALL=C"}, Out: find,
-		Args: []string{"--path=" + d, "--timeline=" + tli, "--start=" + ((a - 1) &^ (1<<20 - 1)).String(), "--end=" + b.String(), "--rmgr=XLOG"}})
+	said := ""
+	for _, from := range ahead(d, a) {
+		find := &finder{want: []string{"RESTORE_POINT " + last.Name + "\n", "RESTORE_POINT " + h.Name + "\n"}}
+		r, err := proc.Run(ctx, proc.Cmd{Path: filepath.Join(s.BinDir, "pg_waldump"), Env: []string{"LC_ALL=C"}, Out: find,
+			Args: []string{"--path=" + d, "--timeline=" + tli, "--start=" + from.String(), "--end=" + b.String(), "--rmgr=XLOG"}})
+		if err != nil {
+			return err
+		}
+		if r.Code == 0 && find.all() {
+			return nil
+		}
+		said += string(r.Stderr)
+	}
+	return fmt.Errorf("%w\n전에 담은 곳에서 이어지지 않습니다. %.500s", ErrLogBroken, said)
+}
+
+// ahead 는 자리 l에서 끝난 이름표를 읽기 시작할 자리들이다. 앞의 것부터 해 보고, 이름표가 안 보이면 다음 것으로 한 번 더 읽는다.
+// 이름표가 조각이나 1MB의 경계에 걸쳐 있으면 경계부터 읽어서는 보이지 않는다. 그렇다고 늘 한 쪽 앞에서 읽을 수도 없다:
+// 조각을 다 채우기 전에 바꿨으면(pg_switch_wal) 앞 조각의 끝은 빈칸이고, pg_waldump는 빈칸에서 시작하지 못한다.
+func ahead(dir string, l pgsum.LSN) []pgsum.LSN {
+	edge, first := (l-1)&^(1<<20-1), pgsum.LSN(0)
+	list, _ := os.ReadDir(dir)
+	for _, e := range list { // 이름 순서이므로 첫 조각이 가장 앞이다
+		if i, err := e.Info(); err == nil && segment(e.Name()) && i.Size() > 0 {
+			hi, _ := strconv.ParseUint(e.Name()[8:16], 16, 32)
+			lo, _ := strconv.ParseUint(e.Name()[16:], 16, 32)
+			first = pgsum.LSN(hi<<32 + lo*uint64(i.Size()))
+			break
+		}
+	}
+	if edge < first+8192 {
+		return []pgsum.LSN{max(edge, first)}
+	}
+	return []pgsum.LSN{edge, edge - 8192}
+}
+
+// ErrNoLog 는 마지막으로 담은 뒤에 새로 끝난 작업이 없는 것이다.
+var ErrNoLog = errors.New("새로 담을 변경 기록이 없습니다")
+
+var commitLine = regexp.MustCompile(`lsn: ([0-9A-F]+/[0-9A-F]+), .*desc: COMMIT(?:_PREPARED \d+:)? (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)?) UTC`)
+
+// Tail 은 끊긴 줄에 받아 둔 것 가운데, 마지막으로 담은 끝(last) 뒤로 이어지는 마지막 작업까지를 찾는다. 서버가 없어도 된다.
+func (s Source) Tail(ctx context.Context, dir string, last core.LogHead) (h core.LogHead, err error) {
+	a, err := pgsum.ParseLSN(last.LSN)
+	if err != nil || last.Name == "" {
+		return h, ErrNoLog
+	}
+	d, tli, err := plain(dir)
 	if err != nil {
+		return h, err
+	}
+	defer os.RemoveAll(d)
+	read := func(from pgsum.LSN, rmgr string, out io.Writer) error { // 끝까지 읽으면 "더 없다"며 실패로 끝나는 것이 정상이다. 앞뒤가 다른 기록도 거기서 멈춘다
+		_, err := proc.Run(ctx, proc.Cmd{Path: filepath.Join(s.BinDir, "pg_waldump"), Env: []string{"LC_ALL=C", "TZ=UTC"}, Out: out,
+			Args: []string{"--path=" + d, "--timeline=" + tli, "--start=" + from.String(), "--rmgr=" + rmgr}})
 		return err
 	}
-	if r.Code != 0 || !find.all() {
-		return fmt.Errorf("%w\n전에 담은 곳에서 이어지지 않습니다. %.500s", ErrLogBroken, r.Stderr)
+	there := false
+	for _, from := range ahead(d, a) {
+		find := &finder{want: []string{"RESTORE_POINT " + last.Name + "\n"}}
+		if err = read(from, "XLOG", find); err != nil {
+			return h, err
+		}
+		if there = there || find.all(); there {
+			break
+		}
 	}
-	return nil
+	if !there {
+		return h, fmt.Errorf("%w\n마지막으로 담은 곳에서 이어지지 않습니다", ErrLogBroken)
+	}
+	done := &commits{}
+	if err = read(a, "Transaction", done); err != nil {
+		return h, err
+	}
+	if done.lsn == "" {
+		return h, ErrNoLog
+	}
+	h = last
+	// 되돌릴 때는 정한 시각 뒤에 끝난 작업을 봐야 멈춘다. 마지막 작업은 그 표지로 쓴다
+	h.Name, h.LSN, h.End, h.At = "", done.lsn, done.lsn, done.at.Add(-time.Millisecond).Truncate(time.Millisecond)
+	if !h.At.After(last.At) {
+		return h, ErrNoLog
+	}
+	return h, nil
+}
+
+// commits 는 흘러가는 pg_waldump의 글에서 마지막으로 끝난 작업만 외운다.
+type commits struct {
+	rest []byte
+	lsn  string
+	at   time.Time
+}
+
+func (c *commits) Write(p []byte) (int, error) {
+	b := append(c.rest, p...)
+	for {
+		l, rest, ok := bytes.Cut(b, []byte("\n"))
+		if !ok {
+			break
+		}
+		if b = rest; bytes.Contains(l, []byte("desc: COMMIT")) {
+			if m := commitLine.FindSubmatch(l); m != nil {
+				if t, err := time.Parse("2006-01-02 15:04:05.999999", string(m[2])); err == nil {
+					c.lsn, c.at = string(m[1]), t
+				}
+			}
+		}
+	}
+	if c.rest = slices.Clone(b); len(c.rest) > 1<<20 { // 작업 하나가 표를 아주 많이 지우면 줄이 길다. 앞부분에 필요한 것이 다 있다
+		c.rest = c.rest[:1<<20]
+	}
+	return len(p), nil
 }
 
 // finder 는 흘러가는 글에서 정해 둔 말이 모두 나왔는지만 본다. 바쁜 DB의 출력은 모으기에는 크다.
@@ -346,7 +452,7 @@ func Collect(wal, into string) (from string, err error) {
 		}
 	}
 	if from == "" || size < 1<<20 || size&(size-1) != 0 {
-		return "", errors.New("받아 둔 변경 기록이 없습니다")
+		return "", ErrNoLog
 	}
 	return from, Whole(into, from, uint64(size))
 }
