@@ -103,6 +103,38 @@ var tags = regexp.MustCompile(`<[^>]*>`)
 // text 는 종이에 보이는 글자뿐이다. 사람이 보는 것과 같다.
 func text(page string) string { return html.UnescapeString(tags.ReplaceAllString(page, " ")) }
 
+// block 은 종이의 명령 한 덩어리다.
+func block(t *testing.T, page, id string) string {
+	t.Helper()
+	m := regexp.MustCompile(`(?s)<pre class="sh" id="` + id + `">(.*?)</pre>`).FindStringSubmatch(page)
+	if m == nil {
+		t.Fatalf("종이에 %s 덩어리가 없다", id)
+	}
+	return html.UnescapeString(m[1])
+}
+
+// 종이의 줄이 저절로 꺾이면 어디까지가 한 줄인지 알 수 없다. 이음표 없이 꺾인 주소와 이름은 그대로 치면 안 된다.
+func narrow(t *testing.T, page string) {
+	t.Helper()
+	all := regexp.MustCompile(`(?s)<pre[^>]*>(.*?)</pre>`).FindAllStringSubmatch(page, -1)
+	if len(all) < 5 {
+		t.Fatalf("명령 덩어리가 %d개뿐이다", len(all))
+	}
+	for _, m := range all {
+		for _, l := range strings.Split(html.UnescapeString(m[1]), "\n") {
+			w := 0
+			for _, r := range l {
+				if w++; r > 0x1100 {
+					w++
+				}
+			}
+			if w > 92 && !strings.HasPrefix(l, "  --") {
+				t.Errorf("종이에서 꺾일 줄(%d칸): %s", w, l)
+			}
+		}
+	}
+}
+
 func TestPaperAloneIsEnough(t *testing.T) {
 	k := build(t)
 	d := t.TempDir()
@@ -147,6 +179,7 @@ func TestPaperAloneIsEnough(t *testing.T) {
 		t.Fatal(err)
 	}
 	k.home = t.TempDir()
+	narrow(t, string(page))
 	words := text(string(page))
 	line := regexp.MustCompile(`[12]줄[\s\x{a0}]+((?:[2-9a-z]{4}\s+){4}[2-9a-z])\s`)
 	var pw []string
@@ -191,10 +224,15 @@ func TestPaperAloneIsEnough(t *testing.T) {
 		_ = os.Mkdir(noah, 0o755)
 		b, _ := os.ReadFile(os.Getenv("DRC_TEST_KOPIA")) // 받는 줄은 인터넷이 있어야 해서 받아 둔 같은 파일로 대신한다
 		_ = os.WriteFile(filepath.Join(noah, "kopia"), b, 0o755)
-		_, cmds, _ := strings.Cut(words, "# 암호는 화면에 보이지 않게 넣습니다")
-		cmds, _, _ = strings.Cut(cmds, "5. 연락할 사람")
-		cmds = strings.Replace(cmds, "symlinks 번호", `symlinks "$(./kopia --config-file ~/noah/c snapshot list --all | grep -A1 /i_ | grep -o ' k[0-9a-f]\{32\}' | tail -1 | tr -d ' ')"`, 1)
-		cmds = strings.Replace(cmds, "# 끝나면", "cp -a ~/noah/restored ~/ok #", 1)
+		cmds := ""
+		for _, id := range []string{"keys", "open", "get"} {
+			cmds += block(t, string(page), id) + "\n"
+		}
+		m := regexp.MustCompile(`get 사본번호 (~/noah/1)<`).FindStringSubmatch(string(page))
+		if m == nil {
+			t.Fatal("폴더를 푸는 명령이 종이에 없다")
+		}
+		cmds += `get "$(k snapshot list --all | grep -A1 /i_ | grep -o ' k[0-9a-f]\{32\}' | tail -1 | tr -d ' ')" ` + m[1] + "\ncp -a ~/noah/1 ~/ok\n" + block(t, string(page), "end")
 		x := exec.Command("/bin/bash", "-euc", "cd ~/noah\n"+cmds)
 		x.Env = []string{"HOME=" + k.home, "PATH=/usr/bin:/bin"}
 		plain := ""

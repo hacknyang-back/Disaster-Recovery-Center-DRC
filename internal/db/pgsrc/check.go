@@ -67,11 +67,11 @@ func (s Source) dial(ctx context.Context, db string) (*pgsum.Conn, error) {
 }
 
 // 되살린 DB가 읽기 전용으로 켜지려면 원본보다 작으면 안 되는 설정이다.
-var needed = []string{"max_connections", "max_worker_processes", "max_wal_senders", "max_prepared_transactions", "max_locks_per_transaction"}
+var needed = []string{"max_connections", "max_worker_processes", "max_wal_senders", "max_prepared_transactions", "max_locks_per_transaction", "TimeZone"}
 
 func settings(ctx context.Context, c *pgsum.Conn) (map[string]string, error) {
 	out := map[string]string{}
-	rows, err := c.Rows(ctx, `select name, setting from pg_settings where name in ('`+strings.Join(needed, "','")+`')`)
+	rows, err := c.Rows(ctx, `select name, reset_val from pg_settings where name in ('`+strings.Join(needed, "','")+`')`)
 	for _, r := range rows {
 		out[r[0]] = r[1]
 	}

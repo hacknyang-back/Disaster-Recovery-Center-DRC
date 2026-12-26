@@ -9,6 +9,7 @@ import (
 	"html/template"
 	"math/big"
 	"os"
+	"path"
 	"slices"
 	"strings"
 	"time"
@@ -31,6 +32,8 @@ var paperPage = template.Must(template.New("paper").Funcs(template.FuncMap{
 	"four":  func(s string) string { return strings.Join(chunks(s, 4), " ") },
 	"add":   func(a, b int) int { return a + b },
 	"sh":    func(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }, // 종이의 명령을 그대로 쳐도 이름 속의 글자가 명령이 되지 않게
+	"dir":   func(s string) string { return strings.TrimSuffix(s, "/"+path.Base(s)) },
+	"base":  path.Base,
 	"last":  func(g []string) string { return g[len(g)-1] },
 	"front": func(g []string) []string { return g[:len(g)-1] },
 }).Parse(paperHTML))
