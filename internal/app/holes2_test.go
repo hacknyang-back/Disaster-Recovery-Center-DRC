@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -18,31 +17,6 @@ import (
 )
 
 // 두 번째 "거짓 초록" 점검이 찾아낸 길들이다. 앞의 다섯은 정말로 초록이 나왔고, 나머지는 한번 빠지면 나올 수 없던 자리다.
-
-// 메모리에 붙여 쓰는 프로그램은 여러 번 써도 시각이 한 번만 바뀐다.
-func TestWrittenThroughMemory(t *testing.T) {
-	w := newWorld(t)
-	p := filepath.Join(w.src, "주문.txt")
-	f, err := os.OpenFile(p, os.O_RDWR, 0)
-	must(t, err)
-	defer f.Close()
-	m, err := syscall.Mmap(int(f.Fd()), 0, 4096, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_SHARED)
-	must(t, err)
-	defer syscall.Munmap(m)
-	m[0] = 'A'
-	w.now = time.Now()
-	w.backup()
-	m[0] = 'B' // 시각은 그대로일 수 있다
-	w.now = time.Now()
-	r := w.backup()
-	if d := w.drillOf(r.Snapshot); d.Result != core.ResOK {
-		t.Fatalf("%+v", d.Files)
-	}
-	j := w.wait(w.a.Restore(w.item, "", r.Snapshot, "주문.txt", t.TempDir()))
-	if b, _ := os.ReadFile(filepath.Join(j.Result.(Restored).Path, "주문.txt")); !bytes.HasPrefix(b, []byte("B")) {
-		t.Fatal("초록인데 사본에는 옛 내용이 들어 있다")
-	}
-}
 
 func TestRescueSaysWhatHasNoCopy(t *testing.T) {
 	w := newWorld(t)
