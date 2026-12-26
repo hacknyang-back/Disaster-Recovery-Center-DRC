@@ -42,24 +42,25 @@ type App struct {
 	lock   net.Listener // 이 상태 폴더를 쓰는 일꾼은 하나뿐이다
 	ledger *core.Ledger
 
-	mu     sync.Mutex
-	target core.Target
-	evs    []core.Evidence
-	jobs   []*Job // 앞의 것이 지금 도는 것
-	done   []*Job
-	wake   chan struct{}
-	askTwo map[string][2]int // 종이 확인: 물어본 묶음
-	web    *webUI
-	quit   chan struct{}   // drc stop
-	life   context.Context // 일꾼이 켜져 있는 동안
-	die    context.CancelFunc
-	logs   sync.Mutex           // 변경 기록을 담거나 치우는 일은 한 번에 하나
-	recv   map[string]*receiver // DB마다 변경 기록 받기
-	heavy  int                  // 디스크를 많이 쓰는 일이 몇 개 도는지
-	fresh  map[string]core.Run  // 기록장에 아직 적지 않은 가장 새 변경 기록 사본
-	making sync.Mutex           // 보관할 곳을 만들거나 바꾸는 일은 한 번에 하나
-	tried  map[string]time.Time // 때가 돼서 스스로 백업한 마지막 때. 기록장에 못 적을 때만 본다
-	unsaid bool                 // 결과를 기록장에 쓰지 못한 적이 있다. 쓸 수 있을 때까지 아무것도 초록이 아니다
+	mu      sync.Mutex
+	target  core.Target
+	evs     []core.Evidence
+	jobs    []*Job // 앞의 것이 지금 도는 것
+	done    []*Job
+	wake    chan struct{}
+	askTwo  map[string][2]int // 종이 확인: 물어본 묶음
+	web     *webUI
+	quit    chan struct{}   // drc stop
+	life    context.Context // 일꾼이 켜져 있는 동안
+	die     context.CancelFunc
+	logStop func()               // 지금 도는 담기를 그만두게 한다. a.mu로 지킨다
+	logs    turn                 // 변경 기록을 담거나 치우는 일은 한 번에 하나
+	recv    map[string]*receiver // DB마다 변경 기록 받기
+	heavy   int                  // 디스크를 많이 쓰는 일이 몇 개 도는지
+	fresh   map[string]core.Run  // 기록장에 아직 적지 않은 가장 새 변경 기록 사본
+	making  sync.Mutex           // 보관할 곳을 만들거나 바꾸는 일은 한 번에 하나
+	tried   map[string]time.Time // 때가 돼서 스스로 백업한 마지막 때. 기록장에 못 적을 때만 본다
+	unsaid  bool                 // 결과를 기록장에 쓰지 못한 적이 있다. 쓸 수 있을 때까지 아무것도 초록이 아니다
 }
 
 // Job 은 사람이 시켰거나 일정이 시킨 일 하나다. 한 번에 하나씩만 돈다.
@@ -140,7 +141,7 @@ func Open(o Options) (*App, error) {
 	if err := os.MkdirAll(o.Dir, 0o700); err != nil {
 		return nil, err
 	}
-	a := &App{o: o, plat: local.New(filepath.Join(o.Dir, "secrets")), wake: make(chan struct{}, 1), quit: make(chan struct{}, 1), askTwo: map[string][2]int{}, recv: map[string]*receiver{}, fresh: map[string]core.Run{}}
+	a := &App{o: o, plat: local.New(filepath.Join(o.Dir, "secrets")), wake: make(chan struct{}, 1), quit: make(chan struct{}, 1), askTwo: map[string][2]int{}, recv: map[string]*receiver{}, fresh: map[string]core.Run{}, logs: make(turn, 1)}
 	a.life, a.die = context.WithCancel(context.Background())
 	a.eng = kopia.Engine{Path: o.Engine, TempDir: filepath.Join(o.Dir, "tmp")}
 	if ps := a.plat.CheckInstall(o.Dir); len(ps) > 0 {
@@ -552,80 +553,79 @@ func (a *App) RemoveItem(id string) error {
 
 // AddOffice 는 가까운 곳(다른 디스크, 외장 디스크, 공유 폴더)에 저장소를 만든다.
 func (a *App) AddOffice(ctx context.Context, path string) (id string, err error) {
-	return a.office(ctx, path, false)
+	id, _, err = a.office(ctx, path, false)
+	return
 }
 
-// MoveOffice 는 보관할 곳을 새 폴더로 바꾼다. 옛 폴더는 건드리지 않는다. 옛 저장소에서 되살려 본 것은 새 저장소의 증거가 되지 않는다.
-func (a *App) MoveOffice(ctx context.Context, path string) (id string, err error) {
+// MoveOffice 는 보관할 곳을 새 폴더로 바꾼다. note는 옛 곳에 마지막으로 담지 못한 것이 있을 때의 알림이다. 옛 폴더는 건드리지 않는다. 옛 저장소에서 되살려 본 것은 새 저장소의 증거가 되지 않는다.
+func (a *App) MoveOffice(ctx context.Context, path string) (id, note string, err error) {
 	return a.office(ctx, path, true)
 }
 
-func (a *App) office(ctx context.Context, path string, move bool) (id string, err error) {
+func (a *App) office(ctx context.Context, path string, move bool) (id, note string, err error) {
 	a.making.Lock() // 저장소 만들기는 오래 걸린다. 둘이 함께 만들면 나중 것이 먼저 것의 자료 암호를 덮는다
 	defer a.making.Unlock()
 	dst, err := real(path)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if st, err := os.Stat(filepath.Dir(dst)); err != nil || !st.IsDir() {
-		return "", fmt.Errorf("보관할 곳의 윗폴더가 없습니다: %s", filepath.Dir(dst))
+		return "", "", fmt.Errorf("보관할 곳의 윗폴더가 없습니다: %s", filepath.Dir(dst))
 	}
 	t := a.Target()
 	home, _ := real(a.o.Dir)
 	if inside(dst, "/drc") {
-		return "", errors.New("/drc는 노아가 시험 칸 안에서 쓰는 이름이라 되살려 볼 수 없습니다. 다른 이름의 폴더를 고르세요")
+		return "", "", errors.New("/drc는 노아가 시험 칸 안에서 쓰는 이름이라 되살려 볼 수 없습니다. 다른 이름의 폴더를 고르세요")
 	}
 	if inside(dst, home) || inside(home, dst) {
-		return "", errors.New("노아의 설정 폴더에는 보관할 수 없습니다")
+		return "", "", errors.New("노아의 설정 폴더에는 보관할 수 없습니다")
 	}
 	for _, it := range t.Items {
 		if it.Scope.Path != "" && (inside(dst, it.Scope.Path) || inside(it.Scope.Path, dst)) {
-			return "", errors.New("지킬 폴더 안에는 보관할 수 없습니다. 다른 디스크나 외장 디스크를 고르세요")
+			return "", "", errors.New("지킬 폴더 안에는 보관할 수 없습니다. 다른 디스크나 외장 디스크를 고르세요")
 		}
 	}
 	for _, s := range t.Stores {
 		if s.Kind == "folder" && (inside(dst, s.Path) || inside(s.Path, dst)) && move {
-			return "", errors.New("지금 쓰는 곳과 겹칩니다. 다른 폴더를 고르세요")
+			return "", "", errors.New("지금 쓰는 곳과 겹칩니다. 다른 폴더를 고르세요")
 		}
 		if s.Place == core.PlaceOffice && !move {
-			return "", errors.New("가까운 보관 장소는 하나입니다. 바꾸려면 보관하는 곳 화면이나 drc move를 쓰세요")
+			return "", "", errors.New("가까운 보관 장소는 하나입니다. 바꾸려면 보관하는 곳 화면이나 drc move를 쓰세요")
 		}
 	}
 	if _, err := a.plat.LoadSecret(passwordName); err != nil {
 		if !errors.Is(err, os.ErrNotExist) { // 읽지 못하는 것과 없는 것은 다르다. 있던 암호를 덮으면 전의 사본을 영영 못 연다
-			return "", fmt.Errorf("전에 만든 자료 암호가 있는데 읽지 못했습니다. 덮어쓰지 않았습니다: %w", err)
+			return "", "", fmt.Errorf("전에 만든 자료 암호가 있는데 읽지 못했습니다. 덮어쓰지 않았습니다: %w", err)
 		}
 		if err := a.plat.SaveSecret(passwordName, []byte(paper.NewPassword())); err != nil {
-			return "", err
+			return "", "", err
 		}
 	}
 	s := core.Store{ID: core.NewID("s"), Place: core.PlaceOffice, Kind: "folder", Path: dst}
 	sec, err := a.secrets(s)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if ents, err := os.ReadDir(dst); err == nil && len(ents) > 0 {
 		if _, err := os.Stat(filepath.Join(dst, "kopia.repository.f")); err != nil {
-			return "", errors.New("보관할 폴더가 비어 있지 않습니다. 새 폴더 이름을 적어 주세요")
+			return "", "", errors.New("보관할 폴더가 비어 있지 않습니다. 새 폴더 이름을 적어 주세요")
 		}
 	}
 	err = a.eng.Create(ctx, repoOf(s), sec)
 	if errors.Is(err, engine.ErrRepoExists) { // 우리 암호로 열리는 저장소면 이어 쓴다. 아니면 건드리지 않는다
 		x, oerr := a.eng.Open(ctx, repoOf(s), sec, engine.OpenOpts{ReadOnly: true})
 		if oerr != nil {
-			return "", errors.New("이 폴더에는 다른 백업이 들어 있습니다. 새 폴더를 고르세요")
+			return "", "", errors.New("이 폴더에는 다른 백업이 들어 있습니다. 새 폴더를 고르세요")
 		}
 		err = x.Close()
 	}
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	for _, it := range t.Items { // 옛 곳의 사본은 그대로 남는다. 지금까지의 변경 기록도 짝이 있는 그곳에 마지막으로 담는다
-		if move && it.DB != nil {
-			a.lastLog(ctx, it, 30*time.Second)
-		}
+	if move { // 옛 곳의 사본은 그대로 남는다. 지금까지의 변경 기록도 짝이 있는 그곳에 마지막으로 담는다
+		note = a.farewell(ctx, t, 30*time.Second)
 	}
-	return s.ID, a.change(func(t *core.Target) error {
+	return s.ID, note, a.change(func(t *core.Target) error {
 		for _, it := range t.Items { // 만드는 사이에 지킬 폴더가 더해졌을 수 있다
 			if it.Scope.Path != "" && (inside(dst, it.Scope.Path) || inside(it.Scope.Path, dst)) {
 				return errors.New("지킬 폴더 안에는 보관할 수 없습니다. 다른 디스크나 외장 디스크를 고르세요")

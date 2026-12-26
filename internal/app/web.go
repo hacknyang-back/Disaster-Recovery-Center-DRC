@@ -360,8 +360,8 @@ func (a *App) api() http.Handler {
 		if err := body(r, &q); err != nil {
 			return nil, err
 		}
-		id, err := a.MoveOffice(r.Context(), q.Path)
-		return map[string]string{"id": id}, err
+		id, note, err := a.MoveOffice(r.Context(), q.Path)
+		return map[string]string{"id": id, "note": note}, err
 	})
 	on("POST /api/records/reset", func(*http.Request) (any, error) {
 		at, err := a.ResetRecords()

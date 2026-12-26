@@ -339,7 +339,7 @@ func (s Source) Tail(ctx context.Context, dir string, last core.LogHead, sum str
 		if err = read(at, "Transaction", sure, "--limit=1"); err != nil {
 			return h, err
 		}
-		if len(sure.all) > 0 && sure.all[0].lsn == c.lsn && sure.all[0].at.Equal(c.at) {
+		if sure.first && sure.all[0].lsn == c.lsn && sure.all[0].at.Equal(c.at) {
 			end = c
 			break
 		}
@@ -361,10 +361,12 @@ type commit struct {
 	at  time.Time
 }
 
-// commits 는 흘러가는 pg_waldump의 글에서 마지막으로 끝난 작업 예순네 개만 외운다.
+// commits 는 흘러가는 pg_waldump의 글에서 마지막으로 끝난 작업 1024개만 외운다. first는 첫 줄이 바로 그런 작업이었는지다(이름 속에 흉내 낸 줄은 둘째 줄부터 나온다).
 type commits struct {
-	rest []byte
-	all  []commit
+	rest  []byte
+	all   []commit
+	lines int
+	first bool
 }
 
 func (c *commits) Write(p []byte) (int, error) {
@@ -374,12 +376,14 @@ func (c *commits) Write(p []byte) (int, error) {
 		if !ok {
 			break
 		}
+		c.lines++
 		if b = rest; bytes.Contains(l, []byte("desc: COMMIT")) {
 			if m := commitLine.FindSubmatch(l); m != nil {
 				if t, err := time.Parse("2006-01-02 15:04:05.999999", string(m[2])); err == nil {
-					if c.all = append(c.all, commit{string(m[1]), t}); len(c.all) > 64 {
+					if c.all = append(c.all, commit{string(m[1]), t}); len(c.all) > 1024 {
 						c.all = c.all[1:]
 					}
+					c.first = c.first || c.lines == 1
 				}
 			}
 		}

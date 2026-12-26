@@ -3,11 +3,13 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -122,6 +124,28 @@ func TestSuddenDB(t *testing.T) {
 	}
 	if weekly > 2 {
 		t.Errorf("주마다 비우는 표를 70일 동안 %d번 묻는다", weekly)
+	}
+	// 전에 두 번 비었다고, 가장 큰 표가 정말 빈 날을 놓치지 않는다
+	for name, days := range map[string][]int{"고르지 않게": {4, 15}, "날마다 비던 DB 전체": nil} {
+		var h []core.Run
+		for i := range 20 {
+			tabs := sums{"public.orders": 10000, "public.customers": 500}
+			if slices.Contains(days, i) {
+				tabs["public.orders"] = 0
+			}
+			if days == nil {
+				tabs = sums{"public.orders": int64(i%2) * 10000}
+			}
+			h = append(h, daySum(t, a, fmt.Sprint("h", i, name), nil, tabs))
+		}
+		last := sums{"public.orders": 0, "public.customers": 500}
+		if days == nil {
+			last = sums{"public.orders": 0}
+		}
+		daySum(t, a, "h"+name, nil, last)
+		if !a.suddenDB(h, load("h"+name)) {
+			t.Errorf("%s: 가장 큰 표가 비었는데 묻지 않는다", name)
+		}
 	}
 	// DB를 없앤 일은 한 번만 묻는다
 	two := core.Marks{Format: core.FormatMarks, Marks: []core.Mark{{Name: "x", DBs: []core.DBSum{{Name: "shop", Tables: []core.TableSum{{Name: "public.orders", Rows: 1000}}}, {Name: "old", Tables: []core.TableSum{{Name: "public.x", Rows: 5000}}}}}}}
@@ -282,7 +306,7 @@ func TestUselessLogGivesWay(t *testing.T) {
 	it, err := w.a.item(w.item)
 	must(t, err)
 	w.backup()
-	_, err = w.a.MoveOffice(ctx, filepath.Join(filepath.Dir(w.dst), "둘째"))
+	_, _, err = w.a.MoveOffice(ctx, filepath.Join(filepath.Dir(w.dst), "둘째"))
 	must(t, err)
 	for range 12 {
 		w.pg.SQL("shop", `insert into "로그"(m) values('w');;select pg_switch_wal()`)
@@ -324,9 +348,18 @@ func TestMoveDoesNotWaitForever(t *testing.T) {
 	must(t, err)
 	w.a.logs.Lock() // 5분마다 도는 담기가 멈춘 저장소를 기다리고 있다
 	t0 := time.Now()
-	w.a.lastLog(ctx, it, time.Second)
-	if d := time.Since(t0); d > 5*time.Second {
-		t.Errorf("%s 기다렸다", d)
+	w.a.logStop = w.a.logs.Unlock // 그만두라고 하면 놓는다
+	note := w.a.farewell(ctx, w.a.Target(), time.Second)
+	if d := time.Since(t0); d > 5*time.Second || !strings.Contains(note, it.Name) {
+		t.Errorf("%s 기다렸다. 못 담은 것을 말하지 않는다: %q", d, note)
+	}
+	w.a.logStop = nil
+	w.backup() // 뒤의 백업까지 막혀 있지 않다
+	w.a.logs.Lock()
+	c, stop := context.WithTimeout(ctx, time.Second)
+	defer stop()
+	if _, err := w.a.SaveLog(c, it); err == nil || time.Since(t0) > 5*time.Minute {
+		t.Errorf("그만두라고 해도 기다린다: %v", err)
 	}
 	w.a.logs.Unlock()
 }
@@ -338,7 +371,7 @@ func TestMoveSavesTheLogFirst(t *testing.T) {
 	w.log()
 	w.pg.SQL("shop", `insert into "주문"("손님","금액") values(1,1)`)
 	at := w.a.dbState(w.item).Last.At
-	_, err := w.a.MoveOffice(ctx, filepath.Join(filepath.Dir(w.dst), "둘째"))
+	_, _, err := w.a.MoveOffice(ctx, filepath.Join(filepath.Dir(w.dst), "둘째"))
 	must(t, err)
 	if now := w.a.dbState(w.item).Last.At; !now.After(at) {
 		t.Errorf("옮기기 전에 담지 않았다: %v", now)
