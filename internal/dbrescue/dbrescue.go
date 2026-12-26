@@ -99,6 +99,15 @@ func Restore(ctx context.Context, x engine.Session, s Spec) (r Result, err error
 	return r, nil
 }
 
+// Said 는 결과를 한 줄로 말한다. 부탁한 시각까지 가지 못했으면 거기까지의 내용이 모두 같아도 됐다고 하지 않는다.
+func (r Result) Said(at time.Time) (ok bool, text string) {
+	ok, text = core.DBText(r.DB, r.Rows, r.AsOf, r.Missing, r.Scope)
+	if !at.IsZero() && r.AsOf.Before(at) {
+		return false, "부탁한 시각(" + core.Stamp(at) + ")까지의 변경 기록이 저장소에 없습니다. 그보다 앞에서 멈췄습니다. " + text
+	}
+	return
+}
+
 // HowToStart 는 되살린 DB를 켜 보는 명령이다.
 func (r Result) HowToStart() string {
 	q := func(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }

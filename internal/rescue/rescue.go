@@ -277,7 +277,7 @@ func db(ctx context.Context, x engine.Session, into string, all []engine.Snapsho
 		return err
 	}
 	r.AsOf, r.Start = q.AsOf, q.HowToStart()
-	r.OK, r.Text = core.DBText(q.DB, q.Rows, q.AsOf, q.Missing, q.Scope)
+	r.OK, r.Text = q.Said(o.At)
 	return nil
 }
 

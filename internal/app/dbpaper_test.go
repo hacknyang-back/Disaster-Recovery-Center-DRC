@@ -50,6 +50,11 @@ func TestDBFromPaper(t *testing.T) {
 		t.Errorf("닿을 수 없는 시각인데 됐다고 한다: %+v", rs)
 	}
 
+	// 받아 둔 것보다 뒤의 시각을 부탁하면, 되는 데까지 살리되 됐다고 하지 않는다
+	if rs = w.rescueAt(time.Now().Add(time.Hour), w.pg.Bin); len(rs) != 1 || rs[0].OK || !strings.Contains(rs[0].Text, "그보다 앞에서 멈췄습니다") {
+		t.Errorf("부탁한 시각에 닿지 못했는데 됐다고 한다: %+v", rs)
+	}
+
 	// 노아 없이: 엔진으로 받은 두 폴더에 종이의 명령을 그대로 친다
 	home := t.TempDir()
 	x, _, err := w.a.open(ctx, "")

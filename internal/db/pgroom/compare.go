@@ -35,9 +35,14 @@ func (r *Room) Compare(ctx context.Context, c *pgsum.Conn, m core.Mark, out *cor
 	return true, rows, nil
 }
 
+// Dial 은 켜져 있는 DB 하나에 붙는다.
+func (r *Room) Dial(ctx context.Context, db string) (*pgsum.Conn, error) {
+	return pgsum.Dial(ctx, pgsum.Addr{Host: r.run, Port: 5432, User: r.Srv.Admin, DB: db})
+}
+
 // Sum 은 켜져 있는 DB 하나의 표를 모두 읽는다.
 func (r *Room) Sum(ctx context.Context, db string) (core.DBSum, error) {
-	c, err := pgsum.Dial(ctx, pgsum.Addr{Host: r.run, Port: 5432, User: r.Srv.Admin, DB: db})
+	c, err := r.Dial(ctx, db)
 	if err != nil {
 		return core.DBSum{}, err
 	}

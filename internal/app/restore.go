@@ -340,7 +340,7 @@ func (a *App) restoreDB(ctx context.Context, j *Job, it core.Item, store, snap, 
 		return out, err
 	}
 	out.Start = r.HowToStart()
-	if out.OK, out.Text = core.DBText(r.DB, r.Rows, r.AsOf, r.Missing, r.Scope); r.DB.Mismatch > 0 || !r.DB.SchemaEqual && r.DB.Mark == "exact" {
+	if out.OK, out.Text = r.Said(at); r.DB.Mismatch > 0 || !r.DB.SchemaEqual && r.DB.Mark == "exact" {
 		return out, errors.New("되살렸지만 " + out.Text)
 	}
 	return out, nil
