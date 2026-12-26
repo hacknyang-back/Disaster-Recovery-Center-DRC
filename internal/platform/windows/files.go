@@ -4,6 +4,7 @@ package windows
 
 import (
 	"context"
+	"errors"
 	"io/fs"
 	"path/filepath"
 	"strings"
@@ -21,6 +22,37 @@ func raw(p string) string {
 		return `\\?\UNC\` + p[2:]
 	}
 	return `\\?\` + p
+}
+
+// finalPath 는 링크와 정션과 짧은 이름을 모두 푼 진짜 경로다. Go의 EvalSymlinks는 정션을 풀지 않아 Windows에게 직접 묻는다.
+func finalPath(p string) (string, error) {
+	n, err := win.UTF16PtrFromString(raw(filepath.Clean(p)))
+	if err != nil {
+		return "", err
+	}
+	h, err := win.CreateFile(n, 0, win.FILE_SHARE_READ|win.FILE_SHARE_WRITE|win.FILE_SHARE_DELETE, nil, win.OPEN_EXISTING, win.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		return "", &fs.PathError{Op: "open", Path: p, Err: err}
+	}
+	defer win.CloseHandle(h)
+	b := make([]uint16, win.MAX_LONG_PATH)
+	k, err := win.GetFinalPathNameByHandle(h, &b[0], uint32(len(b)), 0)
+	if err != nil || int(k) >= len(b) {
+		return "", &fs.PathError{Op: "final path", Path: p, Err: errors.Join(err, errors.New("진짜 경로를 알 수 없습니다"))}
+	}
+	s := win.UTF16ToString(b[:k])
+	if u, ok := strings.CutPrefix(s, `\\?\UNC\`); ok {
+		return `\\` + u, nil
+	}
+	return strings.TrimPrefix(s, `\\?\`), nil
+}
+
+// Final 은 진짜 경로다. 알 수 없으면 적은 그대로 준다.
+func Final(p string) string {
+	if q, err := finalPath(p); err == nil {
+		return q
+	}
+	return filepath.Clean(p)
 }
 
 func (Windows) FreeBytes(path string) (int64, error) {

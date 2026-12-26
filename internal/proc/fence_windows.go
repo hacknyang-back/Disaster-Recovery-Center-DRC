@@ -23,7 +23,10 @@ var (
 	errFenceNotOnDisk = errors.New("울타리를 적을 수 없습니다")
 )
 
-const writeRestricted = 0x8 // 쓰기만 두 번 확인한다. 읽기는 그대로다
+const (
+	writeRestricted = 0x8 // 쓰기만 두 번 확인한다. 읽기는 그대로다
+	isAppContainer  = 29  // TokenIsAppContainer
+)
 
 // fence 는 여기서 켤 프로그램이 적어 준 곳에만 쓰게 한다. 관리자나 시스템 계정이어도 다른 폴더에는 쓰지 못한다. 두 가지를 겹친다.
 //  1. 쓰기 제한 토큰: 이번 한 번만 쓰는 이름(SID)을 만들어 그 폴더에만 허락하고, 토큰에 "쓰려면 이 이름으로도 허락돼야 한다"고 적는다.
@@ -33,6 +36,10 @@ const writeRestricted = 0x8 // 쓰기만 두 번 확인한다. 읽기는 그대�
 // 되살린 폴더에는 "낮음" 표시와 이번 이름이 남는다. 되살리기를 끝낸 쪽이 폴더의 권한을 새로 적으면서 지운다.
 // FAT, exFAT처럼 권한이 없는 디스크에서는 막아 주지 못한다. 그 디스크 안에서는 사본 속 이름을 먼저 확인하는 것만 남는다.
 func fence(write []string) error {
+	var caged, got uint32
+	if windows.GetTokenInformation(windows.GetCurrentProcessToken(), isAppContainer, (*byte)(unsafe.Pointer(&caged)), 4, &got) == nil && caged == 1 {
+		return ErrNoFence // 우리가 이미 시험 칸 안이다. 칸이 더 좁은 울타리라서(시험 폴더 말고는 못 쓴다) 또 치지 않는다
+	}
 	var r [16]byte
 	if _, err := rand.Read(r[:]); err != nil {
 		return err

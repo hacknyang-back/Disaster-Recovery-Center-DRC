@@ -1,34 +1,42 @@
 //go:build windows
 
-// Package windows 는 운영체제 약속의 Windows 쪽이다. 0.3에서 Windows 자리가 채운다.
-// 아직 안 되는 것은 ErrNotYet으로 답한다. 된 척하지 않는다.
+// Package windows 는 운영체제 약속의 Windows 쪽이다. 못 하는 것을 된 척하지 않는다: 떼어 놓지 못하면 ErrNoIsolation이고,
+// 한 순간을 붙잡지 못하면 ErrNoFreeze다. 화면에는 "모름"이나 "못 읽음"으로 나온다.
 package windows
 
 import (
 	"context"
-	"net"
 	"os"
 	"runtime"
+	"unsafe"
+
+	win "golang.org/x/sys/windows"
 
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/platform"
-	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/proc"
 )
 
-type Windows struct{ Secrets string }
+type Windows struct {
+	Secrets     string // 비밀을 두는 폴더
+	noIsolation bool
+}
+
+// WithoutIsolation 은 시험에서만 쓴다. 격리를 끄면 정말 시작하지 않는지 보려고 일부러 끈다.
+func WithoutIsolation(w Windows) Windows { w.noIsolation = true; return w }
 
 func (Windows) Describe() platform.HostInfo {
-	n, _ := os.Hostname()
-	return platform.HostInfo{OS: "windows", Name: n, CPUs: runtime.NumCPU()}
+	h := platform.HostInfo{OS: "windows", CPUs: runtime.NumCPU()}
+	h.Name, _ = os.Hostname()
+	m := struct {
+		length, load              uint32
+		total, avail              uint64
+		pageTotal, pageAvail      uint64
+		virtTotal, virtAvail, ext uint64
+	}{length: 64}
+	if r, _, _ := win.NewLazySystemDLL("kernel32.dll").NewProc("GlobalMemoryStatusEx").Call(uintptr(unsafe.Pointer(&m))); r != 0 {
+		h.MemoryMB = int64(m.total >> 20)
+	}
+	return h
 }
-func (Windows) CheckInstall(string) []platform.Problem {
-	return []platform.Problem{{Code: "not_yet", Text: "Windows의 폴더 권한 확인은 0.3에서 만듭니다"}}
-}
-func (Windows) SaveSecret(string, []byte) error               { return platform.ErrNotYet }
-func (Windows) LoadSecret(string) ([]byte, error)             { return nil, platform.ErrNotYet }
-func (Windows) DeleteSecret(string) error                     { return platform.ErrNotYet }
+
+// LiveDBPaths 는 켜진 DB를 찾지 않는다. DB의 폴더는 모양으로 거른다(internal/manifest). Windows의 DB 백업은 0.3에 없다.
 func (Windows) LiveDBPaths(context.Context) []platform.DBPath { return nil }
-func (Windows) Sandbox(context.Context, platform.SandboxSpec) (proc.Result, error) {
-	return proc.Result{Code: -1}, platform.ErrNoIsolation
-}
-func (Windows) ListenLocal(string) (net.Listener, error)            { return nil, platform.ErrNotYet }
-func (Windows) DialLocal(context.Context, string) (net.Conn, error) { return nil, platform.ErrNotYet }

@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unsafe"
@@ -25,8 +26,9 @@ import (
 
 // VSS는 Windows가 디스크의 한 순간을 읽기 전용으로 붙잡아 주는 기능이다. 다른 프로그램이 잠가 둔 파일도, 쓰고 있는 파일도 그 순간의 모습으로 읽힌다.
 //
-// 사본은 "남지 않는" 종류로만 만든다. 만든 프로그램이 끝나면 어떻게 끝났든 Windows가 지운다. 지우는 일을 잊거나, 도중에 죽어서
-// 디스크에 사본이 쌓이는 일이 없다. COM을 부르는 일은 따로 켠 우리 자식이 한다. 거기서 탈이 나도 서비스는 죽지 않는다.
+// 사본은 "남지 않는" 종류로만 만든다. COM을 부르는 일은 따로 켠 우리 자식이 한다. 거기서 탈이 나도 서비스는 죽지 않는다.
+// 자식은 우리와 이어진 관이 닫히면 사본을 지우고 끝난다. 그래서 서비스가 강제로 죽어도 사본은 곧 사라진다. 자식을 우리와 한 묶음(Job)에 두면
+// 함께 죽어 지울 틈이 없으므로 묶음 밖에서 켠다. 자식까지 강제로 죽으면 바로는 사라지지 않는다. 그때는 Windows가 나중에 치운다(시험에서 드러났다).
 
 const holdName = "noah-vss-hold" // 사본을 붙들고 있는 자식으로 켜졌다는 표시
 
@@ -91,26 +93,20 @@ func (Windows) Freeze(ctx context.Context, path string) (platform.Frozen, error)
 	if err != nil {
 		return none, err
 	}
-	x := exec.CommandContext(ctx, self, holdName, guid)
-	root, _ := win.GetSystemWindowsDirectory()
-	x.Env, x.Dir = []string{"SystemRoot=" + root, "windir=" + root}, root
-	x.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: win.CREATE_NO_WINDOW}
-	x.WaitDelay = 20 * time.Second
-	in, err := x.StdinPipe()
-	if err != nil {
-		return none, err
+	x, in, out, err := holder(self, guid, win.CREATE_BREAKAWAY_FROM_JOB)
+	if errors.Is(err, win.ERROR_ACCESS_DENIED) { // 우리를 켠 쪽이 묶음 밖으로 나가는 것을 막아 두었다
+		x, in, out, err = holder(self, guid, 0)
 	}
-	out, err := x.StdoutPipe()
 	if err != nil {
-		return none, err
-	}
-	if err := x.Start(); err != nil {
 		return none, fmt.Errorf("%w: %v", ErrNoFreeze, err)
 	}
-	stop := func() error {
-		_ = in.Close()
+	once := sync.OnceValue(func() error {
+		_ = in.Close() // 자식이 사본을 지우고 스스로 끝난다. 죽이지 않는다: 죽이면 사본이 한동안 남는다
 		return x.Wait()
-	}
+	})
+	stop := func() error { return once() }
+	quit := context.AfterFunc(ctx, func() { _ = in.Close() })
+	defer quit()
 	line, _ := bufio.NewReader(io.LimitReader(out, 4096)).ReadString('\n')
 	dev := strings.TrimSpace(line)
 	if !shadowDev.MatchString(dev) {
@@ -129,6 +125,22 @@ func (Windows) Freeze(ctx context.Context, path string) (platform.Frozen, error)
 		return none, fmt.Errorf("%w: 붙잡은 사본에서 폴더가 보이지 않습니다", ErrNoFreeze)
 	}
 	return platform.Frozen{Path: at, Exact: true, Release: stop}, nil
+}
+
+func holder(self, guid string, more uint32) (*exec.Cmd, io.WriteCloser, io.Reader, error) {
+	x := exec.Command(self, holdName, guid)
+	root, _ := win.GetSystemWindowsDirectory()
+	x.Env, x.Dir = []string{"SystemRoot=" + root, "windir=" + root}, root
+	x.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: win.CREATE_NO_WINDOW | more}
+	in, err := x.StdinPipe()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	out, err := x.StdoutPipe()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return x, in, out, x.Start()
 }
 
 // 여기부터 VSS의 COM 호출이다. 순서와 자리 번호는 Windows SDK의 vsbackup.h에 있는 IVssBackupComponents의 차례다.

@@ -55,7 +55,7 @@ type change struct {
 // windowsMay 는 Windows 자리가 공통에서 손대도 되는 것이다(0.3에서 정했다. docs/windows/REQUESTS.md). 이 밖의 공통 파일은 부탁만 한다.
 //  1. 새로 만드는 *_windows.go와 *_windows_test.go, 그리고 그 때문에 바뀌는 *_other.go의 빌드 태그 줄
 //  2. third_party/engine.json
-//  3. internal/engine/kopia/kopia.go. 사본 속 이름을 보는 곳 한 군데다. 그 밖의 줄이 바뀌면 막는다
+//  3. internal/engine/kopia의 사본 속 이름 확인: 새 파일 names.go와, kopia.go에서 그것을 부르는 두 줄(nameLines). 그 밖의 줄이 바뀌면 막는다
 //  4. .github/workflows/windows.yml
 //  5. 이 규칙 자신(tools/check_paths/)과 ROADMAP.md의 0.3 칸
 func windowsMay(p string, c change) bool {
@@ -68,11 +68,21 @@ func windowsMay(p string, c change) bool {
 	case strings.HasSuffix(base, "_other.go") || strings.HasSuffix(base, "_other_test.go"):
 		return only(func(l string) bool { return strings.HasPrefix(l, "//go:build ") })
 	case p == "internal/engine/kopia/kopia.go":
-		return only(func(l string) bool { return strings.Contains(l, "badHere(") || strings.TrimSpace(l) == "" || strings.Contains(l, "n.bad = n.now") })
+		return only(func(l string) bool { return slices.Contains(nameLines, strings.TrimSpace(l)) })
+	case p == "internal/engine/kopia/names.go" || p == "internal/engine/kopia/names_rule_test.go":
+		return c.added
 	case p == "ROADMAP.md":
 		return only(func(l string) bool { return strings.Contains(l, "0.3") || strings.TrimSpace(l) == "" })
 	}
 	return p == "third_party/engine.json" || p == ".github/workflows/windows.yml" || strings.HasPrefix(p, "tools/check_paths/")
+}
+
+// nameLines 는 kopia.go에서 바꿔도 되는 두 줄의 앞과 뒤다.
+var nameLines = []string{
+	`key := func(s string) (k [16]byte) { h := sha256.Sum256([]byte(s)); copy(k[:], h[:]); return }`,
+	`key := func(s string) (k [16]byte) { h := sha256.Sum256([]byte(foldHere(s))); copy(k[:], h[:]); return }`,
+	`if !ok || name == "" || path.Clean(name) != name || !filepath.IsLocal(filepath.FromSlash(name)) || twice || up != "." && !n.seen[key(up)] {`,
+	`if !ok || name == "" || path.Clean(name) != name || !filepath.IsLocal(filepath.FromSlash(name)) || twice || up != "." && !n.seen[key(up)] || badHere(name) {`,
 }
 
 // changeOf 는 기준과 견줘 그 파일의 바뀐 줄을 읽는다.

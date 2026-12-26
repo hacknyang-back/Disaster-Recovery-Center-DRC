@@ -2,6 +2,7 @@ package kopia_test
 
 import (
 	"bufio"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/engine"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/engine/kopia"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/platform/windows"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/proc"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/packaging/windows/answer"
 )
 
@@ -106,8 +108,41 @@ func TestEngineReadsOurShadow(t *testing.T) {
 	}
 }
 
-// 붙잡고 있던 프로그램이 강제로 죽어도 사본이 디스크에 남지 않는다.
-func TestShadowDiesWithUs(t *testing.T) {
+// 서비스가 강제로 죽어도 사본이 곧 사라진다. 이 시험은 자기를 한 번 더 켜서, 붙잡은 채로 그것을 죽인다.
+func TestShadowGoesWhenServiceIsKilled(t *testing.T) {
+	if d := os.Getenv("DRC_FREEZE_AND_WAIT"); d != "" {
+		if _, err := proc.Run(t.Context(), proc.Cmd{Path: filepath.Join(os.Getenv("SystemRoot"), "System32", "hostname.exe")}); err != nil { // 서비스처럼 작업 묶음에 든다
+			t.Fatal(err)
+		}
+		f, err := windows.Windows{}.Freeze(t.Context(), d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = os.Stdout.WriteString("AT " + f.Path + "\n")
+		select {}
+	}
+	needAdmin(t)
+	me, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	x := exec.Command(me, "-test.run=^TestShadowGoesWhenServiceIsKilled$")
+	x.Env = append(os.Environ(), "DRC_FREEZE_AND_WAIT="+t.TempDir())
+	out, _ := x.StdoutPipe()
+	if err := x.Start(); err != nil {
+		t.Fatal(err)
+	}
+	at := firstAt(t, out)
+	_ = x.Process.Kill()
+	_, _ = x.Process.Wait()
+	goneWithin(t, at, time.Minute)
+}
+
+// 붙들고 있던 자식까지 강제로 죽었을 때 Windows가 언제 치우는지 잰다. 오래 걸려 따로 켠다.
+func TestShadowGoesWhenHolderIsKilled(t *testing.T) {
+	if os.Getenv("DRC_TEST_SLOW") != "1" {
+		t.Skip("NOT RUN: 오래 걸려 따로 돌린다(DRC_TEST_SLOW=1)")
+	}
 	needAdmin(t)
 	vol, err := exec.Command("mountvol", filepath.VolumeName(t.TempDir())+`\`, "/L").Output()
 	if err != nil {
@@ -131,11 +166,31 @@ func TestShadowDiesWithUs(t *testing.T) {
 	}
 	_ = x.Process.Kill()
 	_ = x.Wait()
-	for range 60 {
+	goneWithin(t, at, 20*time.Minute)
+}
+
+func firstAt(t *testing.T, r io.Reader) string {
+	s := bufio.NewScanner(r)
+	for s.Scan() {
+		if at, ok := strings.CutPrefix(s.Text(), "AT "); ok {
+			if _, err := os.Lstat(at); err != nil {
+				t.Fatal("붙잡은 사본이 보이지 않는다: ", err)
+			}
+			return at
+		}
+		t.Log(s.Text())
+	}
+	t.Fatal("붙잡지 못했다")
+	return ""
+}
+
+func goneWithin(t *testing.T, at string, d time.Duration) {
+	t.Helper()
+	for t0 := time.Now(); time.Since(t0) < d; time.Sleep(time.Second) {
 		if _, err := os.Lstat(at); err != nil {
+			t.Logf("%v 뒤에 사라졌다", time.Since(t0).Round(time.Second))
 			return
 		}
-		time.Sleep(time.Second)
 	}
-	t.Fatal("사본이 남았다: ", at)
+	t.Fatalf("%v가 지나도 남아 있다: %s", d, at)
 }

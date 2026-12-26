@@ -1,7 +1,9 @@
 package proc
 
 import (
+	"bytes"
 	"errors"
+	"io"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -42,7 +44,63 @@ func group(x *exec.Cmd) {
 				x.Args[i] = "--no-use-credential-manager"
 			}
 		}
+		x.Stderr = &plainer{to: x.Stderr}
 	}
+}
+
+// same 은 Windows의 오류 번호와, 같은 일을 리눅스에서 부르는 말이다. 엔진의 말을 가르는 곳(internal/engine/kopia)은 리눅스의 말만 안다.
+var same = []struct {
+	no   syscall.Errno
+	word string
+}{
+	{windows.ERROR_DISK_FULL, "no space left on device"}, {windows.ERROR_HANDLE_DISK_FULL, "no space left on device"}, {1295, "disk quota exceeded"},
+	{windows.ERROR_ACCESS_DENIED, "permission denied"}, {windows.ERROR_WRITE_PROTECT, "read-only"},
+	{windows.WSAECONNREFUSED, "connection refused"}, {windows.WSAETIMEDOUT, "i/o timeout"}, {windows.WSAENETUNREACH, "network is unreachable"},
+	{windows.WSAEHOSTUNREACH, "no route to host"}, {windows.WSAECONNRESET, "connection reset"}, {windows.WSAHOST_NOT_FOUND, "no such host"},
+	// 디스크가 뽑혔거나 공유 폴더에 닿지 못한다
+	{windows.ERROR_NOT_READY, gone}, {windows.ERROR_BAD_NETPATH, gone}, {windows.ERROR_BAD_NET_NAME, gone}, {windows.ERROR_NETNAME_DELETED, gone}, {windows.ERROR_DEV_NOT_EXIST, gone},
+	{windows.ERROR_NO_SUCH_DEVICE, gone}, {windows.ERROR_DEVICE_NOT_CONNECTED, gone}, {windows.ERROR_DEVICE_REMOVED, gone}, {windows.ERROR_FILE_INVALID, gone}, {windows.ERROR_NETWORK_UNREACHABLE, gone},
+	{windows.ERROR_BAD_NETPATH, gone}, {windows.ERROR_NO_NET_OR_BAD_PATH, gone}, {windows.ERROR_UNEXP_NET_ERR, gone}, {windows.ERROR_SEM_TIMEOUT, gone}, {windows.ERROR_LOGON_FAILURE, "permission denied"},
+}
+
+const gone = "cannot access storage path"
+
+// words 는 이 PC의 말로 된 오류 문장이다. 한국어 Windows에서는 한국어로 나오므로, 문장을 적어 두지 않고 번호로 물어 만든다. 엔진도 Go라서 똑같이 묻는다.
+var words = sync.OnceValue(func() map[string]string {
+	m := map[string]string{}
+	for _, s := range same {
+		if t := s.no.Error(); len(t) > 8 {
+			m[t] = s.word
+		}
+	}
+	return m
+})
+
+// plainer 는 엔진이 한 말은 그대로 두고, 아는 Windows 오류가 있으면 그 줄 뒤에 같은 뜻의 말을 덧붙인다.
+type plainer struct {
+	to   io.Writer
+	last []byte
+}
+
+func (p *plainer) Write(b []byte) (int, error) {
+	if _, err := p.to.Write(b); err != nil {
+		return 0, err
+	}
+	p.last = append(p.last, b...)
+	i := bytes.LastIndexByte(p.last, '\n')
+	if i < 0 && len(p.last) < 64<<10 {
+		return len(b), nil
+	}
+	text := string(p.last[:i+1])
+	p.last = append(p.last[:0], p.last[i+1:]...)
+	for t, w := range words() {
+		if strings.Contains(text, t) {
+			if _, err := io.WriteString(p.to, "("+w+")\n"); err != nil {
+				return 0, err
+			}
+		}
+	}
+	return len(b), nil
 }
 
 // needed 는 Windows의 프로그램이 켜지는 데 꼭 있어야 하는 값이다. 사람의 폴더는 가리키지 않고, 적어 준 HOME과 TMPDIR 안에 머물게 한다.

@@ -491,10 +491,10 @@ func (n *names) line() {
 	n.have = false
 	rel, ok := strings.CutPrefix(n.now, n.prefix)
 	name, dir := strings.CutSuffix(rel, "/")
-	key := func(s string) (k [16]byte) { h := sha256.Sum256([]byte(s)); copy(k[:], h[:]); return }
+	key := func(s string) (k [16]byte) { h := sha256.Sum256([]byte(foldHere(s))); copy(k[:], h[:]); return }
 	up := path.Dir(name)
 	_, twice := n.seen[key(name)]
-	if !ok || name == "" || path.Clean(name) != name || !filepath.IsLocal(filepath.FromSlash(name)) || twice || up != "." && !n.seen[key(up)] {
+	if !ok || name == "" || path.Clean(name) != name || !filepath.IsLocal(filepath.FromSlash(name)) || twice || up != "." && !n.seen[key(up)] || badHere(name) {
 		n.bad = n.now
 		return
 	}

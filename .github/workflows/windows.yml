@@ -67,7 +67,19 @@ jobs:
           $code = $LASTEXITCODE
           go run ./packaging/windows/report "$env:RUNNER_TEMP\test.json"
           exit $code
-      - name: VSS와 엔진을 자세히
-        if: always()
-        env: { DRC_TEST_ADMIN: "1" }
-        run: go test -count=1 -v -run "Shadow" ./internal/engine/kopia
+
+  shadow:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    defaults:
+      run: { shell: pwsh }
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: { go-version: "1.27.5", cache: false }
+      - run: ./packaging/windows/engine.ps1 -Into "$env:RUNNER_TEMP\k"
+      - name: VSS를 자세히
+        env: { DRC_TEST_ADMIN: "1", DRC_TEST_SLOW: "1" }
+        run: go test -count=1 -timeout 35m -v -run "Shadow" ./internal/engine/kopia
