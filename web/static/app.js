@@ -42,7 +42,6 @@ function button(text, run, cls = '') {
 const out = h('div', { 'aria-live': 'polite' });
 const tell = (...n) => { out.replaceChildren(...n); if (n.length) out.scrollIntoView({ block: 'nearest' }); };
 const fail = (title, e) => tell(HN.result({ status: 'failed', title, reason: plain(e.message + (e.detail ? ` (자세히: ${String(e.detail).slice(0, 600)})` : '')) }));
-/** 확인된 것만 초록으로 알린다. 일부만 되었거나 원본과 다르면 노랑이다 */
 /** 모두 같을 때만 초록, 다르면 빨강, 나머지는 노랑 */
 const told = (res, title, text) => tell(HN.result(res === 'ok' ? { status: 'success', title, observed: text } : { status: res === 'mismatch' ? 'failed' : 'unverified', title, reason: text }));
 const good = (title, observed) => tell(HN.result({ status: 'success', title, observed }));

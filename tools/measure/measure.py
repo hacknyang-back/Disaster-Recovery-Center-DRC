@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """큰 자료로 백업 → 되살려 보고 비교 → 되살리기를 재고, 자료를 지운다. 자료는 압축되지 않는 무작위 값이다.
-쓰는 법: python3 -I tools/measure/measure.py <drc가 있는 폴더> <일할 빈 폴더> many|big"""
+쓰는 법: python3 -I tools/measure/measure.py <drc가 있는 폴더> <일할 빈 폴더> many|big [fresh]"""
 import json, os, random, shutil, subprocess, sys, time
 from pathlib import Path
 
@@ -41,6 +41,7 @@ try:
     size = sum(p.stat().st_size for p in src.rglob('*') if p.is_file()); os.sync()
     res = {'종류': kind, '파일': n, '크기_MB': round(size / 1e6), 'CPU': os.cpu_count(), '메모리_MB': os.sysconf('SC_PHYS_PAGES') * os.sysconf('SC_PAGE_SIZE') >> 20}
     run('add', src); run('keep', work / 'disk')
+    if 'fresh' not in sys.argv: time.sleep(660)  # 노아는 지난 백업 앞 10분 안에 쓴 파일을 한 번 더 읽는다. 보통의 자료는 그보다 오래됐다. 갓 만든 자료로 재려면 끝에 fresh
     for name, cmd in (('첫 백업', 'backup'), ('두 번째 백업(바뀐 것 없음)', 'backup'), ('되살려 보고 비교', 'drill')):
         s, m, out = run(cmd); res[name] = {'초': s, '메모리_MB': m}
     if '되살려 봤음' not in out: sys.exit('초록이 아니다:\n' + out)
