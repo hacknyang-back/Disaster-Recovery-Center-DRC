@@ -47,7 +47,7 @@ const told = (res, title, text) => tell(HN.result(res === 'ok' ? { status: 'succ
 const good = (title, observed) => tell(HN.result({ status: 'success', title, observed }));
 const field = (name, input, note) => h('label.drc-label', name, input, note ? h('span.drc-note', note) : null);
 const input = (value = '', o = {}) => { const e = h('input.hn-input', { type: 'text', autocomplete: 'off', spellcheck: 'false', ...o }); e.value = value; return e; };
-const choice = (value, list) => { const e = h('select.hn-input', list.map(([v, t]) => h('option', { value: v }, t))); if (!list.some(([v]) => String(v) === String(value))) e.append(h('option', { value }, String(value))); e.value = value; return e; };
+const choice = (value, list) => { const e = h('select.hn-input', list.map(([v, t]) => h('option', { value: v }, t))); if (!list.some(([v]) => String(v) === String(value))) e.append(h('option', { value }, String(value).replace(/^daily@(\d\d:\d\d)$/, '날마다 $1').replace(/^every@(\d+)$/, '$1분마다'))); e.value = value; return e; };
 
 /** 폴더 고르기: 직접 적거나 목록에서 고른다 */
 function folderInput(value, placeholder) {
@@ -153,7 +153,7 @@ function restore(box) {
     files.scrollIntoView({ block: 'start' });
   }
   function rewind(l) { // DB: 정한 시각으로 되돌린다. 있던 DB는 건드리지 않는다
-    const to = input(state.home, { class: 'drc-path' }), at = h('input.hn-input', { type: 'datetime-local', step: '1' }), last = state.verdict.cells.find(c => c.item === pick.value && c.store === store.value)?.newest, end = when(last?.as_of || l[0].as_of);
+    const to = input(state.home, { class: 'drc-path' }), at = h('input.hn-input', { type: 'datetime-local', step: '1' }), last = state.verdict.cells.find(c => c.item === pick.value && c.store === store.value)?.newest, t0 = last?.as_of || l[0].as_of, end = `${when(t0)}:${two(kst(t0).getUTCSeconds())}`; // 초를 버리면 막 뜬 사본보다 앞의 시각이 된다
     at.value = end.replace(' ', 'T');
     const go = body => post('/api/restore', { item: pick.value, store: store.value, parent: to.value.trim(), ...body }).then(j => follow(j, '되살리기', x => { const t = `${plain(x.result.path)} 에 두었습니다. ${plain(x.result.text)}`; tell(HN.result(x.result.ok ? { status: 'success', title: '되살리기', observed: t } : { status: 'unverified', title: '되살리기', reason: t }),
       h('p', '되살린 DB는 꺼 두었습니다. 켜려면 이 명령을 칩니다. 이 컴퓨터 안에서만 열립니다.'), h('pre.drc-cmd', plain(x.result.start)), (x.result.notes || []).map(n => h('p.drc-note', plain(n)))); }));
@@ -196,7 +196,7 @@ function items(box) {
   box.append(h('div.drc', head('지킬 것', '무엇을 백업하고, 얼마나 잃어도 되는지 정합니다.'), out, progressBox(), state.target.items.map(it => {
     const nm = input(it.name), g = it.goal || {}, sc = it.scope, area = (v, p) => { const e = h('textarea.hn-input', { spellcheck: 'false', placeholder: p }); e.value = lines(v); return e; };
     const rpo = choice(g.rpo_min || 0, [[0, '정하지 않음'], [15, '15분 치'], [60, '1시간 치'], [240, '4시간 치'], [1440, '하루 치'], [1500, '하루 치와 여유 1시간'], [2880, '이틀 치'], [10080, '일주일 치']]), rto = choice(g.rto_min || 0, [[0, '정하지 않음'], [15, '15분 안'], [60, '1시간 안'], [240, '4시간 안'], [480, '8시간 안'], [1440, '하루 안'], [4320, '사흘 안']]);
-    const full = choice(it.schedule.full, [['daily@02:00', '날마다 새벽 2시'], ['daily@13:00', '날마다 낮 1시'], ['daily@22:00', '날마다 밤 10시'], ['every@360', '6시간마다'], ['every@60', '1시간마다'], ['every@15', '15분마다'], ['manual', '내가 누를 때만']]);
+    const full = choice(it.schedule.full, [['daily@02:00', '날마다 새벽 2시'], ['daily@03:00', '날마다 새벽 3시'], ['daily@13:00', '날마다 낮 1시'], ['daily@22:00', '날마다 밤 10시'], ['every@360', '6시간마다'], ['every@60', '1시간마다'], ['every@15', '15분마다'], ['manual', '내가 누를 때만']]);
     const db = it.kind !== 'folder', ex = area(sc.exclude, '한 줄에 하나. 예: 임시파일'), vo = area(sc.volatile, '한 줄에 하나. 예: ' + (db ? 'shop.public.sessions' : 'logs/*.log')), mu = area(sc.must, '한 줄에 하나. 예: ' + (db ? 'shop.public.orders' : '계약서')), sug = state.suggest[it.id];
     const save = () => post('/api/item', { id: it.id, name: nm.value, scope: { exclude: unlines(ex), volatile: unlines(vo), must: unlines(mu) }, goal: { rpo_min: +rpo.value, rto_min: +rto.value }, schedule: { ...it.schedule, full: full.value } }).then(refresh).then(() => { show(at); good('고치기', '저장했습니다. 범위는 다음 백업부터 쓰입니다'); });
     return panel(label(it), h('p.drc-path', plain(db ? `PostgreSQL ${it.db.version || ''} · ${it.db.host} · 포트 ${it.db.port}` : sc.path)), db ? h('p.drc-note', '변경 기록은 5분마다 담습니다. 아래는 전체 사본을 뜨는 때입니다.') : null, h('div.drc-cols', field('이름', nm), field('언제 백업할까요', full), field('자료를 얼마 치까지 잃어도 되나요', rpo, '사고가 나면 마지막 사본 뒤의 자료는 잃습니다'), field('얼마 안에 다시 열어야 하나요', rto, '되살려 본 시간과 견줍니다')),
