@@ -10,6 +10,7 @@ import (
 
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/engine"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/engine/kopia"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/packaging/windows/answer"
 )
 
 // 공통의 TestC1ExcludeOnlyWhatWasAsked는 "data*"처럼 Windows에 없는 이름을 만든다. 같은 것을 Windows에 있을 수 있는 이름으로 묻는다.
@@ -87,4 +88,28 @@ func TestC3NamesThatEscapeWindows(t *testing.T) {
 			t.Errorf("%q: 거절했다면서 무엇을 썼다", name)
 		}
 	}
+}
+
+// 공통의 TestC2Unreadable은 chmod로 못 읽는 파일을 만들어 Windows에서 건너뛴다. 여기서는 폴더 권한으로 만든다.
+func TestC2UnreadableWindows(t *testing.T) {
+	engines(t, func(t *testing.T, e engine.Engine, name string) {
+		src := t.TempDir()
+		write(t, filepath.Join(src, "읽음"), []byte("a"))
+		write(t, filepath.Join(src, "못 읽음"), []byte("b"))
+		if err := answer.Deny(filepath.Join(src, "못 읽음")); err != nil {
+			t.Fatal(err)
+		}
+		_, s := openNew(t, e)
+		snap, err := s.Backup(ctx, engine.BackupSpec{ReadFrom: src, RecordAs: "/i_up"}, nil)
+		if !errors.Is(err, engine.ErrPartial) || snap.ID == "" || snap.Failed != 1 {
+			t.Fatalf("사본과 ErrPartial이 함께 와야 한다: %+v %v", snap, err)
+		}
+		out, err := restore(t, s, snap.ID)
+		if b, _ := os.ReadFile(filepath.Join(out, "읽음")); err != nil || string(b) != "a" {
+			t.Fatalf("읽은 파일은 되살아나야 한다: %v", err)
+		}
+		if _, err := os.Lstat(filepath.Join(out, "못 읽음")); err == nil {
+			t.Fatal("못 읽은 파일이 되살린 쪽에 있다")
+		}
+	})
 }

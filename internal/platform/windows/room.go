@@ -64,7 +64,10 @@ func roomSID(program string, ro []platform.Bind) (*win.SID, error) {
 // LeaveRoom 은 폴더에 적힌 칸의 이름을 모두 거둔다. 노아의 것인 자리(저장소, 엔진, 프로그램)에만 쓴다.
 // 남겨 두면 안 된다. 어떤 앱 칸의 이름이 적힌 폴더는 Windows가 무결성이 낮은 프로그램에게 읽기까지 막는다. 되살리는 엔진이 바로 그렇게 돌아서,
 // 되살려 보기를 한 다음부터 되살리기가 끝나지 않았다(시험에서 드러났다). 칸은 쓰고 나서 거두고, 도중에 꺼져 남은 것은 다음 일을 하기 전에 거둔다.
-func LeaveRoom(p string) error {
+func LeaveRoom(p string) error { return leave(p, nil) }
+
+// leave 는 only의 이름만 거둔다. 비우면 칸의 이름을 모두 거둔다. 칸이 끝날 때는 자기 이름만 거둔다. 같은 엔진을 쓰는 다른 칸이 돌고 있을 수 있다.
+func leave(p string, only *win.SID) error {
 	if ok, err := aclDisk(p); err != nil || !ok {
 		return err
 	}
@@ -82,7 +85,7 @@ func LeaveRoom(p string) error {
 		if win.GetAce(old, i, &a) != nil || a.Header.AceType != win.ACCESS_ALLOWED_ACE_TYPE || a.Header.AceFlags&win.INHERITED_ACE != 0 {
 			continue
 		}
-		if s := (*win.SID)(unsafe.Pointer(&a.SidStart)); strings.HasPrefix(s.String(), "S-1-15-2-") && s.SubAuthorityCount() == 8 {
+		if s := (*win.SID)(unsafe.Pointer(&a.SidStart)); strings.HasPrefix(s.String(), "S-1-15-2-") && s.SubAuthorityCount() == 8 && (only == nil || s.Equals(only)) {
 			gone = append(gone, win.EXPLICIT_ACCESS{AccessMode: win.REVOKE_ACCESS,
 				Trustee: win.TRUSTEE{TrusteeForm: win.TRUSTEE_IS_SID, TrusteeType: win.TRUSTEE_IS_UNKNOWN, TrusteeValue: win.TrusteeValueFromSID(s)}})
 		}
@@ -249,12 +252,12 @@ func (w Windows) Sandbox(ctx context.Context, s platform.SandboxSpec) (proc.Resu
 		}
 		ro[i].Host = filepath.Join(tmp, "s")
 	}
-	defer LeaveRoom(program)
+	defer leave(program, sid)
 	if err := grant(program, sid, mayRead); err != nil {
 		return no("프로그램을 칸에 보여 주지 못했습니다(%v)", err)
 	}
 	for _, r := range ro {
-		defer LeaveRoom(r.Host)
+		defer leave(r.Host, sid)
 		if err := grant(r.Host, sid, mayRead); err != nil {
 			return no("%s을(를) 칸에 보여 주지 못했습니다(%v)", filepath.Base(r.Host), err)
 		}

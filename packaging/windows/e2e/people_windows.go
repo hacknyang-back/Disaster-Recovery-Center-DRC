@@ -12,8 +12,10 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"os/exec"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 	"unsafe"
@@ -30,6 +32,13 @@ var (
 	wear      = advapi.NewProc("ImpersonateLoggedOnUser")
 )
 
+// powershell 은 Windows에 든 PowerShell 5.1이다. 실행기의 7판이 물려준 모듈 자리를 떼지 않으면 기본 명령도 찾지 못한다.
+func powershell(args ...string) *exec.Cmd {
+	c := exec.Command("powershell", append([]string{"-NoProfile"}, args...)...)
+	c.Env = slices.DeleteFunc(os.Environ(), func(s string) bool { return strings.HasPrefix(strings.ToUpper(s), "PSMODULEPATH=") })
+	return c
+}
+
 // person 은 이 PC의 일반 사용자다. 관리자가 아니다.
 type person struct {
 	name, pass, sid string
@@ -42,7 +51,7 @@ func newPerson(name string) *person {
 	_, _ = rand.Read(b[:])
 	p := &person{name: name, pass: "Aa1!" + hex.EncodeToString(b[:])}
 	// 암호를 명령줄에 적지 않는다
-	c := exec.Command("powershell", "-NoProfile", "-Command", "$p = [Console]::In.ReadLine() | ConvertTo-SecureString -AsPlainText -Force; New-LocalUser -Name '"+name+"' -Password $p -PasswordNeverExpires | Out-Null; Add-LocalGroupMember -SID S-1-5-32-545 -Member '"+name+"'")
+	c := powershell("-Command", "$p = [Console]::In.ReadLine() | ConvertTo-SecureString -AsPlainText -Force; New-LocalUser -Name '"+name+"' -Password $p -PasswordNeverExpires | Out-Null; Add-LocalGroupMember -SID S-1-5-32-545 -Member '"+name+"'")
 	c.Stdin = strings.NewReader(p.pass + "\n")
 	out, err := c.CombinedOutput()
 	need(err, string(out))

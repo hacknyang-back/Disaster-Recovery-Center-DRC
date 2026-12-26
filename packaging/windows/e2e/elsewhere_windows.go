@@ -96,8 +96,8 @@ func elsewhere(zipFile, from string) {
 		cmds = strings.Replace(cmds, "# 사본 목록", "$id = "+pick+"\n\"고른 번호: $id\"\n# 사본 목록", 1)
 		script := filepath.Join(os.TempDir(), "paper.ps1") // 사람이 읽고 치는 것을 대신한다: 암호를 묻는 말에 종이의 글자로 답한다
 		need(os.WriteFile(script, []byte("\ufefffunction Read-Host { param([Parameter(Position=0)]$p, [switch]$AsSecureString) ConvertTo-SecureString $env:PAPER -AsPlainText -Force }\n# 엔진을 받아"+cmds+"\n"), 0o600))
-		x := exec.Command("powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script)
-		x.Env = append(os.Environ(), "PAPER="+plain)
+		x := powershell("-ExecutionPolicy", "Bypass", "-File", script)
+		x.Env = append(x.Env, "PAPER="+plain)
 		b, err := x.CombinedOutput()
 		said := string(b)
 		fmt.Printf("  %.3000s\n", strings.ReplaceAll(said, "\n", "\n  "))

@@ -63,15 +63,18 @@ jobs:
         run: ./packaging/windows/engine.ps1 -Into "$env:RUNNER_TEMP\k"
       - name: 임시 폴더를 긴 이름으로 # 실행기의 TEMP는 짧은 이름(RUNNER~1)이라, 노아가 "진짜 경로가 아니다"라고 거절한다
         run: |
-          New-Item -ItemType Directory C:\noah-t | Out-Null
+          New-Item -ItemType Directory C:\noah-t | Out-Null # 남이 볼 수 있는 자리면 노아가 옳게 거절한다
+          icacls C:\noah-t /inheritance:r /grant "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "$($env:USERNAME):(OI)(CI)F"
           "TEMP=C:\noah-t", "TMP=C:\noah-t" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
       - run: go vet ./...
       - name: 시험
         env: { DRC_TEST_ADMIN: "1" }
         run: |
-          go test -count=1 -timeout 40m -json ./... > "$env:RUNNER_TEMP\test.json"
+          $skip = go run ./packaging/windows/report -skip
+          go test -count=1 -timeout 40m -skip $skip -json ./... > "$env:RUNNER_TEMP\test.json"
           $code = $LASTEXITCODE
           go run ./packaging/windows/report "$env:RUNNER_TEMP\test.json"
+          if ($code -eq 0) { $code = $LASTEXITCODE }
           exit $code
 
   shadow:

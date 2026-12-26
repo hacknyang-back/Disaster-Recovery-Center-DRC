@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"net"
@@ -11,7 +12,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -20,6 +20,7 @@ import (
 
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/app"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/paper"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/platform/windows"
 )
 
 // 공통의 main은 일꾼을 스스로 켜고 끈다. 설치한 Windows에서는 서비스가 일꾼이다. 그래서 main이 돌기 전에 여기서 자리를 정하고, 다르게 할 명령만 가로챈다.
@@ -93,16 +94,7 @@ func init() {
 			fmt.Fprintln(out1, "노아가 켜졌습니다. 이 창을 닫으면 꺼집니다. 화면은 다른 창에서 drc ui로 엽니다")
 		}))
 	case "rescue":
-		off()
-		if !slices.ContainsFunc(args, func(a string) bool {
-			return strings.HasPrefix(strings.TrimLeft(a, "-"), "paper") && strings.HasPrefix(a, "-")
-		}) {
-			if err := askPaper(); err != nil {
-				done(err)
-			}
-			os.Args = append(os.Args, "--paper", "-")
-		}
-		return
+		done(rescueHere(ctx, args[1:]))
 	case "share":
 		done(share(ctx, args[1:]))
 	case "stop":
@@ -122,11 +114,21 @@ func init() {
 				done(offline(err))
 			}
 			up, fail := make(chan struct{}), make(chan error, 1)
-			go func() { fail <- work(ctx, false, false, func() { close(up) }) }()
+			go func() { fail <- work(context.Background(), false, false, func() { close(up) }) }() // 이 명령이 끝나면 함께 끝난다
 			select {
 			case <-up:
 			case err := <-fail:
 				done(err)
+			}
+			for range 200 { // 통로가 열릴 때까지 조금 걸린다
+				if _, err = dial(ctx); err == nil {
+					break
+				}
+				select {
+				case err := <-fail:
+					done(err)
+				case <-time.After(20 * time.Millisecond):
+				}
 			}
 		}
 	}
@@ -215,6 +217,51 @@ func note(err error) {
 		fmt.Fprintf(f, "%s %s\n", time.Now().UTC().Format(time.RFC3339), strings.ReplaceAll(err.Error(), "\n", " / "))
 		_ = f.Close()
 	}
+}
+
+// rescueHere 는 공통의 rescue를 나만 볼 수 있는 폴더에 한다. Windows의 새 폴더는 윗폴더의 권한을 물려받아서, 그냥 두면 이 PC의 다른 사용자가 되살린 자료를 본다.
+func rescueHere(ctx context.Context, args []string) error {
+	value := func(name string) (string, bool) {
+		for i, a := range args {
+			k, v, eq := strings.Cut(strings.TrimLeft(a, "-"), "=")
+			if !strings.HasPrefix(a, "-") || k != name {
+				continue
+			}
+			if !eq && i+1 < len(args) {
+				v = args[i+1]
+			}
+			return v, true
+		}
+		return "", false
+	}
+	if _, ok := value("paper"); !ok {
+		if err := askPaper(); err != nil {
+			return err
+		}
+		args = append([]string{"--paper", "-"}, args...)
+	}
+	into, _ := value("into")
+	at, err := filepath.Abs(into)
+	fresh := false
+	var me string
+	if into != "" && err == nil {
+		u, err := win.GetCurrentProcessToken().GetTokenUser()
+		if err != nil {
+			return err
+		}
+		me = u.User.Sid.String()
+		if _, err := os.Lstat(at); errors.Is(err, os.ErrNotExist) {
+			if err := windows.NewPrivateDir(at, me); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+			fresh = true
+		}
+	}
+	err = rescueCmd(ctx, flag.NewFlagSet("rescue", flag.ContinueOnError), args)
+	if ok, e := windows.HasRights(at); fresh && e == nil && ok { // 되살리는 엔진의 울타리가 남긴 표시를 지운다
+		err = errors.Join(err, windows.Private(at, me))
+	}
+	return err
 }
 
 // askPaper 는 종이를 보고 답을 받아 공통의 rescue가 읽는 글로 바꿔 준다. 공통의 물음은 "/"로 시작하는 폴더만 알아서 E:\노아를 인터넷 주소로 읽는다.

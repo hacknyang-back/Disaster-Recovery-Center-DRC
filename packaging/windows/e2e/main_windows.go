@@ -506,7 +506,10 @@ func here(setup, out string) {
 		nas := newPerson("noah-nas")
 		need(os.MkdirAll(`C:\noah-nas`, 0o755))
 		must("icacls", `C:\noah-nas`, "/inheritance:r", "/grant", "*S-1-5-32-544:(OI)(CI)(F)", "/grant", "*"+nas.sid+":(OI)(CI)(F)")
-		must("powershell", "-NoProfile", "-Command", "New-SmbShare -Name nas -Path C:\\noah-nas -FullAccess noah-nas | Out-Null")
+		func() {
+			b, err := powershell("-Command", "New-SmbShare -Name nas -Path C:\\noah-nas -FullAccess noah-nas | Out-Null").CombinedOutput()
+			need(err, string(b))
+		}()
 		err := me.web("POST", "/api/office/move", map[string]string{"path": `\\127.0.0.1\nas\노아`}, nil)
 		check(err != nil, "계정을 맡기기 전에는 공유 폴더를 고를 수 없다")
 		fmt.Println("  화면의 말:", err)
@@ -516,7 +519,10 @@ func here(setup, out string) {
 		need(me.web("POST", "/api/office/move", map[string]string{"path": `\\127.0.0.1\nas\노아`}, nil), "공유 폴더로 옮기기")
 		s := me.state()
 		store = s.Target.Stores[len(s.Target.Stores)-1].ID
-		must("powershell", "-NoProfile", "-Command", "Restart-Service Noah") // 서비스가 다시 켜져도 스스로 들어가야 한다
+		func() {
+			b, err := powershell("-Command", "Restart-Service Noah").CombinedOutput()
+			need(err, string(b))
+		}() // 서비스가 다시 켜져도 스스로 들어가야 한다
 		need(me.enter())
 		r := as[core.Run](me.job("/api/backup", map[string]string{"item": item}).Result)
 		check(r.Snapshot != "", "공유 폴더에 백업된다", fmt.Sprintf("%+v", r))

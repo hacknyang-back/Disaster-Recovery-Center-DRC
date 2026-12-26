@@ -96,6 +96,7 @@ type office struct {
 	a    *App
 	dir  string
 	page string // 화면의 주소
+	eng  string
 	key  string
 	stop func()
 	pipe *http.Client
@@ -105,14 +106,14 @@ func newOffice(t *testing.T) *office {
 	if bin == "" {
 		t.Skip("NOT RUN: DRC_TEST_KOPIA에 엔진의 경로를 적어야 한다")
 	}
-	o := &office{t: t, dir: filepath.Join(t.TempDir(), "state")}
+	o := &office{t: t, dir: filepath.Join(t.TempDir(), "state"), eng: os.Getenv("DRC_TEST_KOPIA")}
 	o.open()
 	return o
 }
 
 func (o *office) open() {
 	o.t.Helper()
-	a, err := Open(Options{Dir: o.dir, Engine: os.Getenv("DRC_TEST_KOPIA"), Programs: bin})
+	a, err := Open(Options{Dir: o.dir, Engine: o.eng, Programs: bin})
 	must(o.t, err)
 	c, cancel := context.WithCancel(ctx)
 	done := make(chan struct{}, 2)
