@@ -491,7 +491,7 @@ func TestOpenedPast(t *testing.T) {
 	try := func(by string, tamper, drill time.Duration, floor time.Time) (Verdict, Cell) {
 		w := green()
 		if tamper >= 0 {
-			w.check(Check{ID: "tp", Store: "s_far", What: "lock_floor", At: t0.Add(tamper), Value: CheckValue{OK: true, Hidden: 9, Floor: floor}})
+			w.check(Check{ID: "tp", Store: "s_far", What: "lock_floor", At: t0.Add(tamper), Value: CheckValue{OK: true, Objects: 10, Hidden: 9, Touched: t0.Add(-30 * time.Second), Floor: floor}})
 		}
 		for _, n := range []string{"d_db_s_far", "d_up_s_far"} {
 			d := *w.find(n).Drill
@@ -521,6 +521,65 @@ func TestOpenedPast(t *testing.T) {
 	} {
 		if v, c := f(); c.State == Proven || v.Answer.Color == "green" {
 			t.Errorf("%s: 초록이다 %+v", name, c)
+		}
+	}
+}
+
+// 앞 모습으로 증명한 뒤에 일정표가 망가진 지금 모습을 열어 보다 실패해도 답은 그대로다. 그 밖의 실패는 모두 센다.
+func TestWreckAfterProof(t *testing.T) {
+	long, soon := t0.Add(25*24*time.Hour), t0.Add(3*24*time.Hour)
+	try := func(floor time.Time, past, later func(*Drill)) (Verdict, Cell) {
+		w := green()
+		w.check(Check{ID: "tp", Store: "s_far", What: "lock_floor", At: t0.Add(10 * time.Second), Value: CheckValue{OK: true, Objects: 10, Hidden: 9, Touched: t0.Add(5 * time.Second), Floor: floor}})
+		for _, n := range []string{"d_db_s_far", "d_up_s_far"} {
+			d := *w.find(n).Drill
+			d.ID, d.By, d.From.OpenedAt = n+"2", "disaster", t0.Add(-time.Minute)
+			d.Start, d.End = t0.Add(20*time.Second), t0.Add(50*time.Second)
+			if past != nil {
+				past(&d)
+			}
+			w.drill(d)
+			x := Drill{ID: n + "3", Item: d.Item, Kind: d.Kind, Scope: "full", By: "person", Start: t0.Add(60 * time.Second), End: t0.Add(61 * time.Second), Result: ResFailed,
+				From: From{Store: d.From.Store, Place: d.From.Place, Where: d.From.Where}, Problems: []Problem{{Code: "no_repo"}}}
+			if later != nil {
+				later(&x)
+			}
+			w.drill(x)
+		}
+		w.now = t0.Add(2 * time.Minute)
+		v := Judge(w.t, w.ev, w.now)
+		for _, c := range v.Cells {
+			if c.Place == PlaceFar && c.State != Proven {
+				return v, c
+			}
+		}
+		return v, Cell{State: Proven}
+	}
+	for name, f := range map[string]func(*Drill){"찾지 못함": nil, "표시 파일이 쓰레기": func(d *Drill) { d.Result, d.Problems[0].Code = ResCorrupt, "corrupt" }} {
+		if v, c := try(long, nil, f); c.State != Proven || len(v.Alarms) == 0 {
+			t.Errorf("%s: 증명한 것이 덮인다 %+v", name, c)
+		}
+	}
+	for name, f := range map[string]func() (Verdict, Cell){
+		"열쇠가 거절됨": func() (Verdict, Cell) { return try(long, nil, func(d *Drill) { d.Problems[0].Code = "denied" }) },
+		"닿지 않음":   func() (Verdict, Cell) { return try(long, nil, func(d *Drill) { d.Problems[0].Code = ProbUnreachable }) },
+		"열렸는데 깨짐": func() (Verdict, Cell) {
+			return try(long, nil, func(d *Drill) { d.From.Snapshot, d.Problems[0].Code = "k9", "corrupt" })
+		},
+		"앞 모습도 이제 안 열림": func() (Verdict, Cell) {
+			return try(long, nil, func(d *Drill) { d.By, d.From.OpenedAt = "disaster", t0.Add(-time.Minute) })
+		},
+		"사람이 연 앞 모습이 안 열림": func() (Verdict, Cell) {
+			return try(long, nil, func(d *Drill) { d.From.OpenedAt = t0.Add(-time.Minute) })
+		},
+		"잠금이 곧 풀림":       func() (Verdict, Cell) { return try(soon, nil, nil) },
+		"훈련이 실패했음":       func() (Verdict, Cell) { return try(long, func(d *Drill) { d.Result = ResFailed }, nil) },
+		"알기 전에 한 훈련":     func() (Verdict, Cell) { return try(long, func(d *Drill) { d.Start = t0 }, nil) },
+		"종이로 한 것이 아님":    func() (Verdict, Cell) { return try(long, func(d *Drill) { d.By = "schedule" }, nil) },
+		"훈련은 다른 자리에서 했음": func() (Verdict, Cell) { return try(long, func(d *Drill) { d.From.Where = "s3:other/x/" }, nil) },
+	} {
+		if v, c := f(); c.State == Proven || v.Answer.Color == "green" {
+			t.Errorf("%s: 초록이다", name)
 		}
 	}
 }

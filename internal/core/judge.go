@@ -371,6 +371,7 @@ func (b *book) cell(it Item, s Store) Cell {
 
 	// 3. 되살려 봤나
 	full, others := b.drillsOf(it.ID, s.ID)
+	full = b.pastWreck(s, full)
 	add(b.judgeDrills(it, s, full, others, &c)...)
 
 	// 4. 예정한 백업이 제때 돌았나, 목표
@@ -536,6 +537,28 @@ func (b *book) drillsOf(item, store string) (full []Drill, others []Drill) {
 	return
 }
 
+// fromPast 는 누가 건드린 것을 안 뒤에, 재해 때와 같은 길(종이의 값만, 그 앞의 모습)로 되살려 본 것이고 그 모습이 아직 잠겨 있는지다.
+func (b *book) fromPast(s Store, d Drill) bool {
+	t := b.tampered(s.ID)
+	return d.By == "disaster" && !d.From.OpenedAt.IsZero() && t.After(time.Time{}) && d.Start.After(t) && b.lock(s).State == "ok"
+}
+
+// pastWreck 은 건드려진 저장소의 앞 모습을 되살려 증명한 뒤에, 지금 모습이 아예 열리지 않은 시험을 뺀다. 일정표가 저절로 하는 시험이다.
+// 열리지 않았으니 어느 사본도 시험하지 못했고, 망가진 것은 이미 알고 경보로 보인다. 열쇠가 거절됐거나, 닿지 않거나, 열려서 내용이 다른 것은 새 사실이므로 그대로 센다.
+func (b *book) pastWreck(s Store, full []Drill) (out []Drill) {
+	proved := false
+	for _, d := range full {
+		if b.fromPast(s, d) {
+			proved = len(Truth(d)) == 0 && d.From.Where == s.Where()
+		}
+		if proved && d.From.OpenedAt.IsZero() && d.From.Snapshot == "" && len(d.Problems) > 0 && slices.Contains([]string{"no_repo", "corrupt"}, d.Problems[0].Code) {
+			continue
+		}
+		out = append(out, d)
+	}
+	return
+}
+
 func (b *book) judgeDrills(it Item, s Store, full, others []Drill, c *Cell) (out []Reason) {
 	n := 0
 	for i := len(full) - 1; i >= 0 && full[i].Result == ResInterrupted; i-- {
@@ -620,7 +643,7 @@ func (b *book) judgeDrills(it Item, s Store, full, others []Drill, c *Cell) (out
 		// 누가 건드린 것을 안 뒤에, 재해 때와 같은 길(종이의 값만, 그 앞의 모습)로 되살려 봤고 그 모습이 아직 잠겨 있으면 "살릴 수 있나"의 답은 예다. 할 일은 늘 함께 보인다.
 		// 그 밖에 지난 모습으로 연 것은 지금의 저장소를 되살려 본 것이 아니다
 		text := fmt.Sprintf("저장소의 지금 모습이 아니라 %s의 모습으로 열어 되살렸습니다. 저장소의 열쇠를 바꾸고, 새 자리로 다시 복사하세요", Stamp(d.From.OpenedAt))
-		if d.By == "disaster" && b.tampered(s.ID).After(time.Time{}) && b.lock(s).State == "ok" {
+		if b.fromPast(s, d) {
 			c.Declared = append(c.Declared, text)
 		} else {
 			out = append(out, Reason{Due, "opened_past", text, nil})

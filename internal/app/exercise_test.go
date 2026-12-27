@@ -187,3 +187,44 @@ func TestExerciseAfterAnAttack(t *testing.T) {
 		t.Fatalf("%+v", l)
 	}
 }
+
+// 일정표는 다른 장소의 지금 모습도 저절로 되살려 본다. 건드려진 저장소라 열리지 않는데, 그것이 훈련에서 증명한 것을 덮으면 안 된다.
+// 시연을 세 번 잇다가 찾았다. 일정표가 15초마다 돌아서, 훈련이 끝난 바로 뒤에 걸리면 "예"가 "아니요"로 바뀌었다.
+func TestDrillOfTheWreckAfterExercise(t *testing.T) {
+	w := newWorld(t)
+	w.now = time.Now()
+	srv := s3test.New(t, 30, farPrefix)
+	w.ok(w.a.Backup(w.item))
+	far, _ := w.far(srv, true)
+	w.ok(w.a.Copy(far))
+	_, p, err := w.a.MakePaper("")
+	must(t, err)
+	id, pw := w.words(p)
+	time.Sleep(2100 * time.Millisecond)
+	srv.Wreck(farPrefix)
+	w.now = time.Now()
+	_, err = w.a.StartExercise(false, time.Time{})
+	must(t, err)
+	must(t, w.a.OpenExercise(ctx, id, pw, p.AccessKey, p.SecretKey))
+	w.ok(w.a.KeepLocks(far)) // 건드린 것을 기록장에 적는다. 돌고 있으면 그것을 기다린다
+	time.Sleep(1100 * time.Millisecond)
+	w.now = time.Now()
+	e, _ := w.a.Exercise()
+	must(t, w.a.ApproveExercise(e.Hash()))
+	if l := w.restored().Items[0]; !l.OK {
+		t.Fatalf("%+v", l)
+	}
+	if c := w.farCell(); c.State != core.Proven {
+		t.Fatalf("훈련이 됐는데 %s: %+v", c.State, c.Reasons)
+	}
+	w.now = time.Now()
+	j, _ := w.a.Wait(ctx, w.a.Drill(w.item, far, "").ID)
+	d, _ := j.Result.(core.Drill)
+	if j.Error == "" || d.From.Snapshot != "" || len(d.Problems) == 0 {
+		t.Fatalf("망가진 저장소의 지금 모습이 열린다: %+v", j)
+	}
+	t.Log(d.Problems)
+	if c := w.farCell(); c.State != core.Proven {
+		t.Fatalf("지금 모습이 열리지 않는다고 답이 뒤집혔다: %s %+v", c.State, c.Reasons)
+	}
+}
