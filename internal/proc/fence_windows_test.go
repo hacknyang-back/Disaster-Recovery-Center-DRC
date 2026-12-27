@@ -84,7 +84,8 @@ func tryOut(in, out string) {
 	os.Exit(0)
 }
 
-// 울타리 안의 엔진도 공유 폴더에 있는 저장소를 읽을 수 있어야 한다. 막히면 NAS에 보관한 것을 되살릴 수 없다.
+// 울타리를 친 프로그램은 공유 폴더에 들어가지 못한다. 그래서 노아는 저장소를 받아 온 다음 되살린다(internal/app/share_windows.go).
+// 이 시험이 떨어지면 어떤 Windows에서는 들어간다는 말이고, 받아 오지 않아도 된다.
 func TestFenceReadsShare(t *testing.T) {
 	if os.Getenv("DRC_TEST_ADMIN") != "1" {
 		t.Skip("NOT RUN: 공유 폴더는 일회용 Windows에서만 만든다(DRC_TEST_ADMIN=1)")
@@ -120,13 +121,14 @@ func TestFenceReadsShare(t *testing.T) {
 	if err != nil || string(r.Stdout) != "읽힘" {
 		t.Fatalf("울타리가 없어도 읽지 못한다. 시험이 틀렸다: %v %q %s", err, r.Stdout, r.Stderr)
 	}
+	t.Cleanup(func() { skipForTest = "" })
 	for _, only := range []string{"낮은 무결성", "쓰기 제한", ""} {
 		skipForTest = map[string]string{"낮은 무결성": "restrict", "쓰기 제한": "low"}[only]
 		cmd.Write = []string{in}
 		r, err := Run(context.Background(), cmd)
 		t.Logf("울타리 %q: %v %q %s", only, err, r.Stdout, r.Stderr)
-		if only == "" && (err != nil || string(r.Stdout) != "읽힘") {
-			t.Errorf("울타리 안에서 공유 폴더를 읽지 못한다: %v %s", err, r.Stderr)
+		if err != nil || r.Code == 0 || len(r.Stdout) != 0 {
+			t.Errorf("울타리 %q: 공유 폴더를 읽었다: %v %q", only, err, r.Stdout)
 		}
 	}
 }

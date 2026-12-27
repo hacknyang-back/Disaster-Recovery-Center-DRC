@@ -245,6 +245,17 @@ func here(setup, out string) {
 		check(c.State == want && (c.Color == "green") == (want == core.Proven), what, fmt.Sprintf("%s(%s) %+v %+v %+v", c.State, c.Color, v.Files, v.Problems, v.Isolation))
 		return c
 	}
+	// 보관할 곳을 막 바꿨으면 앞의 자리로 이미 돌던 백업이 답으로 온다. 지금 자리(store)에 백업한 답을 받을 때까지 다시 부탁한다
+	backupHere := func() (r core.Run, j app.Job) {
+		for range 3 {
+			j = me.job("/api/backup", map[string]string{"item": item})
+			if r = as[core.Run](j.Result); r.Store == store {
+				break
+			}
+			fmt.Println("  (앞의 자리로 돌던 백업의 답이다)")
+		}
+		return
+	}
 	restore := func(who *person, snap, sub string) (app.Restored, app.Job) {
 		j := who.job("/api/restore", map[string]string{"item": item, "store": store, "snapshot": snap, "sub": sub, "parent": taken})
 		return as[app.Restored](j.Result), j
@@ -541,8 +552,8 @@ func here(setup, out string) {
 		need(me.web("POST", "/api/office/move", map[string]string{"path": `V:\노아`}, nil))
 		s := me.state()
 		store = s.Target.Stores[len(s.Target.Stores)-1].ID
-		r := as[core.Run](me.job("/api/backup", map[string]string{"item": item}).Result)
-		check(r.Snapshot != "", "권한이 없는 디스크에도 백업된다", fmt.Sprintf("%+v", r))
+		r, b := backupHere()
+		check(r.Snapshot != "" && r.Store == store, "권한이 없는 디스크에도 백업된다", b.Error, " ", b.Detail)
 		// exFAT에는 권한이 없어서 떼어 놓은 칸에서도 보관하는 곳이 보인다. 떼어 놓지 못했으니 견준 결과가 어떻든 "모름"이어야 한다
 		drill("exFAT에서는 떼어 놓지 못했다고 말하고 모름으로 둔다", core.Unknown)
 		ds := me.state().Drills
@@ -576,9 +587,8 @@ func here(setup, out string) {
 			need(err, string(b))
 		}() // 서비스가 다시 켜져도 스스로 들어가야 한다
 		need(me.enter())
-		b := me.job("/api/backup", map[string]string{"item": item})
-		r := as[core.Run](b.Result)
-		check(r.Snapshot != "", "공유 폴더에 백업된다", b.Error, " ", b.Detail)
+		r, b := backupHere()
+		check(r.Snapshot != "" && r.Store == store, "공유 폴더에 백업된다", b.Error, " ", b.Detail)
 		drill("공유 폴더의 사본을 되살려 본다", core.Partial)
 		x, j := restore(me, r.Snapshot, "")
 		g := key.Mark(x.Path)
@@ -601,10 +611,9 @@ func here(setup, out string) {
 		s := me.state()
 		store = s.Target.Stores[len(s.Target.Stores)-1].ID
 		fill(big, 400)
-		j := me.job("/api/backup", map[string]string{"item": item})
-		r := as[core.Run](j.Result)
+		r, j := backupHere()
 		c := cell(me.state(), item, store)
-		check(j.Error != "" && r.Snapshot == "" && c.Color != "green", "가득 차면 실패라고 말한다", fmt.Sprintf("%s %+v %s", j.Error, r, c.State))
+		check(j.Error != "" && r.Store == store && r.Snapshot == "" && c.Color != "green", "가득 차면 실패라고 말한다", fmt.Sprintf("%s %+v %s", j.Error, r, c.State))
 		rs := me.state().Runs
 		last := rs[len(rs)-1]
 		check(last.Item == item && last.Snapshot == "" && slices.ContainsFunc(last.Problems, func(p core.Problem) bool { return p.Code == "full" }), "기록에도 저장소가 가득 찼다고 적었다", fmt.Sprintf("%+v", last))

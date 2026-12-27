@@ -13,6 +13,7 @@ import (
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/core"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/manifest"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/platform/windows"
+	sheet "github.com/hacknyang-back/Disaster-Recovery-Center-DRC/packaging/windows/answer"
 )
 
 func allow(t *testing.T, p, sddl string) {
@@ -166,5 +167,39 @@ func TestTailThatWasNotWritten(t *testing.T) {
 		if got := tab.Entries[0].Why; got != c.why {
 			t.Errorf("%s: %q라고 했다", c.name, got)
 		}
+	}
+}
+
+// 한 번 담은 파일을 그 뒤에 읽을 수 없게 되면, 엔진은 크기와 시각이 같다고 열어 보지도 않고 옛 내용을 이어 담는다.
+// "못 읽음"이라고 했으면 사본에도 없어야 한다. 되살린 사람은 그것이 옛 내용인지 알 수 없다.
+func TestUnreadableIsNotCarriedOver(t *testing.T) {
+	w := winWorld(t)
+	first := w.backup()
+	p := filepath.Join(w.src, "계약서.txt")
+	must(t, sheet.Deny(p))
+	t.Cleanup(func() { _ = openAgain(p) })
+	r := w.backup()
+	if r.Result != core.ResPartial || len(r.Problems) != 1 || r.Problems[0].Code != core.ProbUnreadable || r.Problems[0].Count != 1 {
+		t.Fatalf("못 읽은 파일 하나를 말해야 한다: %s %+v", r.Result, r.Problems)
+	}
+	for _, c := range []struct {
+		snap string
+		has  bool
+	}{{first.Snapshot, true}, {r.Snapshot, false}} {
+		j := w.wait(w.a.Restore(w.item, "", c.snap, "", t.TempDir()))
+		x, _ := j.Result.(Restored)
+		if j.Error != "" || x.Path == "" {
+			t.Fatalf("되살리기: %s %s", j.Error, j.Detail)
+		}
+		if _, err := os.Stat(filepath.Join(x.Path, "계약서.txt")); (err == nil) != c.has {
+			t.Errorf("사본에 있나 %v, 있어야 하나 %v", err == nil, c.has)
+		}
+		if _, err := os.Stat(filepath.Join(x.Path, "주문.txt")); err != nil {
+			t.Error("다른 파일까지 빠졌다")
+		}
+	}
+	must(t, openAgain(p))
+	if r = w.backup(); r.Result != core.ResOK {
+		t.Errorf("다시 읽을 수 있으면 모두 담아야 한다: %+v", r.Problems)
 	}
 }

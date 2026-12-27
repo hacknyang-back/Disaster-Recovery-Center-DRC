@@ -17,6 +17,7 @@ import (
 	win "golang.org/x/sys/windows"
 
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/app"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/engine"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/paper"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/platform/windows"
 )
@@ -206,6 +207,9 @@ func rescueHere(ctx context.Context, args []string) error {
 	err = rescueCmd(ctx, flag.NewFlagSet("rescue", flag.ContinueOnError), args)
 	if ok, e := windows.HasRights(at); fresh && e == nil && ok { // 되살리는 엔진의 울타리가 남긴 표시를 지운다
 		err = errors.Join(err, windows.Private(at, me))
+	}
+	if errors.Is(err, engine.ErrDenied) {
+		err = fmt.Errorf("%w\n저장소가 공유 폴더에 있으면 바로 되살리지 못합니다. 저장소 폴더를 통째로 이 PC나 외장 디스크에 복사한 다음, 복사한 폴더를 적어 주세요", err)
 	}
 	if err != nil && strings.Contains(err.Error(), win.ERROR_PRIVILEGE_NOT_HELD.Error()) {
 		err = fmt.Errorf("사본에 링크가 들어 있습니다. 링크를 만들 권한이 있어야 하니, 관리자 권한으로 연 창에서 새 폴더에 다시 하세요\n%w", err)

@@ -501,6 +501,11 @@ func TestRulesInAnyOrder(t *testing.T) {
 		copies = append(copies, c)
 	}
 	backup()
+	defer func() {
+		if t.Failed() {
+			t.Logf("여기까지 한 일: %v", did)
+		}
+	}()
 	for step := range steps {
 		do := []string{"쓰기", "쓰기", "말없이 바꾸기", "지우기", "권한 빼앗기", "권한 돌려주기", "백업", "백업", "되살려 보기", "되살려 보기", "되살리기", "다시 켜기", "비트 뒤집기"}[r.IntN(13)]
 		did = append(did, do)

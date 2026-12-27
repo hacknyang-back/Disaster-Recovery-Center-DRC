@@ -94,7 +94,7 @@ jobs:
         run: |
           go test -count=1 -timeout 30m -v -run "FenceReadsShare" ./internal/proc
           $a = $LASTEXITCODE
-          go test -count=1 -timeout 30m -v -run "ExfatAgain" ./internal/app
+          go test -count=1 -timeout 30m -v -run "ExfatAgain|RestoreFromShare" ./internal/app
           if ($a -or $LASTEXITCODE) { exit 1 }
 
   shadow:

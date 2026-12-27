@@ -255,7 +255,7 @@ func (a *App) backupWindows(ctx context.Context, j *Job, it core.Item, s core.St
 		return nil, err
 	}
 	links := a.canLink()
-	bad := slices.Concat(setAside(t), hidden, setLinks(t, from, links))
+	bad := slices.Concat(setAside(t), hidden, setLinks(t, from, links), unread(t, hidden))
 
 	a.step(j, "저장합니다")
 	snap, err := x.Backup(ctx, engine.BackupSpec{ReadFrom: from, RecordAs: "/" + it.ID, Exclude: slices.Concat(it.Scope.Exclude, t.Head.Skipped, bad),
@@ -327,6 +327,17 @@ func setAside(t *manifest.Table) (top []string) {
 		seen[k] = true
 		if bad[n] {
 			e.Hash, e.Why, e.Vol = "", manifest.WhyBadName, false
+		}
+	}
+	return
+}
+
+// unread 는 우리가 읽지 못한 것을 엔진도 담지 않게 한다. 한 번 담은 파일이면 엔진은 크기와 시각이 같다고 열어 보지도 않고 옛 내용을 이어 담는다(시험에서 드러났다).
+// 화면에는 "못 읽음"이라고 나오는데 되살리면 옛 파일이 나온다. 그것이 옛 내용인지 알 길이 없다.
+func unread(t *manifest.Table, had []string) (out []string) {
+	for _, e := range t.Entries {
+		if n := manifest.Name(e); e.Why == manifest.WhyUnreadable && !slices.Contains(had, n) {
+			out = append(out, n)
 		}
 	}
 	return

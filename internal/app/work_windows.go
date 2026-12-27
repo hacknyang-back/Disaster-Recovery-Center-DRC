@@ -51,7 +51,7 @@ func Here() (sys bool) {
 
 // WorkWindows 는 일꾼이다. 서비스에서도, 설치하지 않고 켠 창에서도 이것이 돈다.
 func WorkWindows(ctx context.Context, schedule, screen bool, ready func()) error {
-	a, err := Open(Options{})
+	a, err := openWindows(Options{})
 	if err != nil {
 		return err
 	}

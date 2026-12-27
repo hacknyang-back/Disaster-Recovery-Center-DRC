@@ -247,7 +247,7 @@ func (w Windows) Sandbox(ctx context.Context, s platform.SandboxSpec) (proc.Resu
 			return none, err
 		}
 		defer os.RemoveAll(tmp)
-		if err := w.bring(ctx, r.Host, filepath.Join(tmp, "s")); err != nil {
+		if err := Bring(ctx, r.Host, filepath.Join(tmp, "s")); err != nil {
 			if ctx.Err() != nil {
 				return none, ctx.Err()
 			}
@@ -286,8 +286,8 @@ func (w Windows) Sandbox(ctx context.Context, s platform.SandboxSpec) (proc.Resu
 	return r, err
 }
 
-// bring 은 저장소를 시험 폴더 옆으로 통째로 받아 온다. 빈자리가 모자라면 하지 않는다.
-func (w Windows) bring(ctx context.Context, from, to string) error {
+// Bring 은 저장소를 우리만 쓰는 폴더로 통째로 받아 온다. 빈자리가 모자라면 하지 않는다. 링크는 따라가지 않고 두고 온다.
+func Bring(ctx context.Context, from, to string) error {
 	st, err := os.Lstat(from)
 	if err != nil {
 		return err
@@ -308,8 +308,8 @@ func (w Windows) bring(ctx context.Context, from, to string) error {
 	}); err != nil {
 		return fmt.Errorf("보관한 곳을 읽지 못했습니다: %w", err)
 	}
-	if free, err := w.FreeBytes(filepath.Dir(to)); err != nil || free < need*2+1<<30 {
-		return fmt.Errorf("이 종류의 디스크(공유 폴더, exFAT)에 있는 사본을 시험하려면 이 PC에 빈자리가 %dGB쯤 있어야 합니다", need*2>>30+2)
+	if free, err := (Windows{}).FreeBytes(filepath.Dir(to)); err != nil || free < need*2+1<<30 {
+		return fmt.Errorf("공유 폴더나 exFAT 디스크에 있는 사본은 이 PC로 먼저 받아 와서 되살립니다. 이 PC의 Windows가 있는 디스크에 빈자리가 %dGB쯤 있어야 합니다. 자리가 없으면 복구 종이의 4번 명령으로 바로 되살릴 수 있습니다", need*2>>30+2)
 	}
 	return filepath.WalkDir(from, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
