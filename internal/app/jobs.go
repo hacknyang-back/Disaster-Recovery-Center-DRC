@@ -15,7 +15,7 @@ func (a *App) enqueue(j *Job) *Job {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	for _, o := range a.jobs { // 같은 일이 이미 줄에 있으면 또 넣지 않는다
-		if o.Kind == j.Kind && o.Item == j.Item && o.Store == j.Store && o.Snap == j.Snap && j.Kind != "restore" {
+		if o.Kind == j.Kind && o.Item == j.Item && o.Store == j.Store && o.Snap == j.Snap && j.Kind != "restore" && !(j.anew && !o.Start.IsZero()) {
 			return o
 		}
 	}

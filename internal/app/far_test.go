@@ -228,3 +228,30 @@ func TestMoveTellsAboutTheFarPlace(t *testing.T) {
 		t.Errorf("%+v", c)
 	}
 }
+
+// 복사가 도는 동안 새로 백업하고 보내 달라고 하면, 도는 것으로 대신하지 않는다.
+func TestCopyAskedWhileCopying(t *testing.T) {
+	w := newWorld(t)
+	srv := s3test.New(t, 30, farPrefix)
+	w.ok(w.a.Backup(w.item))
+	id, _ := w.far(srv, false)
+	first := w.a.Copy(id)
+	for range 2000 {
+		if first.running(w.a) {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	second := w.a.Copy(id)
+	if second.ID == first.ID || w.a.Copy(id).ID != second.ID {
+		t.Error("도는 일로 대신했거나, 기다리는 일을 두 번 넣었다")
+	}
+	w.ok(first)
+	w.ok(second)
+}
+
+func (j *Job) running(a *App) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return !j.Start.IsZero()
+}

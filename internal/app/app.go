@@ -82,6 +82,7 @@ type Job struct {
 	Result any       `json:"result,omitempty"`
 
 	far    bool // 다른 장소로 보내는 줄
+	anew   bool // 이미 시작한 같은 일로 대신하지 않는다
 	do     func(context.Context, *Job) (any, error)
 	cancel context.CancelFunc
 	fin    chan struct{}

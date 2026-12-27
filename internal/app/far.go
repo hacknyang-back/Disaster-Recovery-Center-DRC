@@ -217,8 +217,12 @@ func (a *App) touch(store string, f func(t *farTimes)) farTimes {
 }
 
 // Copy 는 사무실 저장소를 다른 장소에 그대로 복사한다. 덮지도 지우지도 않는다.
-func (a *App) Copy(store string) *Job {
-	return a.enqueue(&Job{Kind: "copy", Store: store, far: true, do: func(ctx context.Context, j *Job) (any, error) {
+//
+// 이미 시작한 복사는 그 뒤에 백업한 것을 모른다. 그것으로 대신하면 새 사본이 가지 않았는데 "보냈다"가 된다. 그래서 끝난 뒤에 한 번 더 한다.
+func (a *App) Copy(store string) *Job { return a.send(store, true) }
+
+func (a *App) send(store string, anew bool) *Job {
+	return a.enqueue(&Job{Kind: "copy", Store: store, far: true, anew: anew, do: func(ctx context.Context, j *Job) (any, error) {
 		s, err := a.far(store)
 		if err != nil {
 			return nil, err
@@ -612,7 +616,7 @@ func (a *App) planFar() {
 	a.mu.Unlock()
 	due := !newest.IsZero() && (sent == nil || !newest.Before(sent.Start) || sent.Start.After(now.Add(clockSlack)))
 	if due && (fails == nil || late(fails.End, retryAfter)) && (late(at.copy, retryAfter) || fails == nil && !mute && late(at.copy, 20*time.Second)) {
-		a.Copy(s.ID)
+		a.send(s.ID, false) // 도는 것이 있으면 끝난 뒤에 다시 본다
 	}
 	if sent != nil && late(at.lock, time.Hour) && (floor == nil || !floor.Value.OK || late(floor.At, 24*time.Hour)) {
 		a.KeepLocks(s.ID)
