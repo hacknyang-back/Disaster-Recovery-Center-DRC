@@ -755,6 +755,13 @@ func Truth(d Drill) (out []Reason) {
 	default:
 		add(Unknown, "bad_record", "무엇을 비교했는지 적혀 있지 않습니다")
 	}
+	if d.Result == ResOK || d.Result == ResPartial { // 견준 것이 모두 같아도, 이것이 적혀 있으면 같다고 할 수 없다
+		for _, p := range d.Problems {
+			if p.Code == ProbStatement || p.Code == ProbClockMixed {
+				add(Partial, p.Code, ProblemText([]Problem{p}))
+			}
+		}
+	}
 	if len(out) == 0 && d.Result != ResOK {
 		add(Partial, "partial", "일부만 확인했습니다")
 	}

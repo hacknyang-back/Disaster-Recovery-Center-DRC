@@ -331,3 +331,39 @@ func TestMyReceiving(t *testing.T) {
 		}
 	})
 }
+
+// 전체를 뜬 뒤에 만든 계정과 권한, 임시 표로 채운 자료, 번호표(SEQUENCE), 지난 모습까지 담는 표도 그대로 되살아난다.
+func TestMyOddThings(t *testing.T) {
+	mytest.Each(t, func(t *testing.T, kind string) {
+		s := mytest.New(t, kind)
+		myFill(s, "가게")
+		if kind == "mariadb" {
+			s.In("가게", "create sequence num start with 100", "create table hist(id int primary key, v int) engine=InnoDB with system versioning", "insert into hist values(1,1)")
+		}
+		w := myBase(t, s)
+		s.In("가게", "create user `점원`@localhost identified by 'Aa1!staff'", "grant select, insert on `가게`.* to `점원`@localhost", "alter user `점원`@localhost account lock",
+			"create temporary table tmp(a int, b varchar(20)) engine=InnoDB", "insert into tmp values(1,'임시'),(2,'임시')", "create table from_tmp engine=InnoDB as select * from tmp", "insert into from_tmp select a+10, b from tmp",
+			"set @x := 42", "insert into from_tmp values(@x, concat('변수 ', @x))", "set time_zone='+05:00'", "create table at(t timestamp(6), d datetime(6)) engine=InnoDB", "insert into at values(now(6), now(6))",
+			"start transaction", "insert into from_tmp values(99,'되돌림')", "savepoint a", "insert into from_tmp values(98,'되돌림')", "rollback to a", "insert into from_tmp values(97,'남음')", "commit",
+			"start transaction", "insert into from_tmp values(96,'버림')", "rollback")
+		if kind == "mariadb" {
+			s.In("가게", "select nextval(num)", "update hist set v=v+1", "update hist set v=v+1", "delete from hist", "insert into hist values(2,5)")
+		} else {
+			s.In("가게", "xa start 'x1'", "insert into from_tmp values(95,'두 단계')", "xa end 'x1'", "xa prepare 'x1'", "xa commit 'x1'")
+		}
+		ms, none, try, err := s.Source().Mark(ctx, w.logs, nil, 30*time.Second, nil)
+		must(t, err)
+		if len(none) > 0 {
+			t.Fatal(none, try.Why)
+		}
+		r := ready(t, w.room(t))
+		must(t, r.Replay(ctx, pos(t, ms[0].LSN)))
+		d := core.DBCompare{SchemaEqual: true}
+		_, err = r.Compare(ctx, ms[0], &d)
+		must(t, err)
+		t.Logf("%+v", d)
+		if d.Mismatch != 0 || !d.SchemaEqual || d.ContentEqual == 0 {
+			t.Errorf("되살린 것이 다르다: %+v", d)
+		}
+	})
+}

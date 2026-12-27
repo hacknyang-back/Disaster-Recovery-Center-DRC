@@ -172,6 +172,18 @@ func (s *Server) Current() string {
 	return r[0][0]
 }
 
+// Logs 는 서버가 가진 변경 기록 조각의 수다.
+func (s *Server) Logs() int {
+	s.T.Helper()
+	c := s.Admin("")
+	defer c.Close()
+	r, err := c.Rows(context.Background(), "show binary logs")
+	if err != nil {
+		s.T.Fatal(err)
+	}
+	return len(r)
+}
+
 func (s *Server) Conn() core.DBConn {
 	return core.DBConn{Host: s.Dir, Port: 3306, User: "drc_backup", BinDir: s.Bin, ToolDir: s.Tool}
 }

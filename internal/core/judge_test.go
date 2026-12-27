@@ -773,3 +773,13 @@ func TestStaleDrillDoesNotReplaceANewOne(t *testing.T) {
 		t.Errorf("다시 되살려 봤는데 안 했다고 한다: %+v", find().Reasons)
 	}
 }
+
+// 표가 모두 같아도, 명령으로 적힌 기록이나 뒤섞인 시각이 적혀 있으면 초록이 아니다.
+func TestDoubtIsNotGreen(t *testing.T) {
+	for _, code := range []string{ProbStatement, ProbClockMixed} {
+		d := Drill{Kind: "db", Result: ResOK, Problems: []Problem{{Code: code}}}
+		if !slices.ContainsFunc(Truth(d), func(r Reason) bool { return r.Code == code && r.State == Partial }) {
+			t.Errorf("%s: %+v", code, Truth(d))
+		}
+	}
+}

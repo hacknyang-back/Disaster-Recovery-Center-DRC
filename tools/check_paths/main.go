@@ -103,8 +103,9 @@ func changeOf(base, p string) (c change, err error) {
 
 // banned 는 시험 프로그램이 가져다 쓰면 안 되는 것이다.
 var banned = map[string][]string{
-	"internal/drill":     {"internal/app", "internal/rescue", "web", "internal/db/pgsrc"},
+	"internal/drill":     {"internal/app", "internal/rescue", "web", "internal/db/pgsrc", "internal/db/mysrc", "internal/db/dbsrc"},
 	"internal/db/pgroom": {"internal/db/pgsrc", "internal/app"},
+	"internal/db/myroom": {"internal/db/mysrc", "internal/db/dbsrc", "internal/app"},
 	"cmd/drc-fetch":      {"internal/app", "internal/rescue", "web"},
 	"cmd/drc-drill":      {"internal/app", "internal/rescue", "web"},
 	"internal/core":      {"internal/engine", "internal/app", "internal/platform"},
