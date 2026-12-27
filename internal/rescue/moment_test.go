@@ -848,10 +848,13 @@ func TestRandomDamage(t *testing.T) {
 				shown = v.any[item]
 			}
 		}
+		g := got[0]
 		if best.IsZero() {
+			if g.OK || g.same {
+				t.Errorf("씨 %d (DB %v, 망가뜨린 법 %d): 되살릴 수 있는 것이 없는데 됐다고 한다. %s", seed, isDB, what, g.Text)
+			}
 			continue
 		}
-		g := got[0]
 		switch {
 		case !g.same:
 			t.Errorf("씨 %d (DB %v, 망가뜨린 법 %d): 되살릴 수 있는데 못 했다. %s", seed, isDB, what, g.Text)
@@ -867,7 +870,7 @@ func TestRandomDamage(t *testing.T) {
 			t.Errorf("씨 %d: 살렸다는 폴더가 없다", seed)
 		}
 	}
-	if behind > n/50 {
+	if behind > n/100 {
 		t.Errorf("%d번 가운데 %d번은 가장 새것이 아니었다", n, behind)
 	}
 }
@@ -1046,10 +1049,10 @@ func (p *past) hourly(days, back int) (logs, bases []string) {
 	return
 }
 
-// 켜지지 않는 변경 기록이 이어져도, 마지막 전체 사본에 이어지는 것이 모두 그래도(여기서는 엿새) 그 앞의 멀쩡한 것까지 간다.
-// 그보다 앞까지 다 안 켜지면 몇 번만 해 보고(큰 자료를 다섯 번까지) 다음에 할 일을 말한다.
+// 켜지지 않는 변경 기록이 이어져도, 마지막 전체 사본에 이어지는 것이 모두 그래도(여기서는 엿새) 그 앞의 멀쩡한 것까지 간다. 그 앞으로 이틀까지 걸쳐도 간다.
+// 그보다 앞까지 다 안 켜지면 몇 번만 해 보고(큰 자료를 여섯 번까지) 다음에 할 일을 말한다.
 func TestLogsThatDoNotStart(t *testing.T) {
-	for _, bad := range []int{1, 2, 4, 10, 40, 72, 130, 143, 1000} {
+	for _, bad := range []int{1, 2, 4, 10, 40, 72, 130, 143, 144, 145, 150, 168, 190, 1000} {
 		p := &past{T: t}
 		logs, _ := p.hourly(20, 1)
 		first := max(len(logs)-bad, 0)
@@ -1058,7 +1061,7 @@ func TestLogsThatDoNotStart(t *testing.T) {
 		if bad < len(logs) && (!r.same || r.OK || !r.taken.Before(day(20))) {
 			t.Errorf("뒤의 %d개가 안 켜짐: %s %v %v", bad, r.Text, r.Notes, p.restores)
 		}
-		if bad >= len(logs) && (r.same || len(p.restores) > 10 || !strings.Contains(strings.Join(r.Notes, " "), "--before")) {
+		if bad >= len(logs) && (r.same || len(p.restores) > 12 || !strings.Contains(strings.Join(r.Notes, " "), "--before")) {
 			t.Errorf("모두 안 켜짐: %s %v %v", r.Text, r.Notes, p.restores)
 		}
 	}
@@ -1066,11 +1069,12 @@ func TestLogsThatDoNotStart(t *testing.T) {
 
 // 뒤의 전체 사본이 여럿 못 쓰거나 그 기록표만 못 읽어도, 앞의 전체 사본에 가장 새 변경 기록을 이어 가장 새 자료까지 간다. 일찍 덮어 둔 쓸모없는 이름이 있어도 그렇다.
 func TestManyBadBases(t *testing.T) {
-	for _, bad := range []int{1, 2, 3} {
+	for _, k := range []int{19, 29, 39, 11, 21, 31} { // 못 쓰는 전체 사본의 수, 변경 기록이 이어지는 앞의 전체 사본의 수
+		bad, back := k/10, k%10
 		for _, truth := range []bool{false, true} {
 			for _, decoy := range []bool{false, true} {
 				p := &past{T: t}
-				logs, bases := p.hourly(34, 9)
+				logs, bases := p.hourly(34, back)
 				fakeDB(t, nil)
 				rot := slices.Clone(bases[len(bases)-bad:])
 				if truth {
@@ -1082,8 +1086,8 @@ func TestManyBadBases(t *testing.T) {
 				if decoy {
 					p.d.Covered, p.d.Before, p.d.Times = 1, day(0.7), []time.Time{day(0.7)}
 				}
-				if r := p.run()[0]; !r.same || r.AsOf.Before(day(33.9)) {
-					t.Errorf("못 쓰는 전체 사본 %d개(기록표만 %v), 가짜 흔적 %v: %v까지 %s %v (변경 기록 %d개)", bad, truth, decoy, r.AsOf.Sub(began).Hours()/24, r.Text, p.restores, len(logs))
+				if r := p.run()[0]; !r.same || r.AsOf.Before(day(min(33.9, float64(28-7*(bad-1-back))-0.1))) {
+					t.Errorf("못 쓰는 전체 사본 %d개(기록표만 %v), 가짜 흔적 %v: 이어짐 "+fmt.Sprint(back)+" %v까지 %s %v (변경 기록 %d개)", bad, truth, decoy, r.AsOf.Sub(began).Hours()/24, r.Text, p.restores, len(logs))
 				}
 			}
 		}

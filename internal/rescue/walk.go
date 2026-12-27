@@ -199,6 +199,7 @@ func (p *search) retry(ctx context.Context, id string, from int, was tried, have
 
 	var tops []time.Time // 해 보고 안 된 자료의 때들
 	good, odds, fromKey := -1, 0, w.key(from)
+	bad := map[string]bool{}                                     // 못 쓴 전체 사본들
 	far := []time.Duration{0, 6 * time.Hour, 2 * 24 * time.Hour} // 켜지지 않거나 부탁한 데까지 안 가면 이만큼 앞으로
 	try := func(g int) tried {
 		i := w.clean(g)
@@ -217,9 +218,12 @@ func (p *search) retry(ctx context.Context, id string, from int, was tried, have
 		case back:
 			return back
 		case odd:
-			if odds++; odds > len(far)+1 && good < 0 { // 앞의 전체 사본까지 다 그러면 자료의 탈이 아니기 쉽다. 큰 자료를 더 받지 않는다
+			if odds++; odds > len(far)+2 && good < 0 { // 앞의 전체 사본까지 다 그러면 자료의 탈이 아니기 쉽다. 큰 자료를 더 받지 않는다
 				w.stop = true
 			}
+		}
+		if got == base {
+			bad[strings.Fields(k)[0]] = true
 		}
 		tops = append(tops, w.seen(i))
 		return got
@@ -312,6 +316,8 @@ func (p *search) retry(ctx context.Context, id string, from int, was tried, have
 		case len(covers) > 0 && (got == base || n == 1): // 덮은 흔적이 있으면 그 바로 앞이 가장 그럴듯하다. 거짓 흔적일 수도 있어 하나는 그냥 가 본다
 			hi, since = time.Time{}, p.index(covers[min(1<<jumps-1, len(covers)-1)])
 			jumps++
+		case got == odd && odds > len(far)+1: // 전체 사본의 경계를 조금 걸칠 수도 있다
+			hi, since = top.Add(-far[len(far)-1]), 0
 		case got == odd && odds > len(far): // 이 전체 사본에 이어지는 변경 기록이 다 그럴 수 있다. 그 전체 사본보다 앞으로 간다
 			hi, since = w.since(i, main), 0
 		case got == odd && odds > 0:
@@ -376,6 +382,27 @@ func (p *search) retry(ctx context.Context, id string, from int, was tried, have
 			break
 		}
 	}
+	if good >= 0 && len(bad) > 0 && !w.over() { // 뒤의 전체 사본 여럿이 못 써도, 더 새 변경 기록이 그 앞의 전체 사본에 이어질 수 있다
+		t := w.seen(good)
+		for id := range bad {
+			w.forget(id)
+		}
+		for n := 0; n < 4 && !w.over(); n++ {
+			g := w.best(t, time.Time{}, 0)
+			if g < 0 {
+				break
+			}
+			main := strings.Fields(w.key(w.clean(g)))[0]
+			got := try(g)
+			if got == back {
+				good = g
+				break
+			}
+			if got == base {
+				w.forget(main)
+			}
+		}
+	}
 	if good < 0 && !have() && !w.stop && w.down == nil && ctx.Err() == nil { // 견줄 기록표까지 온전한 것이 없다. 자료만이라도 다 있는 것을 받는다
 		l := slices.DeleteFunc(slices.Clone(w.in), func(i int) bool { return w.key(i) == "" || w.done[w.key(i)] })
 		slices.SortStableFunc(l, func(a, b int) int { return w.seen(b).Compare(w.seen(a)) })
@@ -393,7 +420,7 @@ func (p *search) retry(ctx context.Context, id string, from int, was tried, have
 		}
 	}
 	switch {
-	case w.stop && odds > len(far)+1 && good < 0 && ctx.Err() == nil:
+	case w.stop && odds > len(far)+2 && good < 0 && ctx.Err() == nil:
 		return "여러 때의 사본이 모두 켜지지 않거나 부탁한 데까지 가지 않아 그만 찾았습니다. 이 컴퓨터의 PostgreSQL이나 메모리 탓일 수도 있습니다. 멀쩡하던 때를 알면 --before로 적어 보세요"
 	case w.stop || ctx.Err() != nil:
 		return ""

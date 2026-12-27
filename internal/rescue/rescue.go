@@ -316,7 +316,7 @@ func run(ctx context.Context, o Options, p *search, into engine.EmptyDir) (out [
 		}
 		vague, most := 0, 3 // 까닭을 모르는 실패가 이어진 횟수. 누가 덮은 흔적이 있으면 도둑이 제 열쇠로 잠근 것이기 쉬우니 끝까지 해 본다
 		if p.d.Any() {
-			most = maxTries + 1
+			most = maxTries + 2 // 한도가 먼저 온다
 		}
 		murky := func(r Result) bool {
 			e := cmp.Or(r.err, r.lost)
