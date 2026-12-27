@@ -1,0 +1,224 @@
+# Windows 자리의 시험. VSS, 서비스, 권한, 가상 디스크, 설치는 모두 여기(일회용 Windows)에서만 한다.
+# 리눅스 시험도 함께 돌려, 공통에서 고친 것이 리눅스를 깨지 않았는지 본다.
+name: windows
+on:
+  push:
+    branches: ["windows/**"]
+  workflow_dispatch:
+    inputs:
+      tag: { description: "이 릴리스에 올라간 파일로 설치부터 되살리기까지 한다(예: v0.3.0). 비우면 새로 만든 것으로 한다", default: "" }
+permissions:
+  contents: read
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  GOTOOLCHAIN: local
+  GOFLAGS: -mod=readonly
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 0, persist-credentials: false }
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: { go-version: "1.27.5", cache: false }
+      - name: 고친 폴더 확인
+        run: |
+          git checkout -q -B "$GITHUB_REF_NAME"
+          go run ./tools/check_paths
+      - name: 엔진 받기
+        run: |
+          python3 - <<'P' > e.txt
+          import json
+          e = json.load(open("third_party/engine.json"))["linux/amd64"]
+          print(e["url"], e["archive_sha256"], e["member"], e["sha256"])
+          P
+          read -r url a member s < e.txt; rm e.txt
+          mkdir -p "$RUNNER_TEMP/k"; curl -fsSL "$url" -o "$RUNNER_TEMP/k.tgz"
+          echo "$a  $RUNNER_TEMP/k.tgz" | sha256sum -c
+          tar -xzf "$RUNNER_TEMP/k.tgz" -C "$RUNNER_TEMP/k"
+          echo "$s  $RUNNER_TEMP/k/$member" | sha256sum -c
+          echo "DRC_TEST_KOPIA=$RUNNER_TEMP/k/$member" >> "$GITHUB_ENV"
+      - name: 시험 칸을 쓸 수 있게
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: go vet ./...
+      - run: GOOS=windows go vet ./...
+      - run: go test -timeout 30m ./...
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    defaults:
+      run: { shell: pwsh }
+    steps:
+      - name: 줄 끝을 바꾸지 않게
+        run: git config --global core.autocrlf false; git config --global core.longpaths true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: { go-version: "1.27.5", cache: false }
+      - name: 엔진 받기
+        run: ./packaging/windows/engine.ps1 -Into "$env:RUNNER_TEMP\k"
+      - name: 임시 폴더를 긴 이름으로 # 실행기의 TEMP는 짧은 이름(RUNNER~1)이라, 노아가 "진짜 경로가 아니다"라고 거절한다
+        run: |
+          New-Item -ItemType Directory C:\noah-t | Out-Null # 남이 볼 수 있는 자리면 노아가 옳게 거절한다
+          icacls C:\noah-t /inheritance:r /grant "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "$($env:USERNAME):(OI)(CI)F"
+          "TEMP=C:\noah-t", "TMP=C:\noah-t" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - run: go vet ./...
+      - name: 시험
+        env: { DRC_TEST_ADMIN: "1" }
+        run: |
+          $skip = go run ./packaging/windows/report -skip
+          go test -count=1 -timeout 40m -skip $skip -json ./... > "$env:RUNNER_TEMP\test.json"
+          $code = $LASTEXITCODE
+          go run ./packaging/windows/report "$env:RUNNER_TEMP\test.json"
+          if ($code -eq 0) { $code = $LASTEXITCODE }
+          exit $code
+
+  disks:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run: { shell: pwsh }
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: { go-version: "1.27.5", cache: false }
+      - run: ./packaging/windows/engine.ps1 -Into "$env:RUNNER_TEMP\k"
+      - name: 공유 폴더와 exFAT
+        env: { DRC_TEST_ADMIN: "1" }
+        run: |
+          go test -count=1 -timeout 30m -v -run "FenceReadsShare" ./internal/proc
+          $a = $LASTEXITCODE
+          go test -count=1 -timeout 30m -v -run "ExfatAgain|RestoreFromShare" ./internal/app
+          if ($a -or $LASTEXITCODE) { exit 1 }
+
+  rules:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    defaults:
+      run: { shell: pwsh }
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: { go-version: "1.27.5", cache: false }
+      - run: ./packaging/windows/engine.ps1 -Into "$env:RUNNER_TEMP\k"
+      - name: 임시 폴더를 긴 이름으로 # 실행기의 TEMP는 짧은 이름(RUNNER~1)이라, 노아가 "진짜 경로가 아니다"라고 거절한다
+        run: |
+          New-Item -ItemType Directory C:\noah-t | Out-Null # 남이 볼 수 있는 자리면 노아가 옳게 거절한다
+          icacls C:\noah-t /inheritance:r /grant "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "$($env:USERNAME):(OI)(CI)F"
+          "TEMP=C:\noah-t", "TMP=C:\noah-t" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - name: 아무 순서로나 (서로 다른 순서로 열두 번)
+        env: { DRC_TEST_ADMIN: "1" }
+        run: go test -count=12 -timeout 38m -v -run "RulesInAnyOrder|UnreadableIsNot" ./internal/app
+
+  shadow:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    defaults:
+      run: { shell: pwsh }
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: { go-version: "1.27.5", cache: false }
+      - run: ./packaging/windows/engine.ps1 -Into "$env:RUNNER_TEMP\k"
+      - name: VSS를 자세히
+        env: { DRC_TEST_ADMIN: "1", DRC_TEST_SLOW: "1" }
+        run: go test -count=1 -timeout 35m -v -run "Shadow" ./internal/engine/kopia
+
+  install:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    defaults:
+      run: { shell: pwsh }
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: { go-version: "1.27.5", cache: false }
+      - name: 배포 파일 만들기
+        if: ${{ !inputs.tag }}
+        run: |
+          ./packaging/windows/engine.ps1 -Into "$env:RUNNER_TEMP\k"
+          go run ./packaging/windows/build -version 0.3.0 -engine "$env:RUNNER_TEMP\k" -out C:\noah-dist
+      - name: 공개된 파일 받기
+        if: ${{ inputs.tag }}
+        env: { TAG: "${{ inputs.tag }}", GH_TOKEN: "${{ github.token }}" }
+        run: gh release download $env:TAG --repo $env:GITHUB_REPOSITORY --pattern "*windows*" --pattern "noah-setup-*" --dir C:\noah-dist
+      - name: 체크섬 확인
+        run: |
+          Get-Content C:\noah-dist\SHA256SUMS-windows | ForEach-Object {
+            $h, $n = $_ -split '  '
+            if ((Get-FileHash "C:\noah-dist\$n" -Algorithm SHA256).Hash -ne $h) { throw "$n 의 SHA-256이 다릅니다" }
+            "$h  $n"
+          }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: dist, path: "C:\\noah-dist", retention-days: 5 }
+      - run: go build -o C:\noah-e2e.exe ./packaging/windows/e2e
+      - name: 설치부터 되살리기까지
+        run: C:\noah-e2e.exe here -setup (Get-Item C:\noah-dist\noah-setup-*.exe).FullName -out C:\noah-out
+      - name: 서비스의 말
+        if: ${{ failure() }}
+        run: Get-Content C:\ProgramData\Noah\service.log -ErrorAction SilentlyContinue; Get-EventLog -LogName System -Newest 30 | Format-Table -Wrap TimeGenerated, Source, Message
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ always() }}
+        with: { name: carry, path: "C:\\noah-out", retention-days: 5, include-hidden-files: true } # 저장소에는 점으로 시작하는 파일(.shards)이 있다. 빠지면 열리지 않는다
+
+  elsewhere:
+    needs: install
+    if: ${{ !cancelled() }}
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run: { shell: pwsh }
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: { go-version: "1.27.5", cache: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: carry, path: "C:\\carry" }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: dist, path: "C:\\noah-dist" }
+      - run: go build -o C:\noah-e2e.exe ./packaging/windows/e2e
+      - name: 사본과 종이만으로 열기
+        run: C:\noah-e2e.exe elsewhere -zip (Get-Item C:\noah-dist\noah-*-windows-amd64.zip).FullName -from C:\carry
+
+  screen:
+    needs: install
+    if: ${{ !cancelled() }}
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run: { shell: pwsh }
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: dist, path: "C:\\noah-dist" }
+      - run: python -m pip install --disable-pip-version-check -q playwright==1.66.1
+      - name: 사람처럼 눌러 보고, 디자인 넷 × 밝기 둘 × 폭 둘로 찍기
+        env: { PYTHONUTF8: "1" }
+        run: |
+          Expand-Archive (Get-Item C:\noah-dist\noah-*-windows-amd64.zip).FullName C:\noah-zip
+          $drc = (Get-Item C:\noah-zip\*\drc.exe).FullName
+          $p = Start-Process $drc agent -PassThru -NoNewWindow
+          Start-Sleep 5
+          python packaging/windows/screen/screen.py $drc C:\noah-shots
+          $code = $LASTEXITCODE
+          Stop-Process $p
+          exit $code
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ always() }}
+        with: { name: shots, path: "C:\\noah-shots", retention-days: 5 }
