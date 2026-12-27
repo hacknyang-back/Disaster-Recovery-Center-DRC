@@ -14,6 +14,7 @@ import (
 	"golang.org/x/text/unicode/norm"
 
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/core"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/engine"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/manifest"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/platform/windows"
 	sheet "github.com/hacknyang-back/Disaster-Recovery-Center-DRC/packaging/windows/answer"
@@ -323,5 +324,18 @@ func TestMustDoesNotLookThroughJunctions(t *testing.T) {
 	got := missing(src, []string{"안", "안/있다.txt", "빔.txt", "없다.txt", "문", "문/비밀.txt", "../남의 것/비밀.txt"}, nil)
 	if want := []string{"빔.txt", "없다.txt", "문", "문/비밀.txt", "../남의 것/비밀.txt"}; !slices.Equal(got, want) {
 		t.Errorf("나온 것 %q\n정답   %q", got, want)
+	}
+}
+
+// 닿지 못한 곳이 어디인지 기록에도 바르게 남는다. 오류 53(꺼진 서버)과 3(뽑힌 디스크)은 Go가 "파일이 없다"로도 여긴다.
+func TestUnreachableIsNotMissing(t *testing.T) {
+	for _, e := range []error{win.ERROR_BAD_NETPATH, win.ERROR_PATH_NOT_FOUND, win.ERROR_BAD_NET_NAME, win.ERROR_LOGON_FAILURE, win.ERROR_ACCESS_DENIED} {
+		e = fmt.Errorf("들어가지 못했습니다: %w", e)
+		if c := problemCode(because(engine.ErrUnreachable, e)); c != core.ProbUnreachable {
+			t.Errorf("보관하는 곳(%v): %s", e, c)
+		}
+		if c := problemCode(because(noSource{}, e)); c != core.ProbMustMissing {
+			t.Errorf("지킬 폴더(%v): %s", e, c)
+		}
 	}
 }

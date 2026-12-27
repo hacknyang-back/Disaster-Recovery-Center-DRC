@@ -482,6 +482,10 @@ func (noSource) Error() string {
 }
 func (noSource) Is(target error) bool { return target == fs.ErrNotExist }
 
+// because 는 Windows가 말한 까닭을 글로만 붙인다. 꺼진 서버(오류 53)를 Go는 "파일이 없다"로도 여겨서, 오류째로 묶으면
+// 보관하는 NAS가 꺼졌을 뿐인데 기록에는 "꼭 있어야 하는 것이 없다"고 남는다.
+func because(what, err error) error { return fmt.Errorf("%w\n%v", what, err) }
+
 func (a *App) joinShare(p string, what error) error {
 	share := windows.ShareOf(p)
 	if share == "" {
@@ -502,7 +506,7 @@ func (a *App) joinShare(p string, what error) error {
 		return errors.New("공유 폴더의 계정을 읽지 못했습니다. drc share로 다시 넣어 주세요")
 	}
 	if err := windows.JoinShare(share, k.User, k.Password); err != nil {
-		return fmt.Errorf("%w\n%w", what, err)
+		return because(what, err)
 	}
 	return nil
 }

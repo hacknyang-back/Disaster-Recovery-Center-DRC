@@ -141,8 +141,8 @@ func (a *App) backupJob(ctx context.Context, j *Job) (any, error) {
 	r := core.Run{Target: a.Target().ID, Item: it.ID, Job: "backup", Store: s.ID, Start: a.now(), Scope: &it.Scope}
 	there, err := a.backupWindows(ctx, j, it, s, &r)
 	r.End = a.now()
-	if err != nil && gone(s.Path) { // 쓰던 디스크가 뽑히면 엔진은 자료가 깨졌다고도 한다. 깨진 것이 아니라 없는 것이다
-		err = fmt.Errorf("%w\n%w", engine.ErrUnreachable, err)
+	if err != nil && ctx.Err() == nil && gone(s.Path) { // 쓰던 디스크가 뽑히면 엔진은 자료가 깨졌다고도 한다. 깨진 것이 아니라 없는 것이다
+		err = because(engine.ErrUnreachable, err)
 	}
 	if err != nil {
 		r.Problems = append([]core.Problem{{Code: problemCode(err)}}, r.Problems...)
