@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 // 이 시험은 진짜 실행 파일을 사람이 쓰는 대로 켠다.
@@ -315,6 +316,55 @@ func TestOldDatabaseSamples(t *testing.T) {
 				t.Fatalf("%v 되살린 것 %s, 만들 때 %s", err, got, want)
 			}
 		})
+	}
+}
+
+// MariaDB와 MySQL의 표본(0.6부터)도 같다. 되살린 다음 알려 준 명령으로 켜서, 만들 때 적어 둔 답과 맞춰 본다.
+func TestOldMySamples(t *testing.T) {
+	for _, kind := range []string{"mariadb", "mysql"} {
+		all, _ := filepath.Glob("../../contracts/samples/*/" + kind + "/paper.txt")
+		db, tool := os.Getenv("DRC_TEST_"+strings.ToUpper(kind)), os.Getenv("DRC_TEST_XTRABACKUP")
+		if len(all) == 0 || db == "" || kind == "mysql" && tool == "" {
+			t.Log("NOT RUN: 표본이나 프로그램이 없다: " + kind)
+			continue
+		}
+		k := build(t)
+		for _, p := range all {
+			d := filepath.Dir(p)
+			t.Run(kind+"/"+filepath.Base(filepath.Dir(d)), func(t *testing.T) {
+				repo, into := filepath.Join(t.TempDir(), "repo"), filepath.Join(t.TempDir(), "out")
+				if err := os.CopyFS(repo, os.DirFS(filepath.Join(d, "repo"))); err != nil {
+					t.Fatal(err)
+				}
+				pw, _ := os.ReadFile(p)
+				out, err := k.try(repo+"\n"+string(pw), "rescue", "--into", into, "--"+kind, db, "--xtrabackup", tool)
+				if err != nil {
+					t.Fatalf("%v\n%s", err, out)
+				}
+				cmd := regexp.MustCompile(`(?s)DB를 켜는 명령[^\n]*\n\s*(.*?) &\n\s*(.*?) -u root -p`).FindStringSubmatch(out)
+				if cmd == nil {
+					t.Fatal(out)
+				}
+				x := exec.Command("bash", "-c", "exec "+cmd[1])
+				if err := x.Start(); err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = x.Process.Kill(); _ = x.Wait() }()
+				q := "set group_concat_max_len=1000000; select count(*), sum(`금액`), md5(group_concat(concat_ws(0x2c,id,`손님`,`금액`) order by id)) from shop.`주문`; select count(*) from shop.dup"
+				var got []byte
+				for range 300 {
+					c := exec.Command("bash", "-c", cmd[2]+" -u root --default-character-set=utf8mb4 -BN")
+					c.Stdin = strings.NewReader(q)
+					if got, err = c.Output(); err == nil {
+						break
+					}
+					time.Sleep(100 * time.Millisecond)
+				}
+				if want, _ := os.ReadFile(filepath.Join(d, "want.txt")); err != nil || string(got) != string(want) {
+					t.Fatalf("%v 되살린 것 %s, 만들 때 %s", err, got, want)
+				}
+			})
+		}
 	}
 }
 

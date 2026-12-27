@@ -1,0 +1,80 @@
+# MariaDB, MySQL, PostgreSQL을 진짜로 켜서 하는 시험. 서버와 백업 도구는 공식 배포 파일을 받아 SHA-256을 확인하고 쓴다.
+name: db
+on:
+  push:
+    branches: ["common/**", "main"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: db-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  GOTOOLCHAIN: local
+  GOFLAGS: -mod=readonly
+jobs:
+  my:
+    strategy:
+      fail-fast: false
+      matrix: { kind: [mariadb, mysql] }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: { go-version: "1.27.5", cache: false }
+      - name: 엔진 받기
+        run: |
+          python3 - <<'P' > e.txt
+          import json
+          e = json.load(open("third_party/engine.json"))["linux/amd64"]
+          print(e["url"], e["archive_sha256"], e["member"], e["sha256"])
+          P
+          read -r url a member s < e.txt; rm e.txt
+          mkdir -p "$RUNNER_TEMP/k"; curl -fsSL "$url" -o "$RUNNER_TEMP/k.tgz"
+          echo "$a  $RUNNER_TEMP/k.tgz" | sha256sum -c
+          tar -xzf "$RUNNER_TEMP/k.tgz" -C "$RUNNER_TEMP/k"
+          echo "$s  $RUNNER_TEMP/k/$member" | sha256sum -c
+          echo "DRC_TEST_KOPIA=$RUNNER_TEMP/k/$member" >> "$GITHUB_ENV"
+      - name: MariaDB 11.8.10
+        if: matrix.kind == 'mariadb'
+        run: |
+          cd "$RUNNER_TEMP"; mkdir mariadb
+          curl -fsSL -o m.tgz https://downloads.mariadb.org/rest-api/mariadb/11.8.10/mariadb-11.8.10-linux-systemd-x86_64.tar.gz
+          echo "15ca40274597af84fa8f89f8248b37740c5a712c003df80b4c7b32a4486e2027  m.tgz" | sha256sum -c
+          tar -xzf m.tgz -C mariadb --strip-components=1; rm m.tgz
+          echo "DRC_TEST_MARIADB=$RUNNER_TEMP/mariadb/bin" >> "$GITHUB_ENV"
+      - name: MySQL 8.4.13과 XtraBackup 8.4.0-8
+        if: matrix.kind == 'mysql'
+        run: |
+          cd "$RUNNER_TEMP"; mkdir -p mysql xtrabackup/bin xtrabackup/lib
+          curl -fsSL -o m.txz https://cdn.mysql.com/Downloads/MySQL-8.4/mysql-8.4.13-linux-glibc2.28-x86_64-minimal.tar.xz
+          echo "5dfbb764f731df40ef9e4f5d69aed32bdac8ba1af20bd96b7d40a942d83d4ed2  m.txz" | sha256sum -c
+          tar -xJf m.txz -C mysql --strip-components=1; rm m.txz
+          # Percona의 공식 이미지에서 꺼낸다. 내용(digest)으로 받으므로 바뀐 것은 받아지지 않는다
+          img=$(python3 - <<'P'
+          import json, subprocess
+          m = json.loads(subprocess.run(["docker", "manifest", "inspect", "percona/percona-xtrabackup:8.4.0-8"], check=True, capture_output=True, text=True).stdout)
+          l = [x["digest"] for x in m.get("manifests", []) if x["platform"]["architecture"] == "amd64" and x["platform"]["os"] == "linux"]
+          assert len(l) == 1 and l[0].startswith("sha256:1c336114cf7f"), l
+          print("percona/percona-xtrabackup@" + l[0])
+          P
+          )
+          docker pull -q "$img"; c=$(docker create "$img")
+          docker cp "$c:/usr/bin/xtrabackup" xtrabackup/bin/; docker cp "$c:/usr/lib64/xtrabackup" xtrabackup/lib/ || true; docker rm "$c" >/dev/null
+          cp -a mysql/lib/private xtrabackup/lib/private
+          sudo apt-get install -y -q libev4t64 libaio1t64 libnuma1
+          sudo ln -sf /usr/lib/x86_64-linux-gnu/libaio.so.1t64 /usr/lib/x86_64-linux-gnu/libaio.so.1
+          xtrabackup/bin/xtrabackup --version; mysql/bin/mysqld --version
+          echo "DRC_TEST_MYSQL=$RUNNER_TEMP/mysql/bin" >> "$GITHUB_ENV"
+          echo "DRC_TEST_XTRABACKUP=$RUNNER_TEMP/xtrabackup/bin" >> "$GITHUB_ENV"
+      - name: 시험 칸을 쓸 수 있게
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: 시험
+        run: go test -count=1 -timeout 80m -v -run 'TestMy|TestOldMySamples' ./internal/db ./internal/app ./cmd/drc | grep -v '^=== '
+        shell: bash
+      - name: 건너뛴 것이 없는지
+        run: |
+          go test -count=1 -timeout 10m -v -run 'TestMyOddThings/${{ matrix.kind }}' ./internal/db | tee o.txt
+          grep -q -- '--- PASS: TestMyOddThings/${{ matrix.kind }}' o.txt

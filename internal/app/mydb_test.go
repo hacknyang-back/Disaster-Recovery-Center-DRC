@@ -249,6 +249,25 @@ func TestMyExerciseThreeTimes(t *testing.T) {
 		if past := w.a.Exercises(); len(past) != 3 || slices.ContainsFunc(past, func(e PastExercise) bool { return e.Result != core.ResOK || !e.Sealed }) {
 			t.Fatalf("%+v", past)
 		}
+
+		// 진짜로 다 사라졌다: 운영 DB, 노아의 상태 폴더(열쇠와 기록장), 사무실 저장소. 남은 것은 종이와 다른 장소의 사본뿐이다
+		want := w.my.One(mySum)
+		w.stop()
+		w.my.Kill()
+		eng := w.a.eng
+		plat := w.a.plat
+		for _, d := range []string{w.my.Data(), w.dir, w.dst} {
+			must(t, os.RemoveAll(d))
+		}
+		t0 := time.Now()
+		rs, err := rescue.Run(ctx, rescue.Options{Paper: p, Engine: eng, Into: filepath.Join(t.TempDir(), "새"), Host: drill.Host{Plat: plat, Programs: bin}, Bins: map[string]string{kind: w.my.Bin, "xtrabackup": w.my.Tool}})
+		if err != nil || len(rs) != 1 || !rs[0].OK {
+			t.Fatalf("%v %+v", err, rs)
+		}
+		if got := w.ask(rs[0].Start, rs[0].Path, mySum); got != want {
+			t.Errorf("다 사라진 뒤 되살린 것 %s, 정답 %s", got, want)
+		}
+		t.Logf("다 사라진 뒤 종이와 다른 장소의 사본만으로 %.1f초", time.Since(t0).Seconds())
 	})
 }
 

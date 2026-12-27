@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """그 버전이 만든 작은 사본 하나를 contracts/samples/<버전>/ 에 남긴다. 뒤 버전이 옛 사본을 여는지 볼 때 쓴다.
-쓰는 법: python3 -I tools/sample/make.py <drc가 있는 폴더> <버전> [PostgreSQL 프로그램 폴더]
-PostgreSQL을 주면 작은 DB 하나의 사본도 <버전>/db/ 에 남긴다.
+쓰는 법: python3 -I tools/sample/make.py <drc가 있는 폴더> <버전> [PostgreSQL 폴더 [MariaDB 폴더 [MySQL 폴더 XtraBackup 폴더]]] (모두 bin)
+주면 작은 DB 하나씩의 사본도 <버전>/db/, mariadb/, mysql/ 에 남긴다.
 자료는 지어낸 것이고, 함께 두는 암호는 이 표본만 여는 시험용이다."""
-import hashlib, html, re, shutil, subprocess, sys, tempfile
+import hashlib, html, re, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 
 prog, v = Path(sys.argv[1]).resolve(), sys.argv[2]
@@ -43,4 +43,27 @@ if len(sys.argv) > 3:
         finally:
             sh(pg / 'pg_ctl', '-D', t / 'pg', '-m', 'fast', '-w', 'stop')
         (out / 'db').mkdir(); keep(t / 'p.html', t / 'repo', out / 'db'); (out / 'db' / 'want.txt').write_text(want + '\n')
+for kind, n in (('mariadb', 4), ('mysql', 5)):
+    if len(sys.argv) <= n: continue
+    b = Path(sys.argv[n]).resolve(); tool = Path(sys.argv[6]).resolve() if kind == 'mysql' else b
+    with tempfile.TemporaryDirectory() as t:
+        t = Path(t); sock = t / 's'
+        sh = lambda *a, i=None: subprocess.run([str(x) for x in a], input=i, env={'HOME': str(t), 'PATH': '/usr/bin:/bin'}, check=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True).stdout
+        if kind == 'mariadb': sh(b.parent / 'scripts/mariadb-install-db', '--no-defaults', f'--basedir={b.parent}', f'--datadir={t / "d"}', '--auth-root-authentication-method=normal', '--skip-test-db')
+        else: sh(b / 'mysqld', '--no-defaults', '--initialize-insecure', f'--basedir={b.parent}', f'--datadir={t / "d"}')
+        more = ['--innodb-log-file-size=8M'] if kind == 'mariadb' else ['--innodb-redo-log-capacity=8M', '--mysqlx=OFF']
+        srv = subprocess.Popen([str(b / ('mariadbd' if kind == 'mariadb' else 'mysqld')), '--no-defaults', f'--basedir={b.parent}', f'--datadir={t / "d"}', f'--socket={sock}', '--skip-networking', '--log-bin=binlog', '--binlog-format=ROW', '--server-id=1', f'--log-error={t / "log"}', *more])
+        try:
+            q = lambda x: sh(b / kind, '--no-defaults', '-uroot', f'--socket={sock}', '--default-character-set=utf8mb4', '-BN', i=x).strip()
+            for _ in range(300):
+                try: q('select 1'); break
+                except subprocess.CalledProcessError: time.sleep(.2)
+            drc = lambda *a, i=None: sh(prog / 'drc', *a, i=i)
+            q(drc('db-account', kind).replace('여기에-긴-비밀번호', 'sample-pw'))
+            q("create database shop character set utf8mb4; use shop; create table `주문`(id int primary key, `손님` varchar(40), `금액` decimal(12,2)) engine=InnoDB; insert into `주문` with recursive n(i) as (select 1 union all select i+1 from n where i<500) select i, concat('손님 🙂 ',i%7), i*10.5 from n; create table dup(a varchar(5)) engine=InnoDB; insert into dup values('A'),('A'),('B')")
+            drc('add-db', sock, 3306, 'drc_backup', '--kind', kind, '--bin', b, '--xtrabackup', tool, i='sample-pw\n'); drc('keep', t / 'repo'); drc('backup'); drc('drill'); drc('paper', '--out', t / 'p.html')
+            want = q('set group_concat_max_len=1000000; select count(*), sum(`금액`), md5(group_concat(concat_ws(0x2c,id,`손님`,`금액`) order by id)) from shop.`주문`; select count(*) from shop.dup')
+        finally:
+            srv.terminate(); srv.wait()
+        (out / kind).mkdir(); keep(t / 'p.html', t / 'repo', out / kind); (out / kind / 'want.txt').write_text(want + '\n')
 subprocess.run(['chmod', '-R', 'u+rwX', out]); print(out, sum(p.stat().st_size for p in out.rglob('*') if p.is_file()), 'B')
