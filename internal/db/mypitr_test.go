@@ -3,6 +3,7 @@
 package db
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math/rand/v2"
@@ -318,7 +319,15 @@ func TestMyReceiving(t *testing.T) {
 		}
 		d := fresh()
 		s.SQL("flush binary logs", "flush binary logs")
-		s.SQL("purge binary logs to '" + s.Current() + "'")
+		for end := time.Now().Add(time.Minute); ; time.Sleep(200 * time.Millisecond) { // 방금 끊은 받기를 서버가 아직 붙어 있는 것으로 알면 그 기록은 지우지 않는다
+			s.SQL("purge binary logs to '" + s.Current() + "'")
+			if b, err := os.ReadFile(filepath.Join(s.Data(), "binlog.index")); err == nil && strings.Count(string(b), "binlog.") == 1 {
+				break
+			}
+			if time.Now().After(end) {
+				t.Fatal("서버가 기록을 지우지 않는다")
+			}
+		}
 		if err := src.Receive(ctx, d); !errors.Is(err, dbsrc.ErrLogBroken) {
 			t.Errorf("서버가 기록을 버렸는데 끊겼다고 하지 않는다: %v", err)
 		}
@@ -329,7 +338,9 @@ func TestMyReceiving(t *testing.T) {
 			s.SQL("reset master")
 		}
 		write(40)
-		if err := src.Receive(ctx, d); !errors.Is(err, dbsrc.ErrLogBroken) {
+		c, cancel := context.WithTimeout(ctx, time.Minute) // 못 알아채면 끝없이 받는다. 멈추지 말고 떨어진다
+		defer cancel()
+		if err := src.Receive(c, d); !errors.Is(err, dbsrc.ErrLogBroken) {
 			t.Errorf("서버가 기록을 새로 시작했는데 이어 받았다: %v", err)
 		}
 	})

@@ -315,6 +315,15 @@ func (s Source) Stamp(ctx context.Context, dir, name string, wait time.Duration)
 		return h, err
 	}
 	h.LSN, h.End, h.At = p.String(), p.String(), at
+	if s.Kind == "mariadb" {
+		after, err := clock(ctx, c)
+		if err != nil {
+			return h, err
+		}
+		if err := noteEnd(dir, p, after); err != nil {
+			return h, err
+		}
+	}
 	if err := arrived(ctx, dir, p, wait); err != nil {
 		return h, err
 	}

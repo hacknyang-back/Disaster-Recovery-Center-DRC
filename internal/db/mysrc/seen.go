@@ -71,9 +71,32 @@ func (s Source) Watch(ctx context.Context, dir string) {
 	}
 }
 
+// noteEnd 는 담는 순간의 자리를 적는다. 없으면 마지막으로 본 뒤 담을 때까지(길면 0.5초) 끝난 작업이 언제 끝났는지 몰라, 방금까지로 되돌리는 것이 늘 "모름"이 된다.
+func noteEnd(dir string, p mylog.Pos, by time.Time) error {
+	seenLock.Lock()
+	defer seenLock.Unlock()
+	l, err := mylog.ReadSeen(dir)
+	if err != nil {
+		return err
+	}
+	s := mylog.Sight{Hi: by, At: p}
+	if len(l) > 0 {
+		z := l[len(l)-1]
+		if z.At.Num() >= p.Num() {
+			return nil
+		}
+		s.Lo = z.Lo // z.Hi는 자리를 물은 뒤의 시각이라, 그때 벌써 더 가 있었을 수 있다. 더 앞의 것을 쓰면 넓을 뿐 틀리지 않는다
+	}
+	return write(dir, s)
+}
+
 func note(dir string, s mylog.Sight) error {
 	seenLock.Lock()
 	defer seenLock.Unlock()
+	return write(dir, s)
+}
+
+func write(dir string, s mylog.Sight) error {
 	f, err := os.OpenFile(filepath.Join(dir, mylog.SeenName), os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o600)
 	if err != nil {
 		return err
