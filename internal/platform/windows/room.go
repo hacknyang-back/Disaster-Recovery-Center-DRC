@@ -102,6 +102,9 @@ func leave(p string, only *win.SID) error {
 }
 
 func aclDisk(p string) (bool, error) {
+	if ShareOf(p) != "" { // 권한은 저쪽 컴퓨터의 것이다. 이 PC에서 정한 이름을 적어도 뜻이 없다
+		return false, nil
+	}
 	mount, guid, err := volumeOf(p)
 	if err != nil || guid == "" {
 		return false, err

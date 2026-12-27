@@ -246,3 +246,17 @@ func TestDiskBytes(t *testing.T) {
 		t.Errorf("없는 폴더의 디스크 크기를 %d라고 했다", n)
 	}
 }
+
+// 공유 폴더에는 이 PC의 권한을 적지 않는다. 물어볼 수 없다고 실패하면 공유 폴더에는 아무것도 백업되지 않는다.
+func TestShareHasNoRightsHere(t *testing.T) {
+	const p = `\\noah.invalid\nas\노아`
+	if ok, err := HasRights(p); ok || err != nil {
+		t.Errorf("공유 폴더에 권한을 적을 수 있다고 했거나 실패했다: %v %v", ok, err)
+	}
+	if err := LeaveRoom(p); err != nil {
+		t.Errorf("거둘 것이 없는데 실패했다: %v", err)
+	}
+	if _, err := ShareWritable(t.TempDir()); err == nil {
+		t.Error("이 PC의 폴더를 맡긴 계정의 것으로 봤다")
+	}
+}

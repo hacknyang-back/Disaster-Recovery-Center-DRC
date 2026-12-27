@@ -576,8 +576,9 @@ func here(setup, out string) {
 			need(err, string(b))
 		}() // 서비스가 다시 켜져도 스스로 들어가야 한다
 		need(me.enter())
-		r := as[core.Run](me.job("/api/backup", map[string]string{"item": item}).Result)
-		check(r.Snapshot != "", "공유 폴더에 백업된다", fmt.Sprintf("%+v", r))
+		b := me.job("/api/backup", map[string]string{"item": item})
+		r := as[core.Run](b.Result)
+		check(r.Snapshot != "", "공유 폴더에 백업된다", b.Error, " ", b.Detail)
 		drill("공유 폴더의 사본을 되살려 본다", core.Partial)
 		x, j := restore(me, r.Snapshot, "")
 		g := key.Mark(x.Path)
@@ -606,7 +607,7 @@ func here(setup, out string) {
 		check(j.Error != "" && r.Snapshot == "" && c.Color != "green", "가득 차면 실패라고 말한다", fmt.Sprintf("%s %+v %s", j.Error, r, c.State))
 		rs := me.state().Runs
 		last := rs[len(rs)-1]
-		check(last.Item == item && last.Snapshot == "" && slices.ContainsFunc(last.Problems, func(p core.Problem) bool { return p.Code == core.ProbNoSpace }), "기록에도 자리가 모자란다고 적었다", fmt.Sprintf("%+v", last))
+		check(last.Item == item && last.Snapshot == "" && slices.ContainsFunc(last.Problems, func(p core.Problem) bool { return p.Code == "full" }), "기록에도 저장소가 가득 찼다고 적었다", fmt.Sprintf("%+v", last))
 		fmt.Println("  화면의 말:", j.Error)
 	})
 
