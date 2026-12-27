@@ -126,6 +126,10 @@ func items(e core.Exercise) (out []item) {
 			}
 			x.Declared = d.Files != nil && d.Files.Volatile > 0 || d.DB != nil && d.DB.Volatile > 0 || len(d.Range.Exclude) > 0
 			for _, r := range core.Truth(*d) {
+				if e.Real && d.Result == core.ResFailed { // 견주지도 못했다. 수를 보고 하는 말은 모두 빈말이고, 까닭은 하나다
+					x.Skipped = []string{l.Text}
+					break
+				}
 				if e.Real && r.Code == core.ProbNoIsolation { // 진짜 복구는 시험 칸에서 하지 않는다
 					continue
 				}
@@ -142,6 +146,14 @@ func items(e core.Exercise) (out []item) {
 		out = append(out, x)
 	}
 	return
+}
+
+// untilWhat 은 그 시간이 무엇까지인지다.
+func untilWhat(e core.Exercise) string {
+	if e.Result == core.ResInterrupted {
+		return "재해부터 그만둘 때까지"
+	}
+	return "재해부터 모든 단계가 끝날 때까지"
 }
 
 // until 은 되살린 뒤에 사람이 확인한 시간까지 넣은 것이다. 자료가 되살아난 때가 목표 안이어도, 문을 다시 여는 것은 이때다.
@@ -207,7 +219,7 @@ func HTML(e core.Exercise, version, note string) (string, error) {
 	if link == "" {
 		link = "모름"
 	}
-	err := tmpl.Execute(&b, map[string]any{"E": e, "Head": e.Headline(), "Word": resultWord[e.Result], "Note": note, "Until": until(e), "Rows": rows(e), "Items": items(e), "Left": left(e), "Link": link, "Version": version})
+	err := tmpl.Execute(&b, map[string]any{"E": e, "Head": e.Headline(), "Word": resultWord[e.Result], "Note": note, "UntilWhat": untilWhat(e), "Until": until(e), "Rows": rows(e), "Items": items(e), "Left": left(e), "Link": link, "Version": version})
 	return shown(b.String()), err
 }
 
@@ -240,7 +252,7 @@ func CSV(e core.Exercise, note string) string {
 	put("훈련 번호", e.ID, "종류", kind(e), "결과", resultWord[e.Result])
 	put("재해가 난 때", stamp(e.Since), "시작", stamp(e.Start), "끝", stamp(e.End))
 	put("한 줄", e.Headline())
-	put("모든 단계가 끝날 때까지", until(e))
+	put(untilWhat(e), until(e))
 	if note != "" {
 		put("주의", note)
 	}

@@ -124,3 +124,20 @@ func TestReportHidesNothing(t *testing.T) {
 		t.Error("진짜 복구에 시험 칸의 말을 한다")
 	}
 }
+
+// 그만둔 훈련을 끝까지 한 것처럼 말하지 않는다. 켜 보지도 못한 것은 "다르다"가 아니다.
+func TestReportSaysHowItEnded(t *testing.T) {
+	e := sample()
+	e.Result, e.Real = core.ResInterrupted, true
+	e.Items = []core.ItemLog{{Item: "i_db", Name: "주문 DB", Text: "되살리지 못했습니다: PostgreSQL이 없습니다", Drill: &core.Drill{Kind: "db", Result: core.ResFailed, DB: &core.DBCompare{}, From: core.From{Store: "s", Snapshot: "k", AsOf: e.Start}}}}
+	h, err := HTML(e, "0.5.0", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(h, "그만둘 때까지") || strings.Contains(h, "모든 단계가 끝날 때까지") {
+		t.Error("그만둔 것을 끝낸 것처럼 말한다")
+	}
+	if !strings.Contains(h, "PostgreSQL이 없습니다") || strings.Contains(h, "멈췄습니다") || strings.Contains(h, "원본과 다") {
+		t.Error("켜 보지도 못한 DB를 원본과 다르다고 한다")
+	}
+}

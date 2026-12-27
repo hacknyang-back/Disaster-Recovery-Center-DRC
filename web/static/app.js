@@ -369,7 +369,7 @@ async function drawPast(el) {
   const openReport = async (x, csv) => { const r = await get('/api/exercise/report?' + q({ id: x.id }));
     if (csv) { const u = URL.createObjectURL(new Blob([r.csv], { type: 'text/csv;charset=utf-8' })), a = h('a', { href: u, download: `노아-훈련-${when(x.start).slice(0, 10)}.csv` }); document.body.append(a); a.click(); a.remove(); return void setTimeout(() => URL.revokeObjectURL(u), 10000); }
     const f = h('iframe.drc-paper', { title: '보고서', sandbox: 'allow-same-origin allow-modals', srcdoc: r.html }); view.replaceChildren(h('div.drc-row', button('인쇄', async () => { f.contentWindow.focus(); f.contentWindow.print(); }, '.primary')), f); view.scrollIntoView({ block: 'start' }); };
-  el.replaceChildren(panel('지난 훈련', l.length ? l.map(x => h('div.drc-cell', h('div.drc-row', h('strong.grow', `${when(x.start)} · ${x.real ? '진짜 재해' : '훈련'}`), badge(...(res[x.result] || ['gray', x.result]))), h('p', plain(x.headline)), x.sealed ? null : h('p.drc-tone-red', '끝난 뒤에 바뀐 기록입니다. 믿지 마세요.'), h('div.drc-row', button('보고서 보기', () => openReport(x)), button('표로 받기(.csv)', () => openReport(x, true))))) : h('p.drc-note', '아직 없습니다. 분기에 한 번은 해 보세요.')), view);
+  el.replaceChildren(panel('지난 훈련', l.length ? l.map(x => h('div.drc-cell', h('div.drc-row', h('strong.grow', `${x.start.startsWith('0001') ? '언제인지 모름' : when(x.start)} · ${x.real ? '진짜 재해' : '훈련'}`), badge(...(res[x.result] || ['gray', x.result]))), h('p', plain(x.headline)), x.sealed || x.end.startsWith('0001') ? null : h('p.drc-tone-red', '끝난 뒤에 바뀐 기록입니다. 믿지 마세요.'), h('div.drc-row', button('보고서 보기', () => openReport(x)), button('표로 받기(.csv)', () => openReport(x, true))))) : h('p.drc-note', '아직 없습니다. 분기에 한 번은 해 보세요.')), view);
 }
 
 // ── 기록

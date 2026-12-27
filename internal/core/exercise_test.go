@@ -200,3 +200,18 @@ func TestHeadlineNamesWhatIsLeft(t *testing.T) {
 		t.Error(e.Headline())
 	}
 }
+
+// 기본 순서표는 이름이 길어도, 항목이 많아도 제 규칙을 지킨다. 아니면 하던 훈련이 다시 켤 때 사라진다.
+func TestDefaultPlanAlwaysPasses(t *testing.T) {
+	long := planTarget()
+	long.Items[0].Name = strings.Repeat("가", 240)
+	many := planTarget()
+	for i := range 150 {
+		many.Items = append(many.Items, Item{ID: fmt.Sprintf("i_%d", i), Name: "폴더"})
+	}
+	for name, x := range map[string]Target{"긴 이름": long, "많은 항목": many} {
+		if err := DefaultPlan(x).Check(x); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}

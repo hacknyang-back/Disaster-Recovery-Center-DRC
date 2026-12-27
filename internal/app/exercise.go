@@ -271,8 +271,10 @@ func (a *App) OpenExercise(ctx context.Context, id, password, access, secret str
 		p.Items = append(p.Items, paper.Item{ID: it.ID, Name: it.Label(), Kind: it.Kind, Rank: it.Rank})
 	}
 	was := a.ex.ID
-	if e := a.ex; e.Store != "" && (e.Store != s.ID || e.Where != s.Where()) { // 앞에서 연 곳에 승인이 묶여 있다
-		return errors.New("이 훈련을 시작한 뒤로 보관하는 곳이 바뀌었습니다. 그만두고 새로 시작하세요")
+	moved := errors.New("이 훈련을 시작한 뒤로 보관하는 곳이 바뀌었습니다. 그만두고 새로 시작하세요")
+	other := func(e *core.Exercise) bool { return e.Store != "" && (e.Store != s.ID || e.Where != s.Where()) } // 앞에서 연 곳에 승인이 묶여 있다
+	if other(a.ex) {
+		return moved
 	}
 	m, late, err := a.lookAt(ctx, p)
 	e := a.ex
@@ -281,6 +283,8 @@ func (a *App) OpenExercise(ctx context.Context, id, password, access, secret str
 		return ctx.Err()
 	case e == nil || e.ID != was:
 		return errNoExercise
+	case other(e): // 찾는 사이에 다른 창에서 새 종이로 먼저 열었다
+		return moved
 	case late:
 		return errors.New("저장소의 지난 모습이 너무 많아 다 보지 못했습니다. 새 컴퓨터에서 하듯 종이의 drc rescue로 되살리세요")
 	case err != nil:
@@ -302,9 +306,18 @@ func (a *App) OpenExercise(ctx context.Context, id, password, access, secret str
 	if a.exPaper = &p; l.State != "doing" { // 노아가 꺼졌다 켜져서 다시 연 것이다
 		if !m.Best.Equal(e.Best) || !slices.EqualFunc(m.Found, e.Found, func(x, y core.Seen) bool { return x.Item == y.Item && x.At.Equal(y.At) }) {
 			// 그사이 누가 저장소를 건드렸다. 앞에서 승인한 것은 그 전의 모습이므로 다시 고르고 승인한다
-			e.Hints, e.Best, e.Found, e.Choice.At, e.Choice.Auto, e.Approved = hints, m.Best, m.Found, m.Best, true, nil
-			c := slices.IndexFunc(e.Plan.Steps, func(s core.Step) bool { return s.Action == core.ActChoose })
-			e.Steps[c].State, e.Steps[c].End = "doing", time.Time{}
+			left := false // 다 되살렸으면 앞의 승인이 그 일의 승인이다. 그대로 둔다
+			for i, s := range e.Plan.Steps {
+				left = left || s.Action == core.ActRestore && (e.Steps[i].State == "waiting" || e.Steps[i].State == "failed")
+			}
+			if left {
+				c := &e.Steps[slices.IndexFunc(e.Plan.Steps, func(s core.Step) bool { return s.Action == core.ActChoose })]
+				if p := e.Approved; p != nil && len(c.Stuck) < 50 {
+					c.Stuck = append(c.Stuck, core.Hint{At: a.now().UTC(), Why: fmt.Sprintf("%s이(가) %s에 한 승인(%.12s…)을 풀었습니다. 그 뒤에 저장소가 건드려졌습니다", p.By, core.Stamp(p.At), p.Hash)})
+				}
+				e.Hints, e.Best, e.Found, e.Choice.At, e.Choice.Auto, e.Approved = hints, m.Best, m.Found, m.Best, true, nil
+				c.State, c.End = "doing", time.Time{}
+			}
 		}
 		return a.advance()
 	}
@@ -584,6 +597,9 @@ func (a *App) restoreStep(e core.Exercise, p paper.Paper, s core.Step) *Job {
 // exerciseDrill 은 종이에서 온 열쇠로 되살려 견준다.
 func (a *App) exerciseDrill(ctx context.Context, j *Job, it core.Item, e core.Exercise, sec engine.Secrets) (core.Drill, error) {
 	s, err := a.store(e.Store)
+	if err == nil && s.Where() != e.Where {
+		err = errors.New("승인한 뒤로 보관하는 곳의 자리가 바뀌었습니다. 그만두고 새로 시작하세요")
+	}
 	if err != nil {
 		return core.Drill{}, err
 	}
@@ -599,6 +615,10 @@ func (a *App) realRestore(ctx context.Context, j *Job, e core.Exercise, p paper.
 	into, err := a.freshDir(e.Choice.Into, "재해 복구 "+it.Label(), a.now())
 	if err != nil {
 		return l, err
+	}
+	if filepath.Dir(into.Path()) != e.Choice.Into { // 확인하고 만드는 사이에 바뀌었다
+		_ = os.Remove(into.Path())
+		return l, errors.New("승인한 자리가 이제 다른 곳을 가리킵니다")
 	}
 	o := rescue.Options{Paper: p, Engine: a.eng, Into: into.Path(), Item: it.ID, Before: e.Choice.At, At: e.Choice.DBAt, Host: drill.Host{Plat: a.plat, Programs: a.o.Programs}, Say: func(t string) { a.step(j, t) }}
 	if it.DB != nil {
@@ -633,14 +653,26 @@ type PastExercise struct {
 	Sealed   bool      `json:"sealed"` // 기록장에 적은 해시와 같다
 }
 
-// Exercises 는 끝난 훈련들이다. 가장 새 것이 앞이다.
+// Exercises 는 끝난 훈련들과, 끝나지 않았는데 이어서 할 수 없는 것들이다. 가장 새 것이 앞이다.
 func (a *App) Exercises() []PastExercise {
-	out := []PastExercise{}
+	out, now := []PastExercise{}, ""
+	if e, _ := a.Exercise(); e != nil {
+		now = e.ID
+	}
 	l, _ := os.ReadDir(a.path("exercises"))
 	for _, f := range l {
-		id, _ := strings.CutSuffix(f.Name(), ".json")
-		if e, sum, err := a.readExercise(id); err == nil && !e.End.IsZero() {
+		id, ok := strings.CutSuffix(f.Name(), ".json")
+		if !ok || !core.ValidID(id) {
+			continue
+		}
+		e, sum, err := a.readExercise(id)
+		switch {
+		case err != nil:
+			out = append(out, PastExercise{ID: id, Result: core.ResInterrupted, Headline: "훈련 기록이 상해 읽을 수 없습니다"})
+		case !e.End.IsZero():
 			out = append(out, PastExercise{e.ID, e.Real, e.Start, e.End, e.Result, e.Headline(), a.sealed(id) == sum})
+		case id != now: // 하던 것인데 잇지 못했다. 말없이 사라지면 안 된다
+			out = append(out, PastExercise{ID: e.ID, Real: e.Real, Start: e.Start, Result: core.ResInterrupted, Headline: "끝나지 않은 훈련입니다. 기록이 상해 이어서 할 수 없습니다. 새로 시작하세요"})
 		}
 	}
 	slices.SortFunc(out, func(a, b PastExercise) int { return b.Start.Compare(a.Start) })

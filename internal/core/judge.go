@@ -379,11 +379,16 @@ func (b *book) cell(it Item, s Store) Cell {
 	if c.OnTime.State == "late" {
 		add(Reason{Due, "late", c.OnTime.Text, nil})
 	}
-	base, past := c.Newest, false
-	if p := c.Proven; p != nil && slices.ContainsFunc(full, func(d Drill) bool { return d.ID == p.Drill && !d.From.OpenedAt.IsZero() }) { // 지난 모습으로 증명했으면, 되살아난다고 아는 것은 그 사본뿐이다
-		base, past = &SnapRef{Item: it.ID, Snapshot: p.Snapshot, AsOf: p.AsOf}, true
+	base, note, fix := c.Newest, "", "지금 백업하세요"
+	for _, d := range full {
+		if c.Proven != nil && d.ID == c.Proven.Drill && !d.From.OpenedAt.IsZero() { // 지난 모습으로 증명했으면, 되살아난다고 아는 것은 그 사본뿐이다
+			base = &SnapRef{Item: it.ID, Snapshot: d.From.Snapshot, AsOf: d.From.AsOf}
+			if note, fix = "(지난 모습으로 되살려 본 사본으로 셈)", "저장소의 지금 모습을 되살려 보세요"; b.knowing(s, d) {
+				note, fix = "(건드려진 뒤에 되살려 본 사본으로 셈)", "저장소의 열쇠를 바꾸고, 새 자리로 다시 복사하세요"
+			}
+		}
 	}
-	c.RPO = b.rpo(it, s, backups, base, past)
+	c.RPO = b.rpo(it, s, backups, base, note, fix)
 	c.RTO = b.rto(it, s, full)
 
 	for i := range c.Reasons { // 같은 내용은 한 번만 저장하므로, 깨진 저장소에 다시 백업해도 깨진 조각을 그대로 쓴다
@@ -561,12 +566,15 @@ func (b *book) fromPast(s Store, d Drill) bool {
 // 그 뒤에 지금 모습이 한 번이라도 열렸으면(고쳤으면) 다시 안 열리는 것은 새 사실이다.
 // 열리지 않았으니 어느 사본도 시험하지 못했고, 망가진 것은 이미 알고 경보로 보인다. 열쇠가 거절됐거나, 닿지 않거나, 열려서 내용이 다른 것은 새 사실이므로 그대로 센다.
 func (b *book) pastWreck(s Store, full []Drill) (out []Drill) {
-	proved := false
+	proved, at := false, int64(0)
 	for _, d := range full {
+		if proved && b.openedNow(s, at, d.Seq) {
+			proved = false
+		}
 		switch {
 		case d.Result == ResInterrupted || d.Result == ResNotRun: // 아무것도 알게 된 것이 없다
 		case b.asInDisaster(s, d):
-			proved = len(Truth(d)) == 0 && d.From.Where == s.Where()
+			proved, at = len(Truth(d)) == 0 && d.From.Where == s.Where(), d.Seq
 		case d.From.OpenedAt.IsZero() && d.From.Snapshot != "":
 			proved = false
 		}
@@ -576,6 +584,16 @@ func (b *book) pastWreck(s Store, full []Drill) (out []Drill) {
 		out = append(out, d)
 	}
 	return
+}
+
+// openedNow 는 두 기록 사이에 이 저장소의 지금 모습이 열린 적이 있는지다. 복사가 됐거나, 다른 항목의 시험이 지금 모습을 열었으면 그렇다.
+func (b *book) openedNow(s Store, after, before int64) bool {
+	in := func(seq int64) bool { return seq > after && seq < before }
+	return slices.ContainsFunc(b.runs, func(r Run) bool {
+		return r.Job == "copy" && r.Store == s.ID && r.Result == ResOK && in(r.Seq)
+	}) || slices.ContainsFunc(b.drills, func(d Drill) bool {
+		return d.From.Store == s.ID && d.From.Where == s.Where() && d.From.OpenedAt.IsZero() && d.From.Snapshot != "" && in(d.Seq)
+	})
 }
 
 func (b *book) judgeDrills(it Item, s Store, full, others []Drill, c *Cell) (out []Reason) {
@@ -613,8 +631,8 @@ func (b *book) judgeDrills(it Item, s Store, full, others []Drill, c *Cell) (out
 	truth := Truth(d)
 	// 새 사본의 실패는 그 사본이나 더 새 사본이 되살아나야 풀린다. 옛 사본을 되살려 봤다고 풀리지 않는다
 	var bad []Drill
-	best := d
-	latest := map[string]string{} // 사본마다 마지막 시험. 같은 사본이 그 뒤에 실패했으면 앞의 성공은 근거가 아니다
+	best, stale := d, max(b.future, b.extra[s.ID]) // 이 앞의 시험은 근거가 되지 못한다
+	latest := map[string]string{}                  // 사본마다 마지막 시험. 같은 사본이 그 뒤에 실패했으면 앞의 성공은 근거가 아니다
 	for _, e := range full {
 		latest[e.From.Snapshot] = e.ID
 	}
@@ -627,7 +645,7 @@ func (b *book) judgeDrills(it Item, s Store, full, others []Drill, c *Cell) (out
 		}
 		// 옛 사본을 나중에 되살려 봤어도, 근거로는 더 새 사본의 시험을 쓴다
 		if len(truth) == 0 && len(t) == 0 && latest[e.From.Snapshot] == e.ID && e.Seq > b.gap && !b.gone[s.ID][e.From.Snapshot] && e.From.AsOf.After(best.From.AsOf) &&
-			(e.From.Where == s.Where() || best.From.Where != s.Where()) && (!b.knowing(s, best) || b.knowing(s, e)) { // 옮기기 전이나 건드려지기 전의 시험이, 그 뒤에 한 시험을 밀어내지 않는다
+			(e.From.Where == s.Where() || best.From.Where != s.Where()) && (!b.knowing(s, best) || b.knowing(s, e)) && (e.Seq > stale || best.Seq <= stale) { // 옮기기 전이나 건드려지기 전의 시험이, 그 뒤에 한 시험을 밀어내지 않는다
 			best = e
 		}
 	}
@@ -974,15 +992,12 @@ func (b *book) took(backups []Run, s Store) time.Duration {
 	return d
 }
 
-func (b *book) rpo(it Item, s Store, backups []Run, newest *SnapRef, past bool) Axis {
+func (b *book) rpo(it Item, s Store, backups []Run, newest *SnapRef, note, fix string) Axis {
 	now := "아직 사본이 없습니다"
 	var age time.Duration
 	if newest != nil {
 		age = b.now.Sub(newest.AsOf)
-		now = fmt.Sprintf("지금 사고가 나면 약 %s 치를 잃습니다", Span(age))
-		if past {
-			now += "(건드려진 뒤에 되살려 본 사본으로 셈)"
-		}
+		now = fmt.Sprintf("지금 사고가 나면 약 %s 치를 잃습니다", Span(age)) + note
 	}
 	if it.Goal.RPOMin <= 0 {
 		return Axis{"unset", "목표 미설정. " + now, "자료를 몇 시간 치까지 잃어도 되는지 정해 주세요"}
@@ -996,10 +1011,6 @@ func (b *book) rpo(it Item, s Store, backups []Run, newest *SnapRef, past bool) 
 		if every+took > goal {
 			return Axis{"cannot", fmt.Sprintf("이 설정으로는 목표를 지킬 수 없음: 목표는 %s인데 백업은 %s마다입니다. %s", Span(goal), Span(every), now), fixInterval(goal-took, it)}
 		}
-	}
-	fix := "지금 백업하세요"
-	if past {
-		fix = "저장소의 열쇠를 바꾸고, 새 자리로 다시 복사하세요"
 	}
 	if age > goal {
 		return Axis{"over", fmt.Sprintf("목표 넘김(%s): 목표는 %s, %s", Span(age-goal), Span(goal), now), fix}

@@ -29,7 +29,7 @@ section, tr { break-inside: avoid; } code { font: 8.5pt/1.4 "JetBrains Mono", Co
 <table><tr><th>단계</th><th>누가</th><th class="n">상태</th><th class="n">목표</th><th class="n">걸린 시간</th></tr>
 {{range .Rows}}<tr><td>{{.Title}}{{if .Note}}<br><span class="small">{{.Note}}</span>{{end}}{{range .Stuck}}<br><span class="small bad">막힘 {{stamp .At}}: {{.Why}}</span>{{end}}</td><td>{{.Who}}{{if and .By (ne .By "노아")}}<br><span class="small">{{.By}}</span>{{end}}</td><td class="n">{{.Word}}</td><td class="n">{{.Goal}}</td><td class="n">{{.Took}}{{if .Over}} <b class="part">넘김</b>{{end}}</td></tr>
 {{end}}</table>
-<p><b>재해부터 모든 단계가 끝날 때까지: {{.Until}}</b> <span class="small">되살린 뒤에 사람이 확인한 시간까지입니다.</span></p></section>{{end}}
+<p><b>{{.UntilWhat}}: {{.Until}}</b>{{if ne .E.Result "interrupted"}} <span class="small">되살린 뒤에 사람이 확인한 시간까지입니다.</span>{{end}}</p></section>{{end}}
 
 <section><h2>어디서 어떻게 했나</h2><table class="k">
 <tr><th>저장소</th><td>{{if eq .E.Place "far"}}다른 장소{{else}}가까운 곳{{end}} · {{.E.Where}}{{if .E.PaperID}} · 복구 종이 <code>{{.E.PaperID}}</code>의 값으로 엶{{end}}</td></tr>

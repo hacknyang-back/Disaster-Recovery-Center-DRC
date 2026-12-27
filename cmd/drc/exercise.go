@@ -194,7 +194,7 @@ func (c *client) pastExercises(ctx context.Context) error {
 	}
 	for _, e := range l[:min(len(l), 5)] {
 		fmt.Fprintf(out1, "%s  %s  %s\n  %s\n", e.ID, core.Stamp(e.Start), report.Word(e.Result), e.Headline)
-		if !e.Sealed {
+		if !e.Sealed && !e.End.IsZero() {
 			fmt.Fprintln(out1, "  주의: 기록장에 적힌 것과 다릅니다. 뒤에 바뀐 기록입니다")
 		}
 	}

@@ -1161,3 +1161,15 @@ func TestLogIsAsStrictAsADrill(t *testing.T) {
 		}
 	}
 }
+
+// 이 컴퓨터에 PostgreSQL이 없어 켜 보지도 못한 것을 "원본과 다름"이라고 하면, 재해 날에 백업이 망가진 줄 안다.
+func TestLogOfAnErrorIsNotAMismatch(t *testing.T) {
+	r := Result{Item: "i_1", Name: "DB", Kind: "postgres", Snapshot: "k1", AsOf: day(1), DB: &core.DBCompare{}, Fetch: 1, Done: day(2), err: errors.New("PostgreSQL이 없습니다")}
+	if l := r.Log(core.From{Store: "s"}, core.Machine{}); l.Drill.Result != core.ResFailed || !l.Ready.IsZero() || l.OK {
+		t.Errorf("%+v %s", l, l.Drill.Result)
+	}
+	r.DB.Mismatch = 1
+	if l := r.Log(core.From{Store: "s"}, core.Machine{}); l.Drill.Result != core.ResMismatch {
+		t.Error(l.Drill.Result)
+	}
+}

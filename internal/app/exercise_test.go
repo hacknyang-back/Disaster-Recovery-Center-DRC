@@ -6,7 +6,9 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -290,10 +292,93 @@ func TestTouchedAfterApproval(t *testing.T) {
 	if e.Approved != nil || e.Steps[2].State != "doing" || e.Steps[3].State != "waiting" || e.Best.IsZero() || len(e.Hints) == 0 {
 		t.Fatalf("건드려지기 전의 승인으로 되살린다: %+v %+v", e.Approved, e.Steps)
 	}
+	if len(e.Steps[2].Stuck) != 1 || !strings.Contains(e.Steps[2].Stuck[0].Why, "풀었습니다") {
+		t.Errorf("푼 승인이 기록에 없다: %+v", e.Steps[2])
+	}
 	hash, err := w.a.ChooseExercise(core.Choice{At: e.Best})
 	must(t, err)
 	must(t, w.a.ApproveExercise(hash))
 	if l := w.restored().Items[0]; !l.OK {
+		t.Fatalf("%+v", l)
+	}
+	// 다 되살린 뒤에는 저장소가 또 건드려져도, 그 일을 한 승인이 남는다
+	was, _ := w.a.Exercise()
+	w.stop()
+	w.open()
+	w.a.exMu.Lock()
+	w.a.ex.Best = w.a.ex.Best.Add(-time.Hour)
+	w.a.ex.Approved.Hash = w.a.ex.Hash()
+	w.a.exMu.Unlock()
+	must(t, w.a.OpenExercise(ctx, id, pw, p.AccessKey, p.SecretKey))
+	if e, _ := w.a.Exercise(); e.Approved == nil || !e.Approved.At.Equal(was.Approved.At) || e.Steps[2].State != "done" {
+		t.Errorf("되살린 일의 승인이 사라졌다: %+v %+v", e.Approved, e.Steps[2])
+	}
+}
+
+type slowEng struct {
+	engine.Engine
+	in, out chan struct{}
+	seen    atomic.Bool
+}
+
+func (e *slowEng) Open(c context.Context, r engine.Repo, s engine.Secrets, o engine.OpenOpts) (engine.Session, error) {
+	x, err := e.Engine.Open(c, r, s, o)
+	if e.seen.CompareAndSwap(false, true) { // 처음 여는 것만 붙잡는다
+		close(e.in)
+		<-e.out
+	}
+	return x, err
+}
+
+// 옛 종이로 여는 동안 보관할 곳을 옮기고 새 종이로 먼저 열었으면, 뒤늦게 끝난 옛 것이 여는 곳을 바꿔치지 못한다.
+func TestTwoOpensAtOnce(t *testing.T) {
+	w := newWorld(t)
+	w.ok(w.a.Backup(w.item))
+	_, p, err := w.a.MakePaper("")
+	must(t, err)
+	id, pw := w.words(p)
+	_, err = w.a.StartExercise(true, time.Time{})
+	must(t, err)
+	good := w.a.eng
+	slow := &slowEng{Engine: good, in: make(chan struct{}), out: make(chan struct{})}
+	w.a.eng = slow
+	first := make(chan error, 1)
+	go func() { first <- w.a.OpenExercise(ctx, id, pw, "", "") }()
+	<-slow.in
+	_, _, err = w.a.MoveOffice(ctx, filepath.Join(t.TempDir(), "새 자리"))
+	must(t, err)
+	w.ok(w.a.Backup(w.item))
+	_, p, err = w.a.MakePaper("")
+	must(t, err)
+	id, pw = w.words(p)
+	must(t, w.a.OpenExercise(ctx, id, pw, "", ""))
+	close(slow.out)
+	if err := <-first; err == nil || !strings.Contains(err.Error(), "보관하는 곳이 바뀌었습니다") {
+		t.Fatalf("뒤늦게 연 옛 저장소로 바뀐다: %v", err)
+	}
+	if e, _ := w.a.Exercise(); w.a.exPaper.Store.Path != e.Where {
+		t.Errorf("보이는 곳 %s, 여는 곳 %s", e.Where, w.a.exPaper.Store.Path)
+	}
+}
+
+// 상해서 이어 할 수 없는 훈련도 말없이 사라지지 않는다.
+func TestBrokenExerciseIsShown(t *testing.T) {
+	w := newWorld(t)
+	e, err := w.a.StartExercise(true, time.Time{})
+	must(t, err)
+	if l := w.a.Exercises(); len(l) != 0 {
+		t.Fatalf("하고 있는 훈련이 지난 훈련에 있다: %+v", l)
+	}
+	w.stop()
+	e.Steps = slices.Clone(e.Steps)
+	e.Steps[3].ID = "elsewhere"
+	_, err = w.a.saveExercise(&e)
+	must(t, err)
+	w.open()
+	if x, _ := w.a.Exercise(); x != nil {
+		t.Fatal("상한 기록을 잇는다")
+	}
+	if l := w.a.Exercises(); len(l) != 1 || l[0].Result != core.ResInterrupted || !strings.Contains(l[0].Headline, "이어서 할 수 없습니다") {
 		t.Fatalf("%+v", l)
 	}
 }

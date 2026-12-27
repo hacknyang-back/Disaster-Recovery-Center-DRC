@@ -54,7 +54,7 @@ func DefaultPlan(t Target) Plan {
 	items := slices.Clone(t.Items)
 	slices.SortStableFunc(items, func(a, b Item) int { return a.Rank - b.Rank })
 	for i, it := range items {
-		add(Step{ID: "restore_" + it.ID, Title: fmt.Sprintf("%d순위 되살려 견주기: %s", i+1, it.Label()), Who: "drc", Action: ActRestore, Item: it.ID})
+		add(Step{ID: "restore_" + it.ID, Title: fmt.Sprintf("%d순위 되살려 견주기: %.150s", i+1, it.Label()), Who: "drc", Action: ActRestore, Item: it.ID})
 	}
 	add(Step{ID: "forget", Title: "지워 달라고 한 사람의 목록을 다시 적용한다", Who: "person", Action: ActPerson, GoalMin: 10})
 	add(Step{ID: "look", Title: "업무 담당자가 눈으로 본다", Who: "person", Action: ActPerson, GoalMin: 10})
@@ -67,8 +67,8 @@ func (p Plan) Check(t Target) error {
 	if p.Format != FormatPlan {
 		return ErrBadData
 	}
-	if len(p.Steps) < 5 || len(p.Steps) > 100 {
-		return errors.New("순서표의 단계는 5개에서 100개까지입니다")
+	if most := 100 + len(t.Items); len(p.Steps) < 5 || len(p.Steps) > most {
+		return fmt.Errorf("순서표의 단계는 5개에서 %d개까지입니다", most)
 	}
 	at, seen, waits := map[string]int{}, map[string]string{}, p.waits() // 한 번만 나와야 하는 일
 	for i, s := range p.Steps {

@@ -88,9 +88,12 @@ func (r Result) Log(from core.From, m core.Machine) core.ItemLog {
 		d.Files = &r.Files
 	}
 	// 훈련과 같은 잣대로 본다. 표의 구조가 다르거나, 부탁한 지점에 닿지 못했거나, 색인이 깨진 것도 "일부만"이 아니라 다른 것이다
-	if slices.ContainsFunc(core.Truth(d), func(x core.Reason) bool { return x.State == core.Fail }) {
+	switch bad := slices.ContainsFunc(core.Truth(d), func(x core.Reason) bool { return x.State == core.Fail }); {
+	case r.err != nil && (r.DB == nil || r.DB.Mismatch == 0) && r.Files.Mismatch+r.Files.Missing == 0 && len(r.Missing) == 0:
+		d.Result = core.ResFailed // 켜 보지도 못했으면 원본과 다른 것이 아니라 모르는 것이다
+	case bad:
 		d.Result = core.ResMismatch
-	} else if r.OK {
+	case r.OK:
 		d.Result = core.ResOK
 	}
 	if r.err == nil && r.Fetch > 0 && d.Result != core.ResMismatch { // 받지도 못했으면 쓸 수 있는 것이 아니다. 다르게 나온 것도 그렇다

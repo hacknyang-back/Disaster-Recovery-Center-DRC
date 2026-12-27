@@ -699,3 +699,77 @@ func TestUnmeasuredExerciseKeepsTheOver(t *testing.T) {
 		t.Error("재지 못한 훈련으로 목표를 지켰다고 한다")
 	}
 }
+
+// 지금 모습이 다시 열렸다는 것은 그 항목의 시험이 아니어도 안다: 복사가 됐거나, 다른 항목의 시험이 열었다.
+func TestRepairSeenElsewhere(t *testing.T) {
+	seen := func(add func(w *world)) (Verdict, Cell) {
+		return afterTamper(func(w *world) {
+			add(w)
+			d := *w.find("d_db_s_far_0").Drill
+			d.ID, d.Start, d.End = "again", t0.Add(3*time.Minute), t0.Add(3*time.Minute+time.Second)
+			wreck(&d)
+			w.drill(d)
+		}, nil)
+	}
+	red := func(v Verdict) bool { return v.Answer.Color == "red" }
+	if v, _ := seen(func(*world) {}); v.Answer.Color != "green" {
+		t.Fatalf("%+v", v.Answer)
+	}
+	if v, _ := seen(func(w *world) {
+		w.run(Run{ID: "c9", Job: "copy", Store: "s_far", Start: t0.Add(time.Minute), End: t0.Add(2 * time.Minute), Result: ResOK})
+	}); !red(v) {
+		t.Errorf("복사가 된 뒤에 새로 안 열리는데 넘긴다: %+v", v.Answer)
+	}
+	if v, _ := seen(func(w *world) {
+		d := *w.find("d_up_s_far_0").Drill
+		d.ID, d.Start, d.End = "up_now", t0.Add(time.Minute), t0.Add(2*time.Minute)
+		today(&d)
+		w.drill(d)
+	}); !red(v) {
+		t.Errorf("다른 항목의 시험이 지금 모습을 연 뒤에 새로 안 열리는데 넘긴다: %+v", v.Answer)
+	}
+}
+
+// 건드려지지 않은 저장소에서 지난 때를 골라 훈련했으면, 건드려졌다고 말하지 않는다.
+func TestPastByChoiceIsNotTampering(t *testing.T) {
+	w := green()
+	d := *w.find("d_db_s_far").Drill
+	d.ID, d.By, d.From.OpenedAt, d.Start, d.End = "d_past", "disaster", t0.Add(-time.Minute), t0.Add(time.Second), t0.Add(2*time.Second)
+	w.drill(d)
+	w.now = t0.Add(time.Minute)
+	for _, c := range Judge(w.t, w.ev, w.now).Cells {
+		if c.Place == PlaceFar && c.Item == d.Item && (strings.Contains(c.RPO.Text, "건드려진") || !strings.Contains(c.RPO.Text, "지난 모습") || strings.Contains(c.RPO.Fix, "열쇠")) {
+			t.Errorf("%+v", c.RPO)
+		}
+	}
+}
+
+// 모르는 사본을 찾은 뒤에 다시 한 시험을, 그 앞에 한 시험이 밀어내지 않는다.
+func TestStaleDrillDoesNotReplaceANewOne(t *testing.T) {
+	w := green()
+	w.check(Check{ID: "ex", Store: "s_far", What: "present", At: t0.Add(time.Second), Value: CheckValue{New: []string{"k_unknown"}}})
+	find := func() (c Cell) {
+		for _, x := range Judge(w.t, w.ev, w.now).Cells {
+			if x.Place == PlaceFar && x.Item == w.t.Items[0].ID {
+				c = x
+			}
+		}
+		return
+	}
+	gap := func(r Reason) bool { return r.Code == "record_gap" }
+	w.now = t0.Add(time.Minute)
+	if !slices.ContainsFunc(find().Reasons, gap) {
+		t.Fatalf("자료가 틀렸다: %+v", find().Reasons)
+	}
+	for _, e := range w.ev {
+		if e.Drill != nil && e.Drill.Item == w.t.Items[0].ID && e.Drill.From.Store == "s_far" {
+			d := *e.Drill
+			d.ID, d.From.Snapshot, d.From.AsOf, d.Start, d.End = "d_older", "k_older", d.From.AsOf.Add(-time.Hour), t0.Add(2*time.Second), t0.Add(3*time.Second)
+			w.drill(d)
+			break
+		}
+	}
+	if slices.ContainsFunc(find().Reasons, gap) {
+		t.Errorf("다시 되살려 봤는데 안 했다고 한다: %+v", find().Reasons)
+	}
+}
