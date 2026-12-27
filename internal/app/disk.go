@@ -123,7 +123,7 @@ func (a *App) brake(ctx context.Context, it core.Item) bool {
 		<-r.done
 		if src, err := a.source(it); err == nil {
 			ctx, stop := context.WithTimeout(ctx, 20*time.Second)
-			_ = src.DropSlot(ctx) // 못 지워도 지킴이와 DB의 한도가 있다
+			_, _ = src.Leave(ctx) // 못 지워도 지킴이와 DB의 한도가 있다
 			stop()
 		}
 	}
@@ -135,7 +135,7 @@ func (a *App) brake(ctx context.Context, it core.Item) bool {
 	if last || useless {
 		if l, err := os.ReadDir(a.wal(it.ID)); err == nil {
 			for _, e := range l {
-				_ = os.Remove(filepath.Join(a.wal(it.ID), e.Name()))
+				_ = os.RemoveAll(filepath.Join(a.wal(it.ID), e.Name()))
 			}
 		}
 	}

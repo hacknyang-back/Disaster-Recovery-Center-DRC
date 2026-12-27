@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/db/dbsrc"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/db/pgroom"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/db/pgsum"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/engine"
@@ -63,40 +64,12 @@ func (s Source) Base(ctx context.Context, in Info, into engine.EmptyDir, fast bo
 		return nil, err
 	}
 	if r.Code != 0 {
-		return nil, engine.Detail(fail(r.Stderr), r.Stderr)
+		return nil, engine.Detail(dbsrc.Fail(r.Stderr), r.Stderr)
 	}
 	if err := pgroom.Verify(ctx, s.BinDir, data); err != nil {
 		return nil, err
 	}
 	return s.confs(ctx, c, in, filepath.Join(root, ConfDir))
-}
-
-// fail 은 PostgreSQL 도구의 말을 우리 오류의 이름으로 바꾼다. 모르면 모른다고 한다.
-func fail(said string) error {
-	for _, k := range []struct {
-		say string
-		err error
-	}{
-		{"No space left", engine.ErrFull}, {"password authentication failed", engine.ErrDenied}, {"no pg_hba.conf entry", engine.ErrDenied}, {"permission denied", engine.ErrDenied},
-		{"no password supplied", engine.ErrDenied}, {"Peer authentication failed", engine.ErrDenied}, {"Connection refused", engine.ErrUnreachable}, {"could not connect", engine.ErrUnreachable},
-		{"No such file or directory", engine.ErrUnreachable}, {"timeout expired", engine.ErrUnreachable}, {"shutting down", engine.ErrUnreachable}, {"starting up", engine.ErrUnreachable},
-	} {
-		if strings.Contains(said, k.say) {
-			return k.err
-		}
-	}
-	return engine.ErrUnknown
-}
-
-// Named 는 연결하다 난 오류에 우리 이름을 붙인다. 이미 이름이 있으면 그대로 둔다. 서버의 말에는 비밀번호가 들어 있지 않다.
-func Named(err error) error {
-	if err == nil || engine.Code(err) != "unknown" || errors.Is(err, ErrLogBroken) {
-		return err
-	}
-	if k := fail(err.Error()); k != engine.ErrUnknown {
-		return engine.Detail(k, err.Error())
-	}
-	return err
 }
 
 // confs 는 설정을 함께 담는다. 파일을 못 읽는 계정이면 DB에 물어본 값이라도 담고, 무엇을 못 담았는지 말한다.

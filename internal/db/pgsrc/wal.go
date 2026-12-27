@@ -17,13 +17,16 @@ import (
 	"time"
 
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/core"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/db/dbsrc"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/db/pgsum"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/engine"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/proc"
 )
 
-// ErrLogBroken 은 서버가 변경 기록을 이미 버린 것이다. 여기서부터 이어 붙일 수 없으므로 전체를 다시 떠야 한다.
-var ErrLogBroken = errors.New("변경 기록이 끊겼습니다. 전체를 다시 뜹니다")
+var (
+	ErrLogBroken = dbsrc.ErrLogBroken
+	ErrNoLog     = dbsrc.ErrNoLog
+)
 
 // MakeSlot 은 우리 슬롯이 없으면 만든다. 있으면 그대로 둔다. made가 참이면 전의 기록과 이어지지 않는다.
 func (s Source) MakeSlot(ctx context.Context) (made bool, err error) {
@@ -110,7 +113,7 @@ func (s Source) Receive(ctx context.Context, dir string) error {
 		strings.Contains(r.Stderr, "replication slot") && strings.Contains(r.Stderr, "does not exist"):
 		return fmt.Errorf("%w\n%s", ErrLogBroken, r.Stderr)
 	}
-	return engine.Detail(fail(r.Stderr), r.Stderr)
+	return engine.Detail(dbsrc.Fail(r.Stderr), r.Stderr)
 }
 
 // Stamp 는 변경 기록에 이름표를 남기고, 받는 쪽이 거기까지 받을 때까지 기다린다. 여기까지는 우리 손에 있다.
@@ -279,9 +282,6 @@ func seal(dir string, l core.LogHead) (sum, timeline string, err error) {
 	tli, err := strconv.ParseUint(name[:8], 16, 32)
 	return hex.EncodeToString(h.Sum(nil)), strconv.FormatUint(tli, 10), err
 }
-
-// ErrNoLog 는 마지막으로 담은 뒤에 새로 끝난 작업이 없는 것이다.
-var ErrNoLog = errors.New("새로 담을 변경 기록이 없습니다")
 
 var commitLine = regexp.MustCompile(`^rmgr: Transaction [^,]*, tx: +\d+, lsn: ([0-9A-F]+/[0-9A-F]+), prev [0-9A-F]+/[0-9A-F]+, desc: COMMIT(?:_PREPARED \d+:)? (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)?) UTC`)
 

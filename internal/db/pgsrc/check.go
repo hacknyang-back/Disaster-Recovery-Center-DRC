@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/core"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/db/dbsrc"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/db/pgroom"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/db/pgsum"
 )
@@ -21,31 +22,15 @@ type Source struct {
 	Slot   string // 우리 것이라고 알아볼 이름
 }
 
-// Finding 은 연결을 확인하다가 알게 된 것이다. Stop이면 고치기 전에는 백업할 수 없다.
-type Finding struct {
-	Code string `json:"code"`
-	Text string `json:"text"`
-	Fix  string `json:"fix,omitempty"` // 관리자가 붙여 넣을 명령
-	Stop bool   `json:"stop"`
-}
-
-type Info struct {
-	Server    core.DBServer
-	DataDir   string
-	Databases []string
-	Closed    []string // 접속을 막아 둔 DB. 사본에는 들어가지만 견줄 수 없다
-	Bytes     int64
-	SlotKeep  int64 // max_slot_wal_keep_size, MB. -1이면 끝없이 쌓인다
-	Confs     map[string]string
-}
+type (
+	Finding = dbsrc.Finding
+	Info    = dbsrc.Info
+)
 
 // Of 는 항목에 적힌 DB에 붙는 길이다. 슬롯 이름은 항목의 번호로 정해지므로 남의 슬롯을 건드리지 않는다.
 func Of(d core.DBConn, password, item string) Source {
 	return Source{Addr: pgsum.Addr{Host: d.Host, Port: d.Port, User: d.User, Password: password}, BinDir: d.BinDir, Slot: "drc_" + strings.TrimPrefix(item, "i_")}
 }
-
-// SecretName 은 그 항목의 DB 비밀번호를 넣어 두는 이름이다.
-func SecretName(item string) string { return "db_" + item }
 
 // Account 는 관리자가 한 번 붙여 넣을 명령이다. 표를 고치는 권한은 없다.
 func Account(password string, keepGB int64) string {
@@ -93,7 +78,9 @@ func (s Source) Check(ctx context.Context) (in Info, out []Finding, err error) {
 		return in, nil, err
 	}
 	defer c.Close()
-	add := func(code, text, fix string, stop bool) { out = append(out, Finding{code, text, fix, stop}) }
+	add := func(code, text, fix string, stop bool) {
+		out = append(out, Finding{Code: code, Text: text, Fix: fix, Stop: stop})
+	}
 	get := map[string]string{}
 	rows, err := c.Rows(ctx, `select name, coalesce(setting,'') from pg_settings where name in ('server_version','server_version_num','wal_level','max_slot_wal_keep_size','synchronous_standby_names',
  'data_directory','config_file','hba_file','ident_file','max_wal_senders','max_replication_slots','full_page_writes','fsync')`)

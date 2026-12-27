@@ -369,7 +369,7 @@ var ErrNoFar = errors.New("다른 장소로 보내는 일은 Windows에서 아�
 // ErrNoExercise 는 재해 훈련의 부탁에 하는 답이다.
 var ErrNoExercise = errors.New("재해 훈련은 Windows에서 아직 하지 않습니다. 되살려 보기와 복구 종이의 확인은 됩니다")
 
-var errNoDB = errors.New("PostgreSQL을 지키는 일은 Windows에서 아직 하지 않습니다. 리눅스의 노아를 쓰세요")
+var errNoDB = errors.New("DB를 지키는 일은 Windows에서 아직 하지 않습니다. 리눅스의 노아를 쓰세요")
 
 // readable 은 지킬 폴더로 고른 곳을 그 사람이 열어 볼 수 있는지다. 공유 폴더는 그 사람이 맡긴 계정으로 본다.
 func (d *desk) readable(who *windows.Caller, p string) (string, error) {

@@ -33,12 +33,12 @@ func (c *client) exercise(ctx context.Context, pos []string, q exerciseArgs) err
 	}
 	var ok map[string]any
 	var s app.State
-	if do := arg(0); do != "" && do != "report" { // 종이의 값은 켜져 있는 일꾼의 메모리에만 있다
-		if a, err := dial(ctx); err != nil {
-			return errors.New("훈련은 일꾼이 켜져 있어야 합니다. drc agent를 먼저 켜세요")
-		} else {
-			a.close()
+	const off = "일꾼을 먼저 켜세요. 훈련은 켜져 있는 일꾼이 합니다: drc agent"
+	if do := arg(0); c.own && do != "report" { // 종이의 값은 켜져 있는 일꾼의 메모리에만 있다. 이 명령이 잠깐 켠 것은 곧 꺼진다
+		if do != "" {
+			return errors.New(off)
 		}
+		fmt.Fprintln(out1, off)
 	}
 	switch arg(0) {
 	case "":

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -21,6 +22,7 @@ import (
 	"time"
 
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/core"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/db/mysrc"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/db/pgsrc"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/manifest"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/web"
@@ -470,9 +472,12 @@ func (a *App) api() http.Handler {
 	type dbq struct {
 		Host, User, Password, Name string
 		Port                       int
-		Bin                        string
+		Bin, Tool, Kind            string // Kind를 안 적으면 postgres
 	}
 	on("GET /api/db/account", func(r *http.Request) (any, error) { // 관리자가 한 번 칠 명령. 비밀번호는 사람이 정해 넣는다
+		if k := r.URL.Query().Get("kind"); k == "mariadb" || k == "mysql" {
+			return map[string]string{"sql": mysrc.Account(k, "여기에-긴-비밀번호")}, nil
+		}
 		return map[string]string{"sql": pgsrc.Account("여기에-긴-비밀번호", 10)}, nil
 	})
 	on("POST /api/db/check", func(r *http.Request) (any, error) { // 아무것도 바꾸지 않는다
@@ -480,21 +485,21 @@ func (a *App) api() http.Handler {
 		if err := body(r, &q); err != nil {
 			return nil, err
 		}
-		return a.CheckDB(r.Context(), core.DBConn{Host: q.Host, Port: q.Port, User: q.User, BinDir: q.Bin}, q.Password)
+		return a.CheckDB(r.Context(), cmp.Or(q.Kind, "postgres"), core.DBConn{Host: q.Host, Port: q.Port, User: q.User, BinDir: q.Bin, ToolDir: q.Tool}, q.Password)
 	})
 	on("POST /api/db/change", func(r *http.Request) (any, error) {
-		var q struct{ Item, User, Password, Bin string }
+		var q struct{ Item, User, Password, Bin, Tool string }
 		if err := body(r, &q); err != nil {
 			return nil, err
 		}
-		return a.ChangeDB(r.Context(), q.Item, q.User, q.Password, q.Bin)
+		return a.ChangeDB(r.Context(), q.Item, q.User, q.Password, q.Bin, q.Tool)
 	})
 	on("POST /api/db", func(r *http.Request) (any, error) {
 		var q dbq
 		if err := body(r, &q); err != nil {
 			return nil, err
 		}
-		id, c, err := a.AddDB(r.Context(), core.DBConn{Host: q.Host, Port: q.Port, User: q.User, BinDir: q.Bin}, q.Password, q.Name)
+		id, c, err := a.AddDB(r.Context(), cmp.Or(q.Kind, "postgres"), core.DBConn{Host: q.Host, Port: q.Port, User: q.User, BinDir: q.Bin, ToolDir: q.Tool}, q.Password, q.Name)
 		return map[string]any{"id": id, "check": c}, err
 	})
 	on("POST /api/backup", func(r *http.Request) (any, error) {

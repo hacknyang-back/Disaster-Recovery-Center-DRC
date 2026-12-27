@@ -70,6 +70,8 @@ var problemWords = map[string]string{
 	"db_not_started":  "되살린 DB가 켜지지 않음",
 	"db_unsafe":       "안전하게 되살릴 수 없는 DB",
 	ProbNotReached:    "부탁한 지점까지 되살아나지 않음",
+	ProbStatement:     "변경 기록이 줄이 아니라 명령으로 적혀 있어(STATEMENT), 다시 돌린 결과가 원본과 같다고 할 수 없음",
+	ProbClockMixed:    "되돌린 시각의 앞뒤에서 작업의 시각과 순서가 뒤섞여 있어, 그 시각의 모습이라고 할 수 없음",
 	ProbTampered:      "누가 다른 장소의 조각을 건드림",
 	"wrong_password":  "자료 암호가 틀림",
 	"denied":          "열쇠에 권한이 없음",

@@ -176,6 +176,8 @@ const (
 	ProbNoMark        = "no_mark"            // 비교할 수 있는 기준점을 얻지 못함
 	ProbNotReached    = "target_not_reached" // 부탁한 지점에 닿지 못함
 	ProbDBNotReady    = "db_not_ready"       // DB에 연결하지 못했거나 백업할 준비가 안 됨
+	ProbStatement     = "statement_log"      // 변경 기록이 명령으로 적혀 있어, 다시 돌린 결과가 원본과 같다고 할 수 없음
+	ProbClockMixed    = "clock_mixed"        // 되돌릴 시각의 앞뒤에서 작업의 시각과 순서가 뒤섞임
 	ProbTampered      = "store_tampered"     // 누가 다른 장소의 조각을 숨기거나 덮음
 )
 

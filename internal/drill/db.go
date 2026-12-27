@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/core"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/db/myroom"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/db/pgroom"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/db/pgsum"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/engine"
@@ -31,7 +32,8 @@ type DBJob struct {
 	DB    bool           `json:"db"` // 언제나 참. 폴더 비교와 가른다
 	Room  string         `json:"room"`
 	Item  string         `json:"item"`
-	Bin   string         `json:"bin"` // PostgreSQL 프로그램
+	Bin   string         `json:"bin"`            // DB 프로그램
+	Tool  string         `json:"tool,omitempty"` // 백업 도구가 다른 폴더에 있으면 그 자리
 	Libc  string         `json:"libc"`
 	At    time.Time      `json:"at,omitzero"` // 이 시각까지. 비우면 받아 둔 끝까지
 	Keep  bool           `json:"keep"`        // 진짜 되살리기: 끝난 뒤 사람이 켤 수 있게 둔다
@@ -51,6 +53,7 @@ type DBResult struct {
 	Replay  float64        `json:"replay"`
 	Compare float64        `json:"compare"`
 	Notes   []string       `json:"notes,omitempty"`
+	Doubts  []string       `json:"doubts,omitempty"`  // 견준 것은 같아도 초록이라고 할 수 없는 까닭
 	Missing []string       `json:"missing,omitempty"` // 꼭 있어야 하는데 없거나 빈 표
 }
 
@@ -59,11 +62,11 @@ func DB(ctx context.Context, in io.Reader) (r DBResult) {
 	fail := func(err error) DBResult {
 		r.Problem, r.Detail = engine.Code(err), err.Error()
 		switch {
-		case errors.Is(err, pgroom.ErrNotReached):
+		case errors.Is(err, pgroom.ErrNotReached), errors.Is(err, myroom.ErrNotReached):
 			r.Problem = core.ProbNotReached
-		case errors.Is(err, pgroom.ErrStart):
+		case errors.Is(err, pgroom.ErrStart), errors.Is(err, myroom.ErrStart):
 			r.Problem = "db_not_started"
-		case errors.Is(err, pgroom.ErrUnsafe):
+		case errors.Is(err, pgroom.ErrUnsafe), errors.Is(err, myroom.ErrUnsafe):
 			r.Problem = "db_unsafe"
 		}
 		return r
@@ -85,11 +88,14 @@ func DB(ctx context.Context, in io.Reader) (r DBResult) {
 	if err := pgroom.ReadJSON(filepath.Join(j.Room, LogDir, LogName), core.FormatLog, &l); err != nil {
 		return fail(fmt.Errorf("%w: 변경 기록의 첫 장을 읽지 못했습니다: %v", engine.ErrCorrupt, err))
 	}
-	if m.Item != j.Item || l.Item != j.Item || m.Server.System != l.System || m.Server.Kind != "postgres" {
+	if m.Item != j.Item || l.Item != j.Item || m.Server.System != l.System || m.Server.Kind == "" {
 		return fail(fmt.Errorf("%w: 서로 다른 DB의 기록이 섞여 있습니다", engine.ErrCorrupt))
 	}
 	r.Scope, r.Notes, r.Missing = m.Scope, m.Notes, m.Missing()
 	r.DB = core.DBCompare{Mark: "none", MarksTried: m.Try.Tried, MarksGot: m.Try.Got, SchemaEqual: true, IndexCheck: "not_needed"}
+	if m.Server.Kind != "postgres" {
+		return myDB(ctx, j, m, l, r, fail)
+	}
 
 	t0 := time.Now()
 	root := filepath.Join(j.Room, DataDir)

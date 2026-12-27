@@ -156,6 +156,22 @@ func (s *Server) One(q string) string {
 	return v
 }
 
+// Current 는 서버가 지금 쓰는 변경 기록의 이름이다.
+func (s *Server) Current() string {
+	s.T.Helper()
+	c := s.Admin("")
+	defer c.Close()
+	q := "show binary log status"
+	if c.Maria {
+		q = "show master status"
+	}
+	r, err := c.Rows(context.Background(), q)
+	if err != nil || len(r) != 1 {
+		s.T.Fatal(r, err)
+	}
+	return r[0][0]
+}
+
 func (s *Server) Conn() core.DBConn {
 	return core.DBConn{Host: s.Dir, Port: 3306, User: "drc_backup", BinDir: s.Bin, ToolDir: s.Tool}
 }

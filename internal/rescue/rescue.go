@@ -32,7 +32,7 @@ type Options struct {
 	Before time.Time         // 이 시각까지의 사본만. 공격을 받았으면 그 전으로
 	At     time.Time         // DB를 이 시각까지 되돌린다
 	Host   drill.Host        // DB를 켜 볼 칸. 비우면 DB는 받지 않는다
-	PG     string            // PostgreSQL 프로그램 폴더. 비우면 찾는다
+	Bins   map[string]string // DB 종류마다의 프로그램 폴더와, 백업 도구(xtrabackup)의 폴더. 없으면 찾는다
 	Say    func(line string) // 지금 하는 일
 }
 
@@ -563,7 +563,7 @@ func pass(ctx context.Context, x engine.Session, all []engine.Snapshot, n int, o
 		}
 		do := func() error { return one(ctx, x, into.Path(), notes, lost[id], &r, o.Say) }
 		if s := last[id]; s.Tags["kind"] == "base" {
-			r.Kind = "postgres"
+			r.Kind = engine.DBKind(s)
 			do = func() error { return db(ctx, x, into.Path(), all, s, truth[s.ID], &r, o) }
 		}
 		t0 := time.Now()
@@ -680,7 +680,7 @@ func db(ctx context.Context, x engine.Session, into string, all []engine.Snapsho
 	if p := o.Paper.Store.Path; p != "" {
 		hidden = append(hidden, p)
 	}
-	q, err := restoreDB(ctx, x, dbrescue.Spec{Host: o.Host, Item: r.Item, Into: d, Truth: truth, Base: whole, Log: log, At: o.At, Bin: o.PG, Hidden: hidden,
+	q, err := restoreDB(ctx, x, dbrescue.Spec{Host: o.Host, Item: r.Item, Into: d, Truth: truth, Base: whole, Log: log, At: o.At, Bins: o.Bins, Hidden: hidden,
 		Say: func(t string) { o.Say(r.Name + ": " + t) }})
 	r.Fetch, r.Replay, r.Compare, r.Rows, r.Bytes, r.DB, r.Notes, r.Missing = q.Fetch, q.Start+q.Replay, q.Compare, q.Rows, whole.Bytes, &q.DB, q.Notes, q.Missing
 	if err != nil {

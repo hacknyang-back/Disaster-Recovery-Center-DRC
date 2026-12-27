@@ -520,17 +520,28 @@ func (r *Room) Leave(ctx context.Context) error {
 
 // Conf 는 사람이 되살린 DB를 켤 때 쓰는 작은 설정이다. 같은 컴퓨터에서 소켓으로만 들어올 수 있다. 밖에 여는 것은 사람이 확인하고 한다.
 func Conf(srv core.DBServer, server, data string) (string, error) {
+	common, err := Common(srv)
+	if err != nil {
+		return "", err
+	}
+	return common + "basedir = " + filepath.Dir(filepath.Dir(server)) + "\ndatadir = " + data + "\nsocket = " + Socket(data) +
+		"\nlog-error = " + filepath.Join(filepath.Dir(data), "db.log") + "\npid-file = " + filepath.Join(filepath.Dir(data), "db.pid") + "\n", nil
+}
+
+// ConfName 은 전체 사본의 conf 폴더에 든, 켜는 데 꼭 필요한 설정이다. 노아 없이 종이만으로 켤 때 쓴다.
+const ConfName = "noah.cnf"
+
+// Common 은 자리(폴더, 소켓)를 뺀 설정이다.
+func Common(srv core.DBServer) (string, error) {
 	set, err := settings(srv)
 	if err != nil {
 		return "", err
 	}
-	off := "disable-log-bin\nskip-replica-start\nmysqlx = OFF"
+	off := "disable-log-bin\nskip-replica-start\nmysqlx = OFF\npersisted-globals-load = OFF"
 	if srv.Kind == "mariadb" {
 		off = "skip-log-bin\nskip-slave-start"
 	}
-	s := "# 노아가 되살린 DB의 설정입니다. 원본의 설정 값은 옆의 conf/settings.json에 있습니다.\n# 내용을 확인한 다음 필요한 것만 옮기세요.\n[mysqld]\nbasedir = " + filepath.Dir(filepath.Dir(server)) +
-		"\ndatadir = " + data + "\nsocket = " + Socket(data) + "\nlog-error = " + filepath.Join(filepath.Dir(data), "db.log") + "\npid-file = " + filepath.Join(filepath.Dir(data), "db.pid") +
-		"\nskip-networking\nevent-scheduler = OFF\n" + off + "\nmax_allowed_packet = 1G\n"
+	s := "# 노아가 되살린 DB의 설정입니다. 원본의 설정 값은 옆의 conf/settings.json에 있습니다.\n# 내용을 확인한 다음 필요한 것만 옮기세요.\n# kind=" + srv.Kind + "\n# zone=" + Zone(srv) + "\n[mysqld]\nskip-networking\nevent-scheduler = OFF\n" + off + "\nmax_allowed_packet = 1G\n"
 	for _, kv := range set {
 		s += kv[0] + " = \"" + kv[1] + "\"\n"
 	}

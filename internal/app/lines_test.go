@@ -216,7 +216,7 @@ func TestOddDatabasesAreSaid(t *testing.T) {
 	w.pg.SQL("postgres", `revoke connect on database shop from public`)
 	it, err := w.a.item(w.item)
 	must(t, err)
-	if c, err := w.a.CheckDB(ctx, *it.DB, "backup-pw"); err != nil || c.OK {
+	if c, err := w.a.CheckDB(ctx, "postgres", *it.DB, "backup-pw"); err != nil || c.OK {
 		t.Fatalf("접속할 수 없는 DB가 있는데 백업할 수 있다고 한다: %+v %v", c, err)
 	}
 }
@@ -226,10 +226,10 @@ func TestChangeDBPassword(t *testing.T) {
 	w := newDB(t)
 	w.backup()
 	w.pg.SQL("postgres", `alter role drc_backup password 'new-pw'`)
-	if _, err := w.a.ChangeDB(ctx, w.item, "", "틀린것", ""); err == nil {
+	if _, err := w.a.ChangeDB(ctx, w.item, "", "틀린것", "", ""); err == nil {
 		t.Skip("이 시험용 DB는 비밀번호를 묻지 않는다")
 	}
-	if _, err := w.a.ChangeDB(ctx, w.item, "", "new-pw", w.pg.Bin); err != nil {
+	if _, err := w.a.ChangeDB(ctx, w.item, "", "new-pw", w.pg.Bin, ""); err != nil {
 		t.Fatal(err)
 	}
 	w.log()

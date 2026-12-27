@@ -307,7 +307,7 @@ func TestLogsDeletedAfterTheLastMark(t *testing.T) {
 	if n < 3 {
 		t.Fatalf("변경 기록이 %d개뿐이다", n)
 	}
-	l, err := rescue.Run(ctx, rescue.Options{Paper: sheet, Engine: w.a.eng, Into: filepath.Join(t.TempDir(), "새"), Host: drill.Host{Plat: w.a.plat, Programs: bin}, PG: w.pg.Bin})
+	l, err := rescue.Run(ctx, rescue.Options{Paper: sheet, Engine: w.a.eng, Into: filepath.Join(t.TempDir(), "새"), Host: drill.Host{Plat: w.a.plat, Programs: bin}, Bins: map[string]string{"postgres": w.pg.Bin}})
 	if err != nil || len(l) != 1 || !l[0].OK || !strings.Contains(strings.Join(l[0].Notes, " "), "모습으로 열었습니다") {
 		t.Fatalf("%v %+v", err, l)
 	}

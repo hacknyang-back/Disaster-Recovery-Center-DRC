@@ -65,6 +65,13 @@ func (s Source) Base(ctx context.Context, in dbsrc.Info, into engine.EmptyDir, f
 	if err := s.confs(ctx, conf); err != nil {
 		return nil, err
 	}
+	c, err := myroom.Common(in.Server)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(filepath.Join(conf, myroom.ConfName), []byte(c), 0o600); err != nil {
+		return nil, err
+	}
 	return []string{"설정 파일(my.cnf)은 담지 않았습니다. 기본값과 다른 설정의 값이 conf/settings.json에 있습니다"}, myroom.WriteList(root)
 }
 

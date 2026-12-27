@@ -53,7 +53,7 @@ func (w *world) tryRescue(at time.Time, pg string) ([]rescue.Result, error) {
 	s, _ := w.a.store("")
 	sec, err := w.a.secrets(s)
 	must(w.t, err)
-	return rescue.Run(ctx, rescue.Options{Paper: paper.Paper{Store: paper.PlaceOf(s), Password: sec.Password.Reveal()}, Engine: w.a.eng, Into: filepath.Join(w.t.TempDir(), "r"), At: at, PG: pg, Host: drill.Host{Plat: w.a.plat, Programs: w.a.o.Programs}})
+	return rescue.Run(ctx, rescue.Options{Paper: paper.Paper{Store: paper.PlaceOf(s), Password: sec.Password.Reveal()}, Engine: w.a.eng, Into: filepath.Join(w.t.TempDir(), "r"), At: at, Bins: map[string]string{"postgres": pg}, Host: drill.Host{Plat: w.a.plat, Programs: w.a.o.Programs}})
 }
 
 func (w *world) rescueAt(at time.Time, pg string) []rescue.Result {

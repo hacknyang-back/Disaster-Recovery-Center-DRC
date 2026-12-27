@@ -41,7 +41,7 @@ func newDBOn(t *testing.T, pg *pgtest.Server) *dbWorld {
 	w.open()
 	_, err := w.a.AddOffice(ctx, w.dst)
 	must(t, err)
-	id, c, err := w.a.AddDB(ctx, core.DBConn{Host: pg.Dir, Port: pg.Port, User: "drc_backup", BinDir: pg.Bin}, "backup-pw", "주문 DB")
+	id, c, err := w.a.AddDB(ctx, "postgres", core.DBConn{Host: pg.Dir, Port: pg.Port, User: "drc_backup", BinDir: pg.Bin}, "backup-pw", "주문 DB")
 	if err != nil {
 		t.Fatalf("%v %+v", err, c)
 	}
@@ -127,7 +127,8 @@ func TestLostSlot(t *testing.T) {
 	it, _ := w.a.item(w.item)
 	src, err := w.a.source(it)
 	must(t, err)
-	must(t, src.DropSlot(ctx))
+	_, err = src.Leave(ctx)
+	must(t, err)
 	for end := time.Now().Add(40 * time.Second); !w.a.broken1(it.ID) && time.Now().Before(end); {
 		time.Sleep(200 * time.Millisecond)
 	}

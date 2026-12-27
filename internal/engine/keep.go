@@ -21,6 +21,14 @@ func Covers(log, base Snapshot) bool {
 		len(l["from"]) == 24 && len(b["from"]) == 24 && l["from"][8:] <= b["from"][8:] && len(l["end"]) == 16 && l["end"] >= b["end"]
 }
 
+// DBKind 는 전체 사본에 든 DB의 종류다. 0.5까지는 PostgreSQL뿐이라 적지 않았다.
+func DBKind(s Snapshot) string {
+	if k := s.Tags["db"]; k == "mariadb" || k == "mysql" {
+		return k
+	}
+	return "postgres"
+}
+
 // DBAt 은 DB 서버의 시계로 본 때다. 전체 사본이면 다 뜬 때, 변경 기록이면 담긴 끝이다. 적혀 있지 않으면 저장한 때다.
 func (s Snapshot) DBAt() time.Time {
 	if n, err := strconv.ParseInt(s.Tags["at"], 10, 64); err == nil {

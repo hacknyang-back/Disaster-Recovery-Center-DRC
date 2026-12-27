@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/core"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/db/dbsrc"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/db/pgsrc"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/platform"
 )
@@ -54,7 +55,7 @@ func Look(ctx context.Context, home string, plat platform.Platform, say func(str
 		return nil, err
 	}
 	for _, it := range t.Items {
-		if it.DB == nil || it.DB.DataDir == "" { // 다른 컴퓨터의 DB는 디스크를 볼 수 없다. 그쪽은 max_slot_wal_keep_size가 지킨다
+		if it.Kind != "postgres" || it.DB == nil || it.DB.DataDir == "" { // MariaDB와 MySQL에는 우리가 붙들어 두는 것이 없다. // 다른 컴퓨터의 DB는 디스크를 볼 수 없다. 그쪽은 max_slot_wal_keep_size가 지킨다
 			continue
 		}
 		pct, low, e := free(it.DB.DataDir)
@@ -65,7 +66,7 @@ func Look(ctx context.Context, home string, plat platform.Platform, say func(str
 		if !low {
 			continue
 		}
-		pw, e := plat.LoadSecret(pgsrc.SecretName(it.ID))
+		pw, e := plat.LoadSecret(dbsrc.SecretName(it.ID))
 		if e != nil {
 			err = errors.Join(err, e)
 			continue
@@ -96,10 +97,10 @@ func Release(ctx context.Context, home string, plat platform.Platform, say func(
 		return 1
 	}
 	for _, it := range t.Items {
-		if it.DB == nil {
+		if it.DB == nil || it.Kind != "postgres" {
 			continue
 		}
-		pw, _ := plat.LoadSecret(pgsrc.SecretName(it.ID))
+		pw, _ := plat.LoadSecret(dbsrc.SecretName(it.ID))
 		src := pgsrc.Of(*it.DB, string(pw), it.ID)
 		c, stop := context.WithTimeout(ctx, 20*time.Second)
 		if err := src.DropSlot(c); err != nil {

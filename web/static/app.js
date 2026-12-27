@@ -200,32 +200,40 @@ function items(box) {
     const full = choice(it.schedule.full, [['daily@02:00', '날마다 새벽 2시'], ['daily@03:00', '날마다 새벽 3시'], ['daily@13:00', '날마다 낮 1시'], ['daily@22:00', '날마다 밤 10시'], ['every@360', '6시간마다'], ['every@60', '1시간마다'], ['every@15', '15분마다'], ['manual', '내가 누를 때만']]);
     const db = it.kind !== 'folder', ex = area(sc.exclude, '한 줄에 하나. 예: 임시파일'), vo = area(sc.volatile, '한 줄에 하나. 예: ' + (db ? 'shop.public.sessions' : 'logs/*.log')), mu = area(sc.must, '한 줄에 하나. 예: ' + (db ? 'shop.public.orders' : '계약서')), sug = state.suggest[it.id];
     const save = () => post('/api/item', { id: it.id, name: nm.value, scope: { exclude: unlines(ex), volatile: unlines(vo), must: unlines(mu) }, goal: { rpo_min: +rpo.value, rto_min: +rto.value }, schedule: { ...it.schedule, full: full.value } }).then(refresh).then(() => { show(at); good('고치기', '저장했습니다. 범위는 다음 백업부터 쓰입니다'); });
-    return panel(label(it), h('p.drc-path', plain(db ? `PostgreSQL ${it.db.version || ''} · ${it.db.host} · 포트 ${it.db.port}` : sc.path)), db ? h('p.drc-note', '변경 기록은 5분마다 담습니다. 아래는 전체 사본을 뜨는 때입니다.') : null, h('div.drc-cols', field('이름', nm), field('언제 백업할까요', full), field('자료를 얼마 치까지 잃어도 되나요', rpo, '사고가 나면 마지막 사본 뒤의 자료는 잃습니다'), field('얼마 안에 다시 열어야 하나요', rto, '되살려 본 시간과 견줍니다')),
+    return panel(label(it), h('p.drc-path', plain(db ? `${PRODUCT[it.kind]} ${it.db.version || ''} · ${it.db.host} · 포트 ${it.db.port}` : sc.path)), db ? h('p.drc-note', '변경 기록은 5분마다 담습니다. 아래는 전체 사본을 뜨는 때입니다.') : null, h('div.drc-cols', field('이름', nm), field('언제 백업할까요', full), field('자료를 얼마 치까지 잃어도 되나요', rpo, '사고가 나면 마지막 사본 뒤의 자료는 잃습니다'), field('얼마 안에 다시 열어야 하나요', rto, '되살려 본 시간과 견줍니다')),
       sug ? h('p', '백업할 때마다 바뀌는 파일이 있습니다: ', h('span.drc-path', sug.map(plain).join(', ')), ' ', button('늘 바뀌는 파일 칸에 옮겨 적기', () => { vo.value = [...unlines(vo), ...sug].join('\n'); vo.closest('details').open = true; vo.focus(); })) : null,
-      h('details', h('summary', db ? '자세히: 꼭 있어야 하는 표, 늘 바뀌는 표' : '자세히: 꼭 있어야 하는 것, 늘 바뀌는 파일, 뺄 것'), h('div.drc-cols', field(db ? '꼭 있어야 하는 표' : '꼭 있어야 하는 것', mu, '하나라도 없거나 비면 빨강이 됩니다'), field(db ? '늘 바뀌는 표' : '늘 바뀌는 파일', vo, '백업은 하고 비교하지 않습니다. 결과에 늘 보입니다'), db ? null : field('백업에서 뺄 것', ex, '사본에 들어가지 않습니다')), db ? h('p.drc-note', '표는 DB이름.스키마.표이름으로 적습니다.') : null, db ? dbChange(it) : null, h('p.drc-note', '정한 것은 다음 백업부터 쓰입니다. 이미 끝난 시험의 결과는 바뀌지 않습니다.')),
+      h('details', h('summary', db ? '자세히: 꼭 있어야 하는 표, 늘 바뀌는 표' : '자세히: 꼭 있어야 하는 것, 늘 바뀌는 파일, 뺄 것'), h('div.drc-cols', field(db ? '꼭 있어야 하는 표' : '꼭 있어야 하는 것', mu, '하나라도 없거나 비면 빨강이 됩니다'), field(db ? '늘 바뀌는 표' : '늘 바뀌는 파일', vo, '백업은 하고 비교하지 않습니다. 결과에 늘 보입니다'), db ? null : field('백업에서 뺄 것', ex, '사본에 들어가지 않습니다')), db ? h('p.drc-note', it.kind === 'postgres' ? '표는 DB이름.스키마.표이름으로 적습니다.' : '표는 DB이름.표이름으로 적습니다.') : null, db ? dbChange(it) : null, h('p.drc-note', '정한 것은 다음 백업부터 쓰입니다. 이미 끝난 시험의 결과는 바뀌지 않습니다.')),
       h('div.drc-row', button('저장', save, '.primary'), ask('scope'), button('더 지키지 않기', async () => { if (confirm('더는 백업하지 않습니다. 이미 만든 사본은 지우지 않습니다. 계속할까요?')) { await post('/api/item/remove', { id: it.id }); await refresh(); show(at); } }, '.ghost')));
   }), dbPanel(), panel('폴더 더하기', add.el, field('이름', name), h('div.drc-row', button('더하기', () => post('/api/folder', { path: add.value, name: name.value }).then(refresh).then(() => { show(at); good('폴더 더하기', '지킬 것에 넣었습니다'); }))))));
 }
 
 function dbChange(it) {
-  const user = input(it.db.user), pw = input('', { type: 'password', autocomplete: 'new-password' }), bin = input(it.db.bin_dir || '', { class: 'drc-path' });
-  return h('div.drc-stack', h('p.drc-note', 'DB의 비밀번호를 바꿨거나 PostgreSQL을 올렸을 때 고칩니다. 붙어 보고 되면 바꿉니다. 사본은 그대로 이어집니다.'), h('div.drc-cols', field('백업용 계정', user), field('새 비밀번호', pw), field('PostgreSQL 프로그램 폴더', bin)),
-    h('div.drc-row', button('붙어 보고 바꾸기', () => post('/api/db/change', { item: it.id, user: user.value.trim(), password: pw.value, bin: bin.value.trim() }).then(refresh).then(() => { show(at); good('DB 연결', '바꿨습니다'); }))));
+  const user = input(it.db.user), pw = input('', { type: 'password', autocomplete: 'new-password' }), bin = input(it.db.bin_dir || '', { class: 'drc-path' }), tool = input(it.db.tool_dir || '', { class: 'drc-path' }), P = PRODUCT[it.kind];
+  return h('div.drc-stack', h('p.drc-note', 'DB의 비밀번호를 바꿨거나 DB의 판을 올렸을 때 고칩니다. 붙어 보고 되면 바꿉니다. 사본은 그대로 이어집니다.'), h('div.drc-cols', field('백업용 계정', user), field('새 비밀번호', pw), field(P + ' 프로그램 폴더', bin), it.kind === 'mysql' ? field('XtraBackup 폴더', tool) : null),
+    h('div.drc-row', button('붙어 보고 바꾸기', () => post('/api/db/change', { item: it.id, user: user.value.trim(), password: pw.value, bin: bin.value.trim(), tool: tool.value.trim() }).then(refresh).then(() => { show(at); good('DB 연결', '바꿨습니다'); }))));
 }
 
-// PostgreSQL 더하기. 먼저 붙어 보고, 모자란 것은 고칠 명령과 함께 보인다
+const PRODUCT = { postgres: 'PostgreSQL', mariadb: 'MariaDB', mysql: 'MySQL' };
+const DBHOST = { postgres: ['/var/run/postgresql', '5432'], mariadb: ['/run/mysqld/mysqld.sock', '3306'], mysql: ['/var/run/mysqld/mysqld.sock', '3306'] };
+// DB 더하기. 먼저 붙어 보고, 모자란 것은 고칠 명령과 함께 보인다
 function dbPanel() {
-  const host = input('/var/run/postgresql', { class: 'drc-path' }), port = input('5432', { inputmode: 'numeric' }), user = input('drc_backup'), name = input('', { placeholder: '안 적으면 PostgreSQL' }), bin = input('', { class: 'drc-path', placeholder: '안 적으면 찾습니다' });
-  const pw = input('', { type: 'password', autocomplete: 'new-password' }), found = h('div.drc-stack', { 'aria-live': 'polite' }), sql = h('pre.drc-cmd');
-  get('/api/db/account').then(r => { sql.textContent = r.sql; }).catch(() => {});
-  const body = () => ({ host: host.value.trim(), port: +port.value || 0, user: user.value.trim(), password: pw.value, bin: bin.value.trim(), name: name.value });
-  const show1 = c => found.replaceChildren(h('p', c.ok ? badge('green', '백업할 수 있습니다') : badge('yellow', '먼저 고칠 것이 있습니다'), ` PostgreSQL ${plain(c.version)}, DB ${num((c.databases || []).length)}개, ${size(c.bytes || 0)}`),
+  const kind = h('select', Object.entries(PRODUCT).map(([k, v]) => h('option', { value: k }, v)));
+  const host = input(DBHOST.postgres[0], { class: 'drc-path' }), port = input('5432', { inputmode: 'numeric' }), user = input('drc_backup'), name = input('', { placeholder: '안 적으면 DB의 종류' }), bin = input('', { class: 'drc-path', placeholder: '안 적으면 찾습니다' }), tool = input('', { class: 'drc-path', placeholder: '안 적으면 찾습니다' });
+  const pw = input('', { type: 'password', autocomplete: 'new-password' }), found = h('div.drc-stack', { 'aria-live': 'polite' }), sql = h('pre.drc-cmd'), how = h('p.drc-note'), xtra = field('XtraBackup 폴더', tool, 'MySQL은 Percona XtraBackup 8.4로 뜹니다');
+  const pick = async () => {
+    const k = kind.value; [host.value, port.value] = DBHOST[k]; found.replaceChildren(); xtra.hidden = k !== 'mysql';
+    how.textContent = k === 'postgres' ? 'DB 관리자가 psql에서 한 번 칩니다. 표를 고치는 권한은 주지 않습니다. 마지막 두 줄은 노아가 멈춰 있을 때 DB 디스크가 차지 않게 합니다.' : '이 컴퓨터에서 도는 DB만 지킵니다. DB 관리자가 한 번 칩니다. 표를 고치는 권한은 주지 않습니다. 노아를 켠 계정이 DB의 자료 폴더를 읽을 수 있어야 하므로, 안 되면 연결 확인이 칠 명령을 보여 줍니다.';
+    const r = await get('/api/db/account?kind=' + k); if (kind.value === k) sql.textContent = r.sql;
+  };
+  kind.addEventListener('change', () => pick().catch(() => {})); pick().catch(() => {});
+  const body = () => ({ kind: kind.value, host: host.value.trim(), port: +port.value || 0, user: user.value.trim(), password: pw.value, bin: bin.value.trim(), tool: tool.value.trim(), name: name.value });
+  const show1 = c => found.replaceChildren(h('p', c.ok ? badge('green', '백업할 수 있습니다') : badge('yellow', '먼저 고칠 것이 있습니다'), ` ${PRODUCT[kind.value]} ${plain(c.version)}, DB ${num((c.databases || []).length)}개, ${size(c.bytes || 0)}`),
     c.findings.map(f => h('div', h('p', (f.stop ? '고쳐야 함: ' : '알아 둘 것: ') + plain(f.text)), f.fix ? h('pre.drc-cmd', plain(f.fix)) : null)));
-  return panel('PostgreSQL 더하기', h('p.drc-note', '읽기만 하는 백업용 계정으로 붙습니다. 모자란 것이 있으면 DB 관리자가 칠 명령을 보여 줍니다.'),
-    h('details', h('summary', '처음이면: 백업용 계정 만들기'), h('p.drc-note', 'DB 관리자가 psql에서 한 번 칩니다. 표를 고치는 권한은 주지 않습니다. 마지막 두 줄은 노아가 멈춰 있을 때 DB 디스크가 차지 않게 합니다.'), sql), h('div.drc-cols', field('주소 또는 소켓 폴더', host), field('포트', port), field('백업용 계정', user), field('비밀번호', pw, '이 컴퓨터에만 저장합니다. 비밀번호 없이 붙는 계정이면 비워 두세요')),
-    h('details', h('summary', '자세히: 이름, 프로그램 폴더'), h('div.drc-cols', field('이름', name), field('PostgreSQL 프로그램 폴더', bin, 'pg_basebackup이 들어 있는 폴더. DB와 주 버전이 같아야 합니다'))), found,
+  return panel('DB 더하기', h('p.drc-note', '읽기만 하는 백업용 계정으로 붙습니다. 모자란 것이 있으면 DB 관리자가 칠 명령을 보여 줍니다.'), field('DB의 종류', kind),
+    h('details', h('summary', '처음이면: 백업용 계정 만들기'), how, sql), h('div.drc-cols', field('주소 또는 소켓', host), field('포트', port), field('백업용 계정', user), field('비밀번호', pw, '이 컴퓨터에만 저장합니다. 비밀번호 없이 붙는 계정이면 비워 두세요')),
+    h('details', h('summary', '자세히: 이름, 프로그램 폴더'), h('div.drc-cols', field('이름', name), field('DB 프로그램 폴더', bin, '서버와 백업 도구가 들어 있는 폴더. DB와 버전이 같아야 합니다'), xtra)), found,
     h('div.drc-row', button('연결 확인', async () => { found.replaceChildren(h('p.drc-note', '붙어 봅니다')); try { show1(await post('/api/db/check', body())); } catch (e) { found.replaceChildren(); throw e; } }),
-      button('더하기', async () => { const c = await post('/api/db/check', body()); if (!c.ok) { show1(c); throw new Error('먼저 고칠 것이 있습니다. 아래의 명령을 DB 관리자에게 부탁하세요'); } await post('/api/db', body()); await refresh(); show(at); good('PostgreSQL 더하기', '지킬 것에 넣었습니다. 변경 기록을 받기 시작했습니다'); }, '.primary')));
+      button('더하기', async () => { const c = await post('/api/db/check', body()); if (!c.ok) { show1(c); throw new Error('먼저 고칠 것이 있습니다. 아래의 명령을 DB 관리자에게 부탁하세요'); } await post('/api/db', body()); await refresh(); show(at); good('DB 더하기', '지킬 것에 넣었습니다. 변경 기록을 받기 시작했습니다'); }, '.primary')));
 }
 
 // ── 보관하는 곳

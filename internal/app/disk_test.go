@@ -209,7 +209,8 @@ func TestTailIsKept(t *testing.T) {
 	time.Sleep(2 * time.Second)
 	src, err := w.a.source(it)
 	must(t, err)
-	must(t, src.DropSlot(ctx))
+	_, err = src.Leave(ctx)
+	must(t, err)
 	for end := time.Now().Add(40 * time.Second); !w.a.broken1(it.ID) && time.Now().Before(end); {
 		time.Sleep(200 * time.Millisecond)
 	}
@@ -234,7 +235,7 @@ func TestTailIsKept(t *testing.T) {
 func TestChangeDBMovesTheFolder(t *testing.T) {
 	w := newDB(t)
 	must(t, w.a.change(func(q *core.Target) error { q.Items[0].DB.DataDir = "/old/16/main"; return nil }))
-	_, err := w.a.ChangeDB(ctx, w.item, "", "backup-pw", w.pg.Bin)
+	_, err := w.a.ChangeDB(ctx, w.item, "", "backup-pw", w.pg.Bin, "")
 	must(t, err)
 	if it, _ := w.a.item(w.item); it.DB.DataDir != w.pg.Data() {
 		t.Fatalf("자료 폴더가 %s로 남았다", it.DB.DataDir)

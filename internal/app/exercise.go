@@ -622,8 +622,8 @@ func (a *App) realRestore(ctx context.Context, j *Job, e core.Exercise, p paper.
 	}
 	o := rescue.Options{Paper: p, Engine: a.eng, Into: into.Path(), Item: it.ID, Before: e.Choice.At, At: e.Choice.DBAt, Host: drill.Host{Plat: a.plat, Programs: a.o.Programs}, Say: func(t string) { a.step(j, t) }}
 	if it.DB != nil {
-		if _, err := os.Stat(filepath.Join(it.DB.BinDir, "postgres")); err == nil {
-			o.PG = it.DB.BinDir
+		if _, err := os.Stat(it.DB.BinDir); err == nil {
+			o.Bins = map[string]string{it.Kind: it.DB.BinDir, "xtrabackup": it.DB.ToolDir}
 		}
 	}
 	if e.Choice.Auto { // drc rescue와 똑같이 새 자료부터 찾아 간다

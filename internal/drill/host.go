@@ -18,6 +18,7 @@ const (
 	InStore  = "/drc/store"
 	InEngine = "/drc/engine"
 	inPG     = "/drc/pg"
+	inTools  = "/drc/tool"
 )
 
 // Host 는 칸 밖에서 시험 프로그램을 켜는 쪽이다.
@@ -54,14 +55,22 @@ func (h Host) Run(ctx context.Context, program, room string, ro []platform.Bind,
 	return nil
 }
 
-// BindPG 는 PostgreSQL 프로그램을 칸 안에 붙이는 방법이다. 배포판이 깐 것(/usr 아래)은 칸에 이미 보인다.
-func BindPG(bin string) (inside string, ro []platform.Bind, err error) {
-	real, err := filepath.EvalSymlinks(bin)
-	if err != nil {
-		return "", nil, errors.New("PostgreSQL 프로그램 폴더가 없습니다: " + bin)
+// BindDB 는 DB 프로그램과 백업 도구를 칸 안에 붙이는 방법이다. 배포판이 깐 것(/usr 아래)은 칸에 이미 보인다. tool은 비어 있을 수 있다.
+func BindDB(bin, tool string) (inBin, inTool string, ro []platform.Bind, err error) {
+	one := func(dir, at string) (string, error) {
+		real, err := filepath.EvalSymlinks(dir)
+		if err != nil {
+			return "", errors.New("DB 프로그램 폴더가 없습니다: " + dir)
+		}
+		if strings.HasPrefix(real, "/usr/") {
+			return real, nil
+		}
+		ro = append(ro, platform.Bind{Host: filepath.Dir(real), In: at})
+		return filepath.Join(at, filepath.Base(real)), nil
 	}
-	if strings.HasPrefix(real, "/usr/") {
-		return real, nil, nil
+	if inBin, err = one(bin, inPG); err != nil || tool == "" {
+		return
 	}
-	return inPG + "/bin", []platform.Bind{{Host: filepath.Dir(real), In: inPG}}, nil
+	inTool, err = one(tool, inTools)
+	return
 }

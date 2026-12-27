@@ -3,6 +3,7 @@
 package dbrescue
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/core"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/db/myroom"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/db/pgroom"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/drill"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/engine"
@@ -27,20 +29,23 @@ type Spec struct {
 	Base   engine.Snapshot
 	Log    engine.Snapshot
 	At     time.Time // 이 시각까지. 비우면 끝까지
-	Bin    string    // PostgreSQL 프로그램 폴더. 비우면 찾는다
-	Hidden []string  // 칸에서 보이면 안 되는 자리(운영 DB의 폴더, 저장소)
+	Bin    string    // DB 프로그램 폴더. 비우면 Bins에서, 거기에도 없으면 이 컴퓨터에서 찾는다
+	Tool   string    // 백업 도구의 폴더(MySQL의 xtrabackup)
+	Bins   map[string]string
+	Hidden []string // 칸에서 보이면 안 되는 자리(운영 DB의 폴더, 저장소)
 	Say    func(string)
 	Prog   engine.Progress
 }
 
 type Result struct {
 	drill.DBResult
-	Fetch float64
-	Bin   string
-	Major int
-	Data  string // 되살린 데이터 폴더
-	Base  bool   // 안 됐을 때, 전체 사본 쪽이 탈인가
-	Odd   bool   // 다 받았는데 켜지지 않거나 부탁한 데까지 가지 않는다. 변경 기록의 탈일 수 있다
+	Fetch          float64
+	Bin            string
+	Srv            core.DBServer
+	Data           string // 되살린 데이터 폴더
+	Base           bool   // 안 됐을 때, 전체 사본 쪽이 탈인가
+	server, client string
+	Odd            bool // 다 받았는데 켜지지 않거나 부탁한 데까지 가지 않는다. 변경 기록의 탈일 수 있다
 }
 
 // Restore 는 끝까지 한다. 오류로 끝나도 받은 자료는 지우지 않는다.
@@ -57,7 +62,7 @@ func Restore(ctx context.Context, x engine.Session, s Spec) (r Result, err error
 		}
 		return err
 	}
-	// 작은 기록부터 받아 켤 수 있는지 본다. 큰 자료를 몇 시간 받고 나서 PostgreSQL이 없다고 하지 않는다. 여기 것이 없어 안 된 일을 자료가 깨졌다고 하지도 않는다
+	// 작은 기록부터 받아 켤 수 있는지 본다. 큰 자료를 몇 시간 받고 나서 DB 프로그램이 없다고 하지 않는다. 여기 것이 없어 안 된 일을 자료가 깨졌다고 하지도 않는다
 	r.Base = true // 원본의 기록은 전체 사본에 딸린 것이다. 이것을 못 읽으면 앞의 전체 사본으로 간다
 	if err := fetch(s.Truth, drill.TruthDir); err != nil {
 		return r, err
@@ -67,21 +72,21 @@ func Restore(ctx context.Context, x engine.Session, s Spec) (r Result, err error
 		return r, engine.Detail(engine.ErrCorrupt, "원본의 기록을 읽지 못했습니다: "+err.Error())
 	}
 	r.Base = false
-	if runtime.GOOS == "windows" { // Windows의 PostgreSQL은 리눅스에서 뜬 파일을 켜지 못한다. 깔라고 하면 헛수고를 시킨다
-		return r, fmt.Errorf("이 DB(PostgreSQL %d)는 리눅스에서 만든 사본입니다. Windows에서는 켤 수 없습니다. 리눅스 컴퓨터에서 같은 종이로 되살리세요", m.Server.Major)
+	r.Srv, r.Bin = m.Server, cmp.Or(s.Bin, s.Bins[m.Server.Kind])
+	my, name := m.Server.Kind != "postgres", fmt.Sprintf("PostgreSQL %d", m.Server.Major)
+	if my {
+		name = myroom.Product(m.Server.Kind, m.Server.Major)
 	}
-	if r.Major, r.Bin = m.Server.Major, s.Bin; r.Bin == "" {
-		if r.Bin = pgroom.FindBins(ctx, r.Major); r.Bin == "" {
-			return r, fmt.Errorf("이 컴퓨터에 PostgreSQL %d이 없습니다. 깔고 다시 하세요(폴더는 --pg로 알려 줄 수 있습니다)", r.Major)
+	if runtime.GOOS == "windows" { // Windows의 DB는 리눅스에서 뜬 파일을 켜지 못한다. 깔라고 하면 헛수고를 시킨다
+		return r, fmt.Errorf("이 DB(%s)는 리눅스에서 만든 사본입니다. Windows에서는 켤 수 없습니다. 리눅스 컴퓨터에서 같은 종이로 되살리세요", name)
+	}
+	tool := cmp.Or(s.Tool, s.Bins["xtrabackup"])
+	if my {
+		if err := r.lookMy(ctx, name, tool); err != nil {
+			return r, err
 		}
-	}
-	if v, err := pgroom.Version(ctx, r.Bin, "postgres"); err != nil || v != r.Major {
-		return r, fmt.Errorf("이 DB에는 PostgreSQL %d의 프로그램이 있어야 합니다. %s에 있는 것은 쓸 수 없습니다", r.Major, r.Bin)
-	}
-	for _, n := range []string{"pg_verifybackup", "pg_waldump", "pg_ctl"} {
-		if _, err := os.Stat(filepath.Join(r.Bin, n)); err != nil {
-			return r, fmt.Errorf("%s에 %s가 없습니다. PostgreSQL %d의 서버 묶음을 모두 깔고 다시 하세요", r.Bin, n, r.Major)
-		}
+	} else if err := r.lookPG(ctx); err != nil {
+		return r, err
 	}
 	for _, p := range []struct{ id, dir string }{{s.Log.ID, drill.LogDir}, {s.Base.ID, drill.DataDir}} {
 		r.Base = p.id == s.Base.ID
@@ -90,7 +95,7 @@ func Restore(ctx context.Context, x engine.Session, s Spec) (r Result, err error
 		}
 	}
 	r.Base, r.Fetch = false, time.Since(t0).Seconds()
-	in, ro, err := drill.BindPG(r.Bin)
+	in, inTool, ro, err := drill.BindDB(r.Bin, tool)
 	if err != nil {
 		return r, err
 	}
@@ -101,7 +106,7 @@ func Restore(ctx context.Context, x engine.Session, s Spec) (r Result, err error
 		pr.Hidden, pr.DenyWrite = append(pr.Hidden, home), append(pr.DenyWrite, home)
 	}
 	if err := s.Host.Run(ctx, "drc-drill", root, ro, false, &pr, func() any {
-		return drill.DBJob{DB: true, Room: drill.InRoom, Item: s.Item, Bin: in, Libc: s.Host.Plat.Describe().Libc, At: s.At, Keep: true, Probe: pr}
+		return drill.DBJob{DB: true, Room: drill.InRoom, Item: s.Item, Bin: in, Tool: inTool, Libc: s.Host.Plat.Describe().Libc, At: s.At, Keep: true, Probe: pr}
 	}, &r.DBResult); err != nil {
 		return r, err
 	}
@@ -119,7 +124,11 @@ func Restore(ctx context.Context, x engine.Session, s Spec) (r Result, err error
 			return r, fmt.Errorf("%w: %s", pgroom.ErrUnsafe, n)
 		}
 	}
-	if err := pgroom.Inside(filepath.Join(root, drill.DataDir)); err != nil {
+	inside := pgroom.Inside
+	if my {
+		inside = myroom.Inside
+	}
+	if err := inside(filepath.Join(root, drill.DataDir)); err != nil {
 		return r, err
 	}
 	// 사람이 찾기 쉽게 한 겹 올린다. 표 공간의 링크는 상대 경로라 함께 옮기면 그대로 맞는다
@@ -134,12 +143,65 @@ func Restore(ctx context.Context, x engine.Session, s Spec) (r Result, err error
 	}
 	_ = os.Remove(deep)
 	r.Data = filepath.Join(root, "data")
-	return r, nil
+	if !my {
+		return r, nil
+	}
+	conf, err := myroom.Conf(r.Srv, r.server, r.Data)
+	if err != nil {
+		return r, err
+	}
+	return r, os.WriteFile(filepath.Join(root, "my.cnf"), []byte(conf), 0o600)
+}
+
+func (r *Result) lookPG(ctx context.Context) error {
+	n := r.Srv.Major
+	if r.Bin == "" {
+		if r.Bin = pgroom.FindBins(ctx, n); r.Bin == "" {
+			return fmt.Errorf("이 컴퓨터에 PostgreSQL %d이 없습니다. 깔고 다시 하세요(폴더는 --pg로 알려 줄 수 있습니다)", n)
+		}
+	}
+	if v, err := pgroom.Version(ctx, r.Bin, "postgres"); err != nil || v != n {
+		return fmt.Errorf("이 DB에는 PostgreSQL %d의 프로그램이 있어야 합니다. %s에 있는 것은 쓸 수 없습니다", n, r.Bin)
+	}
+	for _, p := range []string{"pg_verifybackup", "pg_waldump", "pg_ctl"} {
+		if _, err := os.Stat(filepath.Join(r.Bin, p)); err != nil {
+			return fmt.Errorf("%s에 %s가 없습니다. PostgreSQL %d의 서버 묶음을 모두 깔고 다시 하세요", r.Bin, p, n)
+		}
+	}
+	return nil
+}
+
+func (r *Result) lookMy(ctx context.Context, name, tool string) error {
+	how := "폴더는 --" + r.Srv.Kind + "로 알려 줄 수 있습니다"
+	if r.Srv.Kind == "mysql" {
+		how += ". 백업 도구 Percona XtraBackup 8.4도 있어야 하고, 다른 폴더에 있으면 --xtrabackup으로 알려 주세요"
+	}
+	if r.Bin == "" {
+		if r.Bin = myroom.FindBins(ctx, r.Srv.Kind, r.Srv.Major); r.Bin == "" {
+			return fmt.Errorf("이 컴퓨터에 %s이(가) 없습니다. 깔고 다시 하세요(%s)", name, how)
+		}
+	}
+	p, err := myroom.Look(ctx, r.Srv.Kind, r.Srv.Major, r.Bin, tool)
+	if err != nil {
+		return fmt.Errorf("이 DB에는 %s의 프로그램이 있어야 합니다. %w(%s)", name, err, how)
+	}
+	r.server, r.client = p.Server, p.Client
+	return nil
 }
 
 // Said 는 결과를 한 줄로 말한다. 부탁한 시각까지 가지 못했으면 거기까지의 내용이 모두 같아도 됐다고 하지 않는다.
 func (r Result) Said(at time.Time) (ok bool, text string) {
 	ok, text = core.DBText(r.DB, r.Rows, r.AsOf, r.Missing, r.Scope)
+	if len(r.Doubts) > 0 {
+		var ps []core.Problem
+		for _, d := range r.Doubts {
+			ps = append(ps, core.Problem{Code: d})
+		}
+		ok, text = false, text+". 그러나 "+core.ProblemText(ps)
+	}
+	if r.Srv.Kind == "mariadb" { // 기록에 초까지만 적힌다
+		at = at.Truncate(time.Second)
+	}
 	if !at.IsZero() && r.AsOf.Before(at) {
 		return false, "부탁한 시각(" + core.Stamp(at) + ")까지의 변경 기록이 저장소에 없습니다. 그보다 앞에서 멈췄습니다. " + text
 	}
@@ -149,5 +211,8 @@ func (r Result) Said(at time.Time) (ok bool, text string) {
 // HowToStart 는 되살린 DB를 켜 보는 명령이다.
 func (r Result) HowToStart() string {
 	q := func(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+	if r.Srv.Kind != "postgres" { // 원본의 관리자 계정과 비밀번호로 들어간다
+		return fmt.Sprintf("%s --defaults-file=%s &\n    %s --no-defaults --socket=%s -u root -p", q(r.server), q(filepath.Join(filepath.Dir(r.Data), "my.cnf")), q(r.client), q(myroom.Socket(r.Data)))
+	}
 	return fmt.Sprintf("%s -D %s -l %s start", q(filepath.Join(r.Bin, "pg_ctl")), q(r.Data), q(filepath.Join(filepath.Dir(r.Data), "db.log")))
 }

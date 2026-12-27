@@ -34,7 +34,7 @@ code, pre { font: 9pt/1.5 "JetBrains Mono", Consolas, monospace; } pre { border:
 <li><code>./drc rescue --into 되살릴_새_폴더</code> 를 치고, 묻는 대로 이 종이의 값을 넣습니다. QR을 휴대폰으로 읽어 나온 글을 파일로 옮겼으면 <code>--paper 그_파일</code>을 붙입니다.</li>
 <li>{{if eq .P.Store.Kind "s3"}}누가 저장소를 건드린 흔적이 있으면 그 바로 앞의 모습으로 저절로 엽니다. 시각을 직접 고르려면 <code>--before "2026-12-25 03:00"</code>을 붙입니다(한국 시각).</li>
 <li>{{end}}노아가 가장 새 사본을 새 폴더에 되살리고, 백업할 때 적어 둔 기록과 하나씩 견줘 결과를 말합니다. 원래 자리로 옮기는 일은 사람이 합니다.</li>
-{{if .DB}}<li>DB가 들어 있습니다. 위에 적힌 것과 <b>주 버전이 같은 PostgreSQL</b>을 먼저 깔아 두세요. 정한 시각으로 되돌리려면 <code>--at "2026-12-25 02:59"</code>를 붙입니다(한국 시각). 노아는 되살린 DB를 꺼 두고, 켜는 명령을 알려 줍니다.</li>{{end}}</ol></section>
+{{if .DB}}<li>DB가 들어 있습니다. 위에 적힌 것과 <b>종류와 버전이 같은 DB 프로그램</b>을 먼저 깔아 두세요(PostgreSQL은 주 버전, MariaDB와 MySQL은 11.8이나 8.4처럼 앞의 두 수).{{if .MySQL}} MySQL에는 <b>Percona XtraBackup 8.4</b>도 있어야 합니다.{{end}}{{if .Maria}} MariaDB에는 <b>mariadb-backup</b>도 있어야 합니다.{{end}} 정한 시각으로 되돌리려면 <code>--at "2026-12-25 02:59"</code>를 붙입니다(한국 시각). 노아는 되살린 DB를 꺼 두고, 켜는 명령을 알려 줍니다.</li>{{end}}</ol></section>
 
 <section><h2>4. 노아 없이 되살리기 (리눅스 64비트)</h2>
 <p class="small">노아가 없어져도 엔진(Kopia)만으로 꺼낼 수 있습니다. <b>새 컴퓨터나 새로 만든 계정에서, 창 하나로 끝까지 하세요.</b> 노아가 하던 이름 확인과 비교는 하지 않습니다. 한 줄씩 치고, 안 되면 다음으로 넘어가지 마세요. 줄 끝의 <code>\</code>는 다음 줄까지 한 명령이라는 뜻입니다.</p>
@@ -76,7 +76,7 @@ see</pre>
 {{else}}<tr><td>{{.Name}}<br><span class="small">DB 전체</span></td><td><code>/{{.ID}}</code></td><td><code>get 사본번호 ~/noah/db</code></td></tr>
 <tr><td>{{.Name}}<br><span class="small">그 뒤에 바뀐 것</span></td><td><code>/{{.ID}}/log</code></td><td><code>get 사본번호 ~/noah/log</code></td></tr>
 {{end}}{{end}}</table></section>
-{{if .DB}}
+{{if .PG}}
 <section><h2>⑤ PostgreSQL을 켭니다</h2>
 <p class="small">2번 표에 적힌 것과 주 버전이 같은 PostgreSQL을 깔고, 관리자(root)가 아닌 계정으로 합니다. DB가 여럿이면 하나를 끝낸 뒤 <code>~/noah/db</code>와 <code>~/noah/log</code>의 이름을 바꾸고 다음 것을 합니다. 틀렸으면 처음부터 다시 쳐도 됩니다. 되돌릴 시각이 있으면 ④에서 DB 전체는 그 시각보다 <b>앞에</b> 뜬 것 가운데 가장 새 것을 고릅니다.</p>
 <pre class="sh" id="pg"># 되돌릴 시각. 끝까지 되살리려면 비워 둡니다. 예: T='2026-12-25 02:59:00+09'
@@ -124,6 +124,51 @@ while pg_isready -h /tmp -p 5433; [ $? = 1 ]; do sleep 2; done )</pre>
 <tr><th>들어가 보기</th><td><code>psql -h /tmp -p 5433 -U postgres -d DB이름</code></td></tr>
 <tr><th>끄기</th><td><code>pg_ctl -D ~/noah/db/data -w stop</code></td></tr>
 <tr><th>쓰기 전에</th><td class="small">원본의 설정은 <code>~/noah/db/data</code>의 <code>.origin</code> 파일에 있습니다. 필요한 것만 옮깁니다. 다른 DB의 자료를 받아 보던 것(SUBSCRIPTION)이 있으면 먼저 <code>DROP SUBSCRIPTION</code> 한 다음 <code>max_logical_replication_workers</code> 줄을 지웁니다. 그냥 켜면 운영이 받을 자료를 가로챕니다.</td></tr></table></section>
+{{end}}
+{{if .My}}
+<section><h2>⑤ MariaDB나 MySQL을 켭니다</h2>
+<p class="small">2번 표에 적힌 것과 종류와 앞의 두 수가 같은 DB 프로그램을 깝니다. MariaDB면 <code>mariadb-backup</code>도, MySQL이면 <code>Percona XtraBackup 8.4</code>도 깝니다. 깔 때 저절로 켜진 빈 DB는 그대로 두어도 됩니다. 관리자(root)가 아닌 계정의 <b>bash 창</b>에서 합니다. 프로그램을 다른 폴더에 풀었으면 <code>PATH=그폴더/bin:$PATH</code>를 먼저 칩니다. DB가 여럿이면 하나를 끝낸 뒤 <code>~/noah/db</code>와 <code>~/noah/log</code>의 이름을 바꾸고 다음 것을 합니다. <b>틀려서 다시 할 때는 <code>~/noah/db</code>를 지우고 ④부터 다시 합니다.</b> 반쯤 돌린 것에 또 돌리면 안 됩니다. 되돌릴 시각이 있으면 ④에서 DB 전체는 그 시각보다 <b>앞에</b> 뜬 것 가운데 가장 새 것을 고릅니다.</p>
+<pre class="sh" id="my"># 되돌릴 시각(한국 시각). 끝까지 되살리려면 비워 둡니다. 예: T='2026-12-25 02:59:00'
+T=''
+( set -e -o pipefail; cd ~/noah; chmod 700 . db; D=$PWD; O=$D/db/conf/noah.cnf
+PATH=$PATH:/usr/sbin:/usr/local/mysql/bin
+if grep -q '^# kind=mariadb' "$O"; then
+  S=mariadbd; C=mariadb; L=mariadb-binlog; B=mariadb-backup; G=
+else
+  S=mysqld; C=mysql; L=mysqlbinlog; B=xtrabackup; G=--skip-gtids
+fi
+S=$(command -v $S); R=$(cd "$(dirname "$S")/.."; pwd)
+# 1) 뜨는 동안 바뀐 것을 맞춥니다. 끝에 completed OK!가 나와야 합니다
+$B --no-defaults --prepare --target-dir="$D/db/data"
+rm -f db/data/mysqld-auto.cnf db/data/auto.cnf
+# 2) 이 폴더의 소켓으로만 들어올 수 있게 켭니다
+case $S in /usr/sbin/*) cp "$S" server; S=$D/server;; esac
+W=Aa1.$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+( umask 077; echo "CREATE USER noah_paper@localhost IDENTIFIED BY '$W';
+GRANT ALL PRIVILEGES ON *.* TO noah_paper@localhost WITH GRANT OPTION;" > init.sql )
+export TZ=$(sed -n 's/^# zone=//p' "$O")
+"$S" --defaults-file="$O" --basedir="$R" --datadir="$D/db/data" \
+  --socket="$D/db/s" --log-error="$D/db/db.log" \
+  --pid-file="$D/db/pid" --init-file="$D/init.sql" &gt;&gt; db/out 2&gt;&amp;1 &amp;
+P=$!; export MYSQL_PWD=$W
+sql() { $C --no-defaults -S "$D/db/s" -u noah_paper "$@"; }
+until sql -e 'select 1' &gt;/dev/null 2&gt;&amp;1; do kill -0 $P; sleep 1; done
+rm -f init.sql
+# 3) 그 뒤에 바뀐 것을 이어 돌립니다. 도중에 멈추면 그 앞까지만 된 것입니다
+I=$(ls db/data/*_binlog_info | head -n 1); read -r F N _ &lt; "$I"
+set --; for f in log/wal/*; do
+  if [ "${f##*/}" = "$F" ] || [ $# -gt 0 ]; then set -- "$@" "$f"; fi
+done
+[ $# -gt 0 ]
+if [ -n "$T" ]; then set -- --stop-datetime="$T" "$@"; fi
+TZ=Asia/Seoul $L --no-defaults $G --start-position="$N" "$@" \
+  | sql --binary-mode --max-allowed-packet=1G
+sql -e 'DROP USER noah_paper@localhost'
+echo '다 됐습니다' )</pre>
+<p class="small"><b>"다 됐습니다"가 나와야 끝난 것입니다.</b> 안 나오면 바로 위의 말과 <code>~/noah/db/db.log</code>의 끝을 봅니다. MariaDB는 바뀐 시각을 초까지만 적으므로, 정한 시각의 앞뒤 1초는 직접 확인하세요.</p>
+<table><tr><th>들어가 보기</th><td><code>mariadb -S ~/noah/db/s -u root -p</code> <span class="small">(MySQL이면 <code>mysql</code>. 원래 쓰던 관리자 계정과 비밀번호)</span></td></tr>
+<tr><th>끄기</th><td><code>kill $(cat ~/noah/db/pid)</code></td></tr>
+<tr><th>쓰기 전에</th><td class="small">원본의 설정 값은 <code>~/noah/db/conf/settings.json</code>에 있습니다. 필요한 것만 옮깁니다. 정해 둔 때에 도는 일(EVENT)은 꺼 두었습니다. 운영을 옮긴 다음에 켭니다.</td></tr></table></section>
 {{end}}
 <section><h2>{{if .DB}}⑥{{else}}⑤{{end}} 다 되살린 다음</h2>
 <p class="small">몇 개가 있어야 하는지, 가장 새 자료가 언제 것인지 아는 사람과 함께 봅니다. 그다음 이 컴퓨터에 남은 열쇠를 지웁니다.</p>

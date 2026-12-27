@@ -82,9 +82,12 @@ func (a *App) MakePaper(store string) (html string, p paper.Paper, err error) {
 	if err != nil {
 		return "", p, err
 	}
+	has := func(kinds ...string) bool {
+		return slices.ContainsFunc(p.Items, func(i paper.Item) bool { return slices.Contains(kinds, i.Kind) })
+	}
 	var b strings.Builder
 	err = paperPage.Execute(&b, map[string]any{"P": p, "Lines": paper.Lines(p.Password), "QR": template.URL("data:image/png;base64," + base64.StdEncoding.EncodeToString(code.PNG())),
-		"Version": Version, "DB": slices.IndexFunc(p.Items, func(i paper.Item) bool { return i.Kind == "postgres" }) >= 0})
+		"Version": Version, "DB": has("postgres", "mariadb", "mysql"), "PG": has("postgres"), "My": has("mariadb", "mysql"), "MySQL": has("mysql"), "Maria": has("mariadb")})
 	if err != nil {
 		return "", p, err
 	}

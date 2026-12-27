@@ -223,7 +223,7 @@ func logRoom(it core.Item) int64 {
 // drillDB 는 받은 DB를 네트워크 없는 칸에서 켜서 원본의 기록과 견준다.
 func (a *App) drillDB(ctx context.Context, j *Job, it core.Item, room string, fr drill.FetchResult, needNet bool, d *core.Drill) error {
 	a.step(j, "받은 DB를 떼어 놓은 칸에서 켜서 원본의 기록과 견줍니다")
-	bin, ro, err := drill.BindPG(it.DB.BinDir)
+	bin, tool, ro, err := drill.BindDB(it.DB.BinDir, it.DB.ToolDir)
 	if err != nil {
 		return notReady(err.Error())
 	}
@@ -231,7 +231,7 @@ func (a *App) drillDB(ctx context.Context, j *Job, it core.Item, room string, fr
 	pr := platform.Probe{Hidden: append(hidden, a.o.Engine), DenyWrite: noWrite}
 	var r drill.DBResult
 	if err := a.room(ctx, "drc-drill", room, ro, false, &pr, func() any {
-		return drill.DBJob{DB: true, Room: drill.InRoom, Item: it.ID, Bin: bin, Libc: a.plat.Describe().Libc, Probe: pr}
+		return drill.DBJob{DB: true, Room: drill.InRoom, Item: it.ID, Bin: bin, Tool: tool, Libc: a.plat.Describe().Libc, Probe: pr}
 	}, &r); err != nil {
 		return err
 	}
@@ -243,6 +243,9 @@ func (a *App) drillDB(ctx context.Context, j *Job, it core.Item, room string, fr
 	d.DB, d.Range, d.Missing, d.Data.Rows = &r.DB, r.Scope, r.Missing, r.Rows
 	if r.Problem != "" {
 		return named(r.Problem, r.Detail)
+	}
+	for _, p := range r.Doubts {
+		d.Problems = append(d.Problems, core.Problem{Code: p})
 	}
 	a.note(j, strings.Join(r.Notes, "\n"))
 	return nil

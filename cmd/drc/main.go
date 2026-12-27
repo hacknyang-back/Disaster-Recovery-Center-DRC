@@ -4,6 +4,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -38,9 +39,11 @@ const help = `노아(DRC) %s — 되살려 보지 않은 백업은 초록이 아
   drc ui                       화면을 엽니다 (처음이면 여기서 시작하세요)
   drc status                   지금 살릴 수 있는지 한눈에 봅니다
   drc add <폴더>               지킬 폴더를 더합니다
-  drc add-db <주소> <포트> <계정> [--pg 폴더]
-                               지킬 PostgreSQL을 더합니다. 비밀번호는 따로 묻습니다
-  drc db-password <항목> [--pg 폴더]
+  drc add-db <주소> <포트> <계정> [--kind postgres|mariadb|mysql] [--bin 폴더] [--xtrabackup 폴더]
+                               지킬 DB를 더합니다(안 적으면 PostgreSQL). 비밀번호는 따로 묻습니다
+  drc db-account mariadb|mysql|postgres
+                               DB 관리자가 한 번 칠, 백업용 계정을 만드는 명령을 보여 줍니다
+  drc db-password <항목> [--bin 폴더] [--xtrabackup 폴더]
                                DB의 비밀번호를 바꿨을 때 새것을 넣습니다
   drc keep <폴더>              보관할 곳을 정합니다 (외장 디스크처럼 다른 디스크)
   drc move <새 폴더>           보관할 곳을 바꿉니다. 옛 폴더는 그대로 둡니다. 복구 종이를 다시 만들어야 합니다
@@ -69,7 +72,8 @@ const help = `노아(DRC) %s — 되살려 보지 않은 백업은 초록이 아
   drc paper --out <파일>       복구 종이를 만듭니다 (암호가 들어 있습니다. 인쇄한 뒤 지우세요)
   drc reset-records            깨져서 읽을 수 없는 기록장을 옆으로 옮기고 새로 시작합니다. 사본은 그대로입니다
   drc rescue --into <새 폴더> [--report 보고서.html] [--since "2026-12-25 02:59"]
-                               새 컴퓨터에서 복구 종이만으로 되살립니다
+             [--pg 폴더] [--mariadb 폴더] [--mysql 폴더] [--xtrabackup 폴더]
+                               새 컴퓨터에서 복구 종이만으로 되살립니다. DB 프로그램은 안 적으면 찾습니다
   drc agent                    일꾼을 켭니다 (정해 둔 시각에 백업합니다)
   drc stop                     켜져 있는 일꾼을 끕니다. 하던 백업은 멈춥니다
   drc version
@@ -132,7 +136,8 @@ func run(ctx context.Context, cmd string, args []string) error {
 		return rescueCmd(ctx, f, args)
 	}
 	sub, to, out := f.String("sub", "", "사본 안의 폴더나 파일 하나"), f.String("to", "", "새 폴더를 만들 윗폴더"), f.String("out", "", "종이를 쓸 파일")
-	at, pg := f.String("at", "", "DB를 되돌릴 시각. 예: 2026-12-25 02:59 (한국 시각)"), f.String("pg", "", "PostgreSQL 프로그램 폴더")
+	at, pg := f.String("at", "", "DB를 되돌릴 시각. 예: 2026-12-25 02:59 (한국 시각)"), f.String("pg", "", "PostgreSQL 프로그램 폴더. --bin과 같다")
+	kind, bin, tool := f.String("kind", "postgres", "DB의 종류: postgres, mariadb, mysql"), f.String("bin", "", "DB 프로그램 폴더"), f.String("xtrabackup", "", "Percona XtraBackup의 폴더(MySQL)")
 	far := f.Bool("far", false, "다른 장소의 사본")
 	since, dbAt, realOne, yes := f.String("since", "", "재해가 난 때"), f.String("db-at", "", "진짜 재해: DB를 이 시각까지"), f.Bool("real", false, "훈련이 아니라 진짜 재해"), f.Bool("yes", false, "묻지 않고 승인")
 	name, store := f.String("name", "", "보일 이름"), f.String("store", "", "보관하는 곳 번호")
@@ -168,9 +173,9 @@ func run(ctx context.Context, cmd string, args []string) error {
 		fmt.Fprintln(out1, "지킬 것에 넣었습니다:", id.ID)
 	case "add-db":
 		// 주소와 포트와 계정만 명령줄로 받는다. 비밀번호를 명령줄에 적으면 다른 사용자에게 보인다
-		q := map[string]any{"host": arg(0), "user": arg(2), "name": *name, "bin": abs(*pg)}
+		q := map[string]any{"host": arg(0), "user": arg(2), "name": *name, "kind": *kind, "bin": abs(cmp.Or(*bin, *pg)), "tool": abs(*tool)}
 		if q["port"], err = strconv.Atoi(arg(1)); err != nil || arg(2) == "" {
-			return errors.New("주소(또는 소켓 폴더), 포트, 계정을 차례로 적어 주세요. 예: drc add-db /var/run/postgresql 5432 drc")
+			return errors.New("주소(또는 소켓 폴더), 포트, 계정을 차례로 적어 주세요. 예: drc add-db /var/run/postgresql 5432 drc, drc add-db /run/mysqld/mysqld.sock 3306 drc_backup --kind mariadb")
 		}
 		if q["password"], err = ask(bufio.NewReader(os.Stdin), "DB 비밀번호(없으면 엔터)", true); err != nil {
 			return err
@@ -192,6 +197,12 @@ func run(ctx context.Context, cmd string, args []string) error {
 			return err
 		}
 		fmt.Fprintln(out1, "지킬 것에 넣었습니다:", id.ID)
+	case "db-account":
+		var r struct{ SQL string }
+		if err := c.get(ctx, "/api/db/account?kind="+url.QueryEscape(arg(0)), &r); err != nil {
+			return err
+		}
+		fmt.Fprintln(out1, r.SQL)
 	case "db-password":
 		items, err := c.items(ctx, arg(0))
 		if err != nil {
@@ -200,7 +211,7 @@ func run(ctx context.Context, cmd string, args []string) error {
 		if len(items) != 1 || items[0].DB == nil {
 			return errors.New("어느 DB인지 항목 번호를 적어 주세요. 번호는 drc status에 나옵니다")
 		}
-		q := map[string]string{"item": items[0].ID, "bin": abs(*pg)}
+		q := map[string]string{"item": items[0].ID, "bin": abs(cmp.Or(*bin, *pg)), "tool": abs(*tool)}
 		if q["password"], err = ask(bufio.NewReader(os.Stdin), "새 DB 비밀번호(없으면 엔터)", true); err != nil {
 			return err
 		}
@@ -417,6 +428,7 @@ func stop(ctx context.Context) error {
 type client struct {
 	h     *http.Client
 	close func()
+	own   bool // 켜져 있는 일꾼이 없어 이 명령이 잠깐 켠 것이다. 명령이 끝나면 함께 꺼진다
 }
 
 // dial 은 켜져 있는 일꾼의 유닉스 소켓에 잇는다.
@@ -449,7 +461,7 @@ func connect(ctx context.Context) (*client, error) {
 		cancel()
 		return nil, err
 	}
-	c.close = func() { cancel(); <-done; <-done; _ = a.Close() }
+	c.own, c.close = true, func() { cancel(); <-done; <-done; _ = a.Close() }
 	return c, nil
 }
 
@@ -704,6 +716,7 @@ func rescueCmd(ctx context.Context, f *flag.FlagSet, args []string) error {
 	item, before, eng := f.String("item", "", "항목 하나만"), f.String("before", "", "이 시각까지의 사본만. 예: 2026-12-25 03:00 (한국 시각)"), f.String("engine", app.FindEngine(), "엔진(kopia)의 자리")
 	report, since := f.String("report", "", "결과를 쓸 새 파일. .html이면 한 장 보고서, .csv면 표, 나머지는 JSON"), f.String("since", "", "재해가 난 때. 잃은 시간을 여기서부터 셉니다")
 	at, pg := f.String("at", "", "DB를 이 시각까지 되돌립니다. 예: 2026-12-25 02:59 (한국 시각)"), f.String("pg", "", "PostgreSQL 프로그램 폴더. 안 적으면 찾습니다")
+	maria, mysql, tool := f.String("mariadb", "", "MariaDB 프로그램 폴더"), f.String("mysql", "", "MySQL 프로그램 폴더"), f.String("xtrabackup", "", "Percona XtraBackup의 폴더(MySQL)")
 	if _, err := parse(f, args); err != nil {
 		return err
 	}
@@ -727,7 +740,7 @@ func rescueCmd(ctx context.Context, f *flag.FlagSet, args []string) error {
 	if err != nil {
 		return err
 	}
-	o.PG = *pg
+	o.Bins = map[string]string{"postgres": *pg, "mariadb": *maria, "mysql": *mysql, "xtrabackup": *tool}
 	o.Host = app.LocalHost()
 	if o.Paper, err = readPaper(*file); err != nil {
 		return err

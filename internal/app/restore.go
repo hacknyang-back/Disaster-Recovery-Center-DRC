@@ -326,7 +326,7 @@ func (a *App) restoreDB(ctx context.Context, j *Job, it core.Item, store, snap, 
 		return nil, problem(core.ProbNoSpace)
 	}
 	bin := it.DB.BinDir
-	if _, err := os.Stat(filepath.Join(bin, "postgres")); err != nil {
+	if _, err := os.Stat(bin); err != nil {
 		bin = ""
 	}
 	hidden, _ := a.prod("")
@@ -335,7 +335,7 @@ func (a *App) restoreDB(ctx context.Context, j *Job, it core.Item, store, snap, 
 	t0 := time.Now()
 	a.step(j, "새 폴더에 되살립니다")
 	r, err := dbrescue.Restore(ctx, x, dbrescue.Spec{Host: drill.Host{Plat: a.plat, Programs: a.o.Programs}, Item: it.ID, Into: into, Truth: drill.Truths(all)[base.ID], Base: base, Log: log,
-		At: at, Bin: bin, Hidden: hidden, Say: func(t string) { a.step(j, t) }, Prog: a.progress(j, base.Bytes+log.Bytes)})
+		At: at, Bin: bin, Tool: it.DB.ToolDir, Hidden: hidden, Say: func(t string) { a.step(j, t) }, Prog: a.progress(j, base.Bytes+log.Bytes)})
 	err = done(err)
 	out := Restored{Path: into.Path(), Snapshot: base.ID, AsOf: r.AsOf, Seconds: time.Since(t0).Seconds(), Missing: r.Missing, Notes: r.Notes, DB: &r.DB}
 	if err != nil {
