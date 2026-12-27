@@ -37,8 +37,8 @@ func (a *App) tight(path string, need int64, own bool) bool {
 }
 
 // spare 는 큰일을 하는 동안 1초마다 디스크를 본다. 운영 DB의 디스크가 모자라게 되면 그 일을 멈춘다.
-// 우리가 잠깐 쓰는 자리 때문에 변경 기록 받기를 끊지 않게, 그런 일이 도는 동안에는 brake도 기다린다.
-func (a *App) spare(ctx context.Context, paths ...string) (context.Context, func(error) error) {
+// low는 우리가 조금만 쓰는 자리라, 바닥값의 1/3 밑일 때만 멈춘다. 우리가 잠깐 쓰는 자리 때문에 변경 기록 받기를 끊지 않게, 그런 일이 도는 동안에는 brake도 기다린다.
+func (a *App) spare(ctx context.Context, low string, paths ...string) (context.Context, func(error) error) {
 	ctx, stop := context.WithCancelCause(ctx)
 	a.mu.Lock()
 	a.heavy++
@@ -52,6 +52,11 @@ func (a *App) spare(ctx context.Context, paths ...string) (context.Context, func
 				t.Stop()
 				return
 			case <-t.C:
+			}
+			if low != "" {
+				if free, floor, shared, ok := a.disk(low); ok && shared && free < floor/3 {
+					stop(problem(core.ProbNoSpace))
+				}
 			}
 			for _, p := range paths {
 				if a.tight(p, 0, false) {
@@ -97,6 +102,11 @@ func (a *App) brake(ctx context.Context, it core.Item) bool {
 		return false
 	}
 	held, last := size(a.wal(it.ID)), free < floor/3
+	st, now := a.dbState(it.ID), ""
+	if s, err := a.store(""); err == nil {
+		now = s.ID
+	}
+	useless := st.Store != now || len(st.Bases) == 0 // 짝이 되는 전체 사본이 아직 없다. 담아도 되살릴 수 없고, 두면 백업할 자리만 막는다
 	a.mu.Lock()
 	if held < worthIt || !last && (a.heavy > 0 || free+held < floor) { // 버려도 모자라기는 마찬가지면 버리지 않는다
 		a.mu.Unlock()
@@ -117,14 +127,19 @@ func (a *App) brake(ctx context.Context, it core.Item) bool {
 			stop()
 		}
 	}
-	if last {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if q := a.dbState(it.ID); q.Line != st.Line || q.Store != st.Store || a.heavy > 0 { // 자리를 지우는 사이에 백업이 새 줄을 시작했다
+		useless = false
+	}
+	if last || useless {
 		if l, err := os.ReadDir(a.wal(it.ID)); err == nil {
 			for _, e := range l {
 				_ = os.Remove(filepath.Join(a.wal(it.ID), e.Name()))
 			}
 		}
 	}
-	return cut || last
+	return cut || last || useless
 }
 
 // brakeLoop 는 10초마다 본다. 변경 기록 담기가 오래 걸리는 동안에도 봐야 하므로 따로 돈다.

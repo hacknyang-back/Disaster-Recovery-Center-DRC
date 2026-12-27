@@ -307,7 +307,7 @@ func TestOldDatabaseSamples(t *testing.T) {
 				t.Fatalf("%v %s", err, b)
 			}
 			defer exec.Command(filepath.Join(pg, "pg_ctl"), "-D", at[0], "-m", "immediate", "-w", "stop").Run()
-			c := exec.Command(filepath.Join(pg, "psql"), "-XAtq", "-h", s, "-U", "postgres", "-d", "shop")
+			c := exec.Command(filepath.Join(pg, "psql"), "-XAtq", "-h", s, "-p", "5433", "-U", "postgres", "-d", "shop")
 			c.Env = append(os.Environ(), "PGPASSWORD=sample-root")
 			c.Stdin = strings.NewReader(`select count(*), sum("금액"), md5(string_agg(o::text, ',' order by id)) from "주문" o; select count(*) from dup`)
 			got, err := c.CombinedOutput()

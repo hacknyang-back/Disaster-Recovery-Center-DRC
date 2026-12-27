@@ -536,7 +536,7 @@ func (a *App) realRestore(ctx context.Context, j *Job, e core.Exercise, p paper.
 			o.PG = it.DB.BinDir
 		}
 	}
-	run, done := a.spare(ctx)
+	run, done := a.spare(ctx, "")
 	rs, err := rescue.Run(run, o)
 	if err = done(err); err != nil {
 		return l, err

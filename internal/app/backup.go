@@ -30,7 +30,11 @@ func (a *App) Backup(item string) *Job {
 		}
 		r := core.Run{Target: a.Target().ID, Item: it.ID, Job: "backup", Store: s.ID, Start: a.now(), Scope: &it.Scope}
 		var there []engine.Snapshot
-		run, done := a.spare(ctx, a.path("work"), s.Path)
+		watch, low := []string{s.Path, a.path("work")}, ""
+		if it.Kind == "folder" { // DB 전체는 노아의 폴더에 잠깐 뜬다. 폴더는 저장소로 바로 가고 노아의 폴더에는 조금만 쓰므로, 정말 바닥일 때만 멈춘다
+			watch, low = watch[:1], watch[1]
+		}
+		run, done := a.spare(ctx, low, watch...)
 		if it.Kind == "folder" {
 			there, err = a.backupFolder(run, j, it, s, &r)
 		} else {

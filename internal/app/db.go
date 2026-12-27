@@ -35,6 +35,7 @@ type dbState struct {
 	Store  string       `json:"store"`
 	Line   string       `json:"line"`           // 끊김 없이 받은 한 줄. 끊기면 새 번호로 새 줄을 시작한다
 	Left   string       `json:"left,omitempty"` // 끊긴 옛 줄. 받아 둔 것이 아직 폴더에 있다
+	Seal   string       `json:"seal,omitempty"` // Last를 담을 때 그 조각의 해시(pgsrc.Seal)
 	Last   core.LogHead `json:"last,omitzero"`  // 마지막으로 담은 끝. 다음 것이 여기서 이어지는지 본다
 	Bases  []dbBase     `json:"bases"`
 }
@@ -322,11 +323,13 @@ func (a *App) backupDB(ctx context.Context, j *Job, it core.Item, s core.Store, 
 	}
 	defer x.Close()
 
-	a.logs.Lock()
+	if err := a.logs.wait(ctx); err != nil { // 그만두라고 하면 그만 기다린다
+		return nil, err
+	}
 	if a.broken1(it.ID) {
 		a.cutLine(it.ID)
 	}
-	err = a.saveTail(ctx, x, it, src) // 끊긴 줄에 받아 둔 것이 있으면 먼저 담고 치운다. 자리도 난다
+	err = a.saveTail(ctx, x, s.ID, it, src) // 끊긴 줄에 받아 둔 것이 있으면 먼저 담고 치운다. 자리도 난다
 	a.logs.Unlock()
 	if err != nil {
 		return nil, err
@@ -347,7 +350,9 @@ func (a *App) backupDB(ctx context.Context, j *Job, it core.Item, s core.Store, 
 		return nil, problem(core.ProbNoSpace)
 	}
 
-	a.logs.Lock()                            // 5분마다 도는 변경 기록 담기와 겹치지 않게 한다
+	if err := a.logs.wait(ctx); err != nil { // 5분마다 도는 변경 기록 담기와 겹치지 않게 한다
+		return nil, err
+	}
 	if _, err := a.item(it.ID); err != nil { // 그사이 없앤 항목이면 슬롯을 만들지 않는다. 만들면 아무도 지우지 않는다
 		a.logs.Unlock()
 		return nil, err
@@ -357,7 +362,7 @@ func (a *App) backupDB(ctx context.Context, j *Job, it core.Item, s core.Store, 
 	made, err := src.MakeSlot(ctx)
 	if err == nil && (made || other || st.System == "" || st.Store != s.ID || st.Line == "" || len(st.Bases) == 0 || a.broken1(it.ID)) { // 앞의 기록과 이어지지 않는다. 새 줄을 시작한다
 		a.cutLine(it.ID)
-		if err = a.saveTail(ctx, x, it, src); err != nil { // 아직 담지 못한 것을 버리지 않는다
+		if err = a.saveTail(ctx, x, s.ID, it, src); err != nil { // 아직 담지 못한 것을 버리지 않는다
 			a.logs.Unlock()
 			return nil, err
 		}
@@ -439,7 +444,9 @@ func (a *App) backupDB(ctx context.Context, j *Job, it core.Item, s core.Store, 
 	}
 
 	a.step(j, "변경 기록을 함께 담습니다")
-	a.logs.Lock()
+	if err := a.logs.wait(ctx); err != nil {
+		return nil, err
+	}
 	defer a.logs.Unlock()
 	h, _, err := a.putLog(ctx, x, it, src)
 	if err != nil {
@@ -487,17 +494,30 @@ func (a *App) backupDB(ctx context.Context, j *Job, it core.Item, s core.Store, 
 func (a *App) suddenDB(past []core.Run, now core.Marks) bool {
 	type table struct {
 		rows    int64
-		settled bool // 가장 최근에 센 것을 이미 봤다
-		blank   bool // 요즘 비어 있던 적이 있다. 비었다 찼다 하는 표다
+		settled bool  // 가장 최근에 센 것을 이미 봤다
+		next    int64 // 바로 뒤의 날에 센 줄 수
+		emptied []int // 차 있다가 빈 날들. 이번이 0이고 바로 앞 사본이 1이다
 	}
-	was, seen := map[string]map[string]*table{}, 0 // DB마다, 표마다 마지막으로 셀 수 있었던 때의 줄 수. 어제 못 셌으면 그제 것을 본다
-	for i := len(past) - 1; i >= 0 && seen < 10; i-- {
+	was, seen := map[string]map[string]*table{}, 0     // DB마다, 표마다 마지막으로 셀 수 있었던 때의 줄 수. 어제 못 셌으면 그제 것을 본다
+	known := map[string]bool{}                         // 가장 최근 사본에 있던 DB(못 센 것도). 그 전에 없앤 DB를 날마다 다시 묻지 않는다
+	for i := len(past) - 1; i >= 0 && seen < 60; i-- { // 주마다 비우는 표를 알아보려면 길게 봐야 한다
 		var m core.Marks
 		if past[i].Snapshot == "" || pgroom.ReadJSON(a.marks(past[i].Snapshot), core.FormatMarks, &m) != nil {
 			continue
 		}
-		seen++
-		for name, d := range m.Largest() {
+		dbs := m.Largest()
+		if seen++; seen == 1 {
+			for name := range dbs {
+				known[name] = true
+			}
+			for _, name := range m.NoMark {
+				known[name] = true
+			}
+		}
+		for name, d := range dbs {
+			if !known[name] {
+				continue
+			}
 			first := was[name] == nil
 			if first {
 				was[name] = map[string]*table{}
@@ -513,8 +533,10 @@ func (a *App) suddenDB(past []core.Run, now core.Marks) bool {
 				}
 				if !q.settled {
 					q.rows, q.settled = t.Rows, true
+				} else if t.Rows > 0 && q.next == 0 {
+					q.emptied = append(q.emptied, seen-1)
 				}
-				q.blank = q.blank || t.Rows == 0
+				q.next = t.Rows
 			}
 		}
 	}
@@ -525,26 +547,45 @@ func (a *App) suddenDB(past []core.Run, now core.Marks) bool {
 		if !ok && slices.Contains(now.NoMark, name) {
 			continue // 이번에는 못 셌다. 없어진 것이 아니다
 		}
-		rows, shapes := map[string]core.TableSum{}, map[string]bool{}
+		rows, fresh := map[string]core.TableSum{}, map[string]int64{} // 새로 생긴 표는 이름의 숫자만 다른 옛 표가 없어졌을 때만 그 몫으로 센다. 아니면 줄어든 것을 가린다
 		for _, t := range n.Tables {
-			if rows[t.Name] = t; l[t.Name] == nil {
-				shapes[digits.ReplaceAllString(t.Name, "#")] = true
-				after += t.Rows
+			if rows[t.Name] = t; l[t.Name] == nil && digits.MatchString(t.Name) {
+				fresh[digits.ReplaceAllString(t.Name, "#")] += t.Rows
 			}
 		}
+		gone := !slices.ContainsFunc(n.Tables, func(t core.TableSum) bool { return t.Rows > 0 || t.Why != "" }) // DB가 통째로 없거나 비었으면 봐주는 표가 없다
 		for t, q := range l {
 			r, there := rows[t]
-			if !q.settled || r.Why != "" {
+			if !q.settled || r.Why != "" || there && !gone && r.Rows == 0 && regular(q.emptied) {
 				continue
 			}
 			before, after = before+q.rows, after+r.Rows
 			// 날짜가 붙은 표를 날마다 새로 만들고 옛것을 없애는 것(report_20261227, log_p12)은 늘 있는 일이다
-			if old := !there && shapes[digits.ReplaceAllString(t, "#")]; r.Rows == 0 && !q.blank && !old {
+			shape := digits.ReplaceAllString(t, "#")
+			left, old := fresh[shape]
+			if old = old && !there; old {
+				k := min(left, q.rows)
+				after, fresh[shape] = after+k, left-k
+			}
+			often := len(q.emptied) > 1 && q.emptied[1] < 10 && !gone // 요즘 두 번 넘게 비었던 표는 비었다 찼다 하는 표다. 그래도 전체가 절반 밑으로 줄면 묻는다
+			if r.Rows == 0 && !old && !often {
 				emptied = max(emptied, q.rows)
 			}
 		}
 	}
 	return before >= 20 && (after*2 < before || emptied*5 >= before)
+}
+
+// regular 는 이번에 빈 것까지 넣어, 비는 간격이 고른지 본다. 주마다 비우는 표는 고르고, 사고로 두 번 비었던 표는 고르지 않다.
+func regular(at []int) bool {
+	if len(at) < 3 {
+		return false
+	}
+	lo, hi := at[0], at[0]
+	for i := 1; i < min(len(at), 4); i++ {
+		lo, hi = min(lo, at[i]-at[i-1]), max(hi, at[i]-at[i-1])
+	}
+	return hi-lo <= lo/4
 }
 
 var digits = regexp.MustCompile(`[0-9]+`)
@@ -564,10 +605,13 @@ func (a *App) cutLine(item string) {
 
 // saveTail 은 끊긴 줄에 받아 두고 아직 담지 못한 변경 기록을, 옛 줄의 번호로 담고 나서 치운다. 사고 직전의 몇 분이 여기에 있다.
 // 저장소에 닿지 못하면 치우지 않고 오류를 준다. 이어지지 않아 쓸 수 없는 것은 그냥 치운다. a.logs를 잡고 부른다.
-func (a *App) saveTail(ctx context.Context, x engine.Session, it core.Item, src pgsrc.Source) error {
+func (a *App) saveTail(ctx context.Context, x engine.Session, store string, it core.Item, src pgsrc.Source) error {
 	st := a.dbState(it.ID)
 	if st.Left == "" {
 		return nil
+	}
+	if st.Store != store { // 짝이 되는 전체 사본이 이 저장소에 없어 담아도 되살릴 수 없다. 보관할 곳을 바꿀 때 옛 곳에 마지막으로 담았고, 못 담았으면 그때 말했다
+		return a.dropTail(it.ID, st)
 	}
 	d, err := os.MkdirTemp(a.path("work"), "tail-")
 	if err != nil {
@@ -577,7 +621,7 @@ func (a *App) saveTail(ctx context.Context, x engine.Session, it core.Item, src 
 	from, err := pgsrc.Collect(a.wal(it.ID), filepath.Join(d, drill.WALDir))
 	var h core.LogHead
 	if err == nil {
-		h, err = src.Tail(ctx, filepath.Join(d, drill.WALDir), st.Last)
+		h, err = src.Tail(ctx, filepath.Join(d, drill.WALDir), st.Last, st.Seal)
 	}
 	switch {
 	case ctx.Err() != nil:
@@ -606,11 +650,15 @@ func (a *App) saveTail(ctx context.Context, x engine.Session, it core.Item, src 
 	case !errors.Is(err, pgsrc.ErrLogBroken) && !errors.Is(err, pgsrc.ErrNoLog) && !errors.Is(err, os.ErrNotExist):
 		return err
 	}
-	if err := os.RemoveAll(a.wal(it.ID)); err != nil {
+	return a.dropTail(it.ID, st)
+}
+
+func (a *App) dropTail(item string, st dbState) error {
+	if err := os.RemoveAll(a.wal(item)); err != nil {
 		return err
 	}
 	st.Left = ""
-	return a.saveDBState(it.ID, st)
+	return a.saveDBState(item, st)
 }
 
 func notReady(detail string) error { return fmt.Errorf("%w\n%s", problem(core.ProbDBNotReady), detail) }
@@ -665,6 +713,9 @@ func (a *App) putLog(ctx context.Context, x engine.Session, it core.Item, src pg
 	}
 	if err == nil {
 		st.Last = h
+		if st.Seal, err = pgsrc.Seal(filepath.Join(d, drill.WALDir), h); err != nil {
+			return h, s.ID, err
+		}
 		err = a.saveDBState(it.ID, st)
 	}
 	return h, s.ID, err
@@ -672,8 +723,91 @@ func (a *App) putLog(ctx context.Context, x engine.Session, it core.Item, src pg
 
 // SaveLog 는 변경 기록을 저장소에 담고 결과를 적는다. 5분마다 돈다. 전체 백업이나 시험과 나란히 돈다.
 func (a *App) SaveLog(ctx context.Context, it core.Item) (r core.Run, err error) {
-	a.logs.Lock()
+	if err = a.logs.wait(ctx); err != nil {
+		return
+	}
 	defer a.logs.Unlock()
+	return a.saveLog(ctx, it)
+}
+
+// turn 은 기다리다가 그만둘 수 있는 잠금이다. 멈춘 저장소를 기다리는 일 뒤에 다른 일이 끝없이 서 있지 않게 한다.
+type turn chan struct{}
+
+func (t turn) wait(ctx context.Context) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	select {
+	case t <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+func (t turn) Lock()   { t <- struct{}{} }
+func (t turn) Unlock() { <-t }
+
+// farewell 은 담지 못한 DB와, 옛 곳에서 되돌릴 수 있는 마지막 시각을 말한다. 말없이 버리지 않는다.
+// 화면을 닫아도 담기는 이어 하고, 못 담은 것은 기록에도 남긴다.
+func (a *App) farewell(ctx context.Context, t core.Target, wait time.Duration) string {
+	ctx = context.WithoutCancel(ctx)
+	old, err := a.store("")
+	if err != nil {
+		return ""
+	}
+	var lost []string
+	for _, it := range t.Items {
+		st := a.dbState(it.ID)
+		if it.DB == nil || len(st.Bases) == 0 || st.Store != old.ID { // 옛 곳에 이 DB의 사본이 없다. 담아도 되살릴 수 없다
+			continue
+		}
+		start := a.now()
+		err := a.lastLog(ctx, it, wait)
+		if err == nil {
+			continue
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			wait = min(wait, 10*time.Second) // 멈춘 곳일 수 있다. 나머지 DB는 짧게만 기다린다
+		} else if q := a.dbState(it.ID); q.Line == "" && q.Left == "" { // 끊긴 줄의 남은 것은 담고 치웠다
+			continue
+		}
+		_ = a.recordLog(core.Run{Target: t.ID, Item: it.ID, Job: engine.KindLog, Store: old.ID, Start: start, End: a.now(), Result: core.ResFailed, Problems: []core.Problem{{Code: problemCode(err)}}})
+		lost = append(lost, fmt.Sprintf("%s(%s)", it.Name, st.Last.At.In(core.KST).Format(time.DateTime)))
+	}
+	if len(lost) == 0 {
+		return ""
+	}
+	return "옛 곳에 마지막 변경 기록을 담지 못했습니다. 옛 곳에 마지막으로 담은 시각: " + strings.Join(lost, ", ")
+}
+
+// lastLog 는 보관할 곳을 바꾸기 전에 옛 곳에 마지막으로 담아 본다. 옛 곳이 멈춰서 옮기는 것일 수 있으므로, 얼마 기다리다가 돌던 담기까지 그만두게 하고 돌아온다.
+func (a *App) lastLog(ctx context.Context, it core.Item, wait time.Duration) error {
+	ctx, stop := context.WithTimeout(ctx, wait)
+	defer stop()
+	if err := a.logs.wait(ctx); err != nil {
+		a.mu.Lock()
+		if a.logStop != nil {
+			a.logStop()
+		}
+		a.mu.Unlock()
+		return err
+	}
+	done := make(chan error, 1)
+	go func() {
+		defer a.logs.Unlock()
+		_, err := a.saveLog(ctx, it)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// saveLog 는 a.logs를 잡고 부른다.
+func (a *App) saveLog(ctx context.Context, it core.Item) (r core.Run, err error) {
 	s, err := a.store("")
 	if err != nil {
 		return
@@ -686,6 +820,16 @@ func (a *App) SaveLog(ctx context.Context, it core.Item) (r core.Run, err error)
 	if err != nil {
 		return
 	}
+	ctx, stop := context.WithTimeout(ctx, time.Hour) // 멈춘 저장소를 끝없이 기다리지 않는다
+	a.mu.Lock()
+	a.logStop = stop
+	a.mu.Unlock()
+	defer func() {
+		a.mu.Lock()
+		a.logStop = nil
+		a.mu.Unlock()
+		stop()
+	}()
 	r = core.Run{Target: a.Target().ID, Item: it.ID, Job: engine.KindLog, Store: s.ID, Start: a.now()}
 	h, snap, err := func() (h core.LogHead, snap string, err error) {
 		broken := a.broken1(it.ID) || st.Line == ""
@@ -707,7 +851,7 @@ func (a *App) SaveLog(ctx context.Context, it core.Item) (r core.Run, err error)
 		}
 		defer x.Close()
 		if broken {
-			_ = a.saveTail(ctx, x, it, src) // 못 담으면 다음에 다시 한다
+			_ = a.saveTail(ctx, x, s.ID, it, src) // 못 담으면 다음에 다시 한다
 			return h, "", problem(core.ProbLogBroken)
 		}
 		if h, snap, err = a.putLog(ctx, x, it, src); a.broken1(it.ID) || errors.Is(err, pgsrc.ErrLogBroken) {
@@ -720,7 +864,7 @@ func (a *App) SaveLog(ctx context.Context, it core.Item) (r core.Run, err error)
 	}()
 	r.End = a.now()
 	if err != nil {
-		if ctx.Err() != nil {
+		if ctx.Err() == context.Canceled { // 시간이 다 된 것은 실패로 적는다
 			return r, ctx.Err()
 		}
 		r.Result, r.Problems = core.ResFailed, []core.Problem{{Code: problemCode(pgsrc.Named(err))}}

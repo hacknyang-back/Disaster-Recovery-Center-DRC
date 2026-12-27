@@ -93,7 +93,7 @@ func TestMoveBacksUpAtOnce(t *testing.T) {
 	w := newWorld(t)
 	w.backup()
 	w.drill()
-	_, err := w.a.MoveOffice(ctx, filepath.Join(filepath.Dir(w.dst), "새 디스크"))
+	_, _, err := w.a.MoveOffice(ctx, filepath.Join(filepath.Dir(w.dst), "새 디스크"))
 	must(t, err)
 	w.a.plan()
 	w.settle()
@@ -197,7 +197,7 @@ func TestReservedName(t *testing.T) {
 	if _, err := w.a.AddFolder("/drc", ""); err == nil {
 		t.Fatal("되살려 볼 수 없는 폴더를 받아 준다")
 	}
-	if _, err := w.a.MoveOffice(ctx, "/drc"); err == nil || !strings.Contains(err.Error(), "/drc는") {
+	if _, _, err := w.a.MoveOffice(ctx, "/drc"); err == nil || !strings.Contains(err.Error(), "/drc는") {
 		t.Fatal("되살려 볼 수 없는 보관할 곳을 받아 준다", err)
 	}
 }
