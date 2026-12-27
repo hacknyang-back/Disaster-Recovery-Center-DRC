@@ -57,13 +57,14 @@ jobs:
           import json, subprocess
           m = json.loads(subprocess.run(["docker", "manifest", "inspect", "percona/percona-xtrabackup:8.4.0-8"], check=True, capture_output=True, text=True).stdout)
           l = [x["digest"] for x in m.get("manifests", []) if x["platform"]["architecture"] == "amd64" and x["platform"]["os"] == "linux"]
-          assert len(l) == 1 and l[0].startswith("sha256:1c336114cf7f"), l
+          assert l == ["sha256:1c336114cf7f011745db06681e6356a7e0971886480f36a5e3d4b12c60230149"], l
           print("percona/percona-xtrabackup@" + l[0])
           P
           )
           docker pull -q "$img"; c=$(docker create "$img")
-          docker cp "$c:/usr/bin/xtrabackup" xtrabackup/bin/; docker cp "$c:/usr/lib64/xtrabackup" xtrabackup/lib/ || true; docker rm "$c" >/dev/null
+          docker cp "$c:/usr/bin/xtrabackup" xtrabackup/bin/; docker cp "$c:/usr/lib64/xtrabackup" xtrabackup/lib/ || true
           cp -a mysql/lib/private xtrabackup/lib/private
+          docker cp -L "$c:/usr/lib64/libprocps.so.8" xtrabackup/lib/private/; docker rm "$c" >/dev/null
           sudo apt-get install -y -q libev4t64 libaio1t64 libnuma1
           sudo ln -sf /usr/lib/x86_64-linux-gnu/libaio.so.1t64 /usr/lib/x86_64-linux-gnu/libaio.so.1
           xtrabackup/bin/xtrabackup --version; mysql/bin/mysqld --version

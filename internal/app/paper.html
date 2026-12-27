@@ -134,10 +134,26 @@ T=''
 PATH=$PATH:/usr/sbin:/usr/local/mysql/bin
 if grep -q '^# kind=mariadb' "$O"; then
   S=mariadbd; C=mariadb; L=mariadb-binlog; B=mariadb-backup; G=
+  X='skip-log-bin skip-slave-start loose-system-versioning-alter-history=KEEP'
 else
   S=mysqld; C=mysql; L=mysqlbinlog; B=xtrabackup; G=--skip-gtids
+  X='disable-log-bin skip-replica-start mysqlx=OFF persisted-globals-load=OFF'
 fi
 S=$(command -v $S); R=$(cd "$(dirname "$S")/.."; pwd)
+# 0) 사본에서 온 설정은 아는 것만 골라 씁니다. 누가 사본을 바꿔 놓았을 수 있습니다
+if [ -n "$(find db log \( -type l -o -name '*.isl' \) -print)" ]; then
+  echo '사본에 폴더 밖을 가리키는 것이 있습니다. 멈춥니다'; exit 1; fi
+mkdir -p tmp
+( echo '[mysqld]'; printf '%s\n' skip-networking event-scheduler=OFF $X
+  echo max_allowed_packet=1G; echo "secure_file_priv=$D/tmp"
+  K='page_size|data_file_path|undo_tablespaces|default_row_format|strict_mode'
+  K="innodb_($K)|lower_case_table_names|character_set_server|collation_server"
+  K="$K|default_storage_engine|explicit_defaults_for_timestamp|sql_mode"
+  grep -E "^($K) = \"[A-Za-z0-9_.:;,+ -]*\"\$" "$O" || true
+  grep -E '^default_time_zone = "[A-Za-z0-9_/:+-]*"$' "$O" || true ) &gt; db/my.cnf
+N=db/data/backup-my.cnf
+sed -n -E '/^(\[mysqld\]|innodb_[a-z_]+=\.\/|(innodb_[a-z_]+|server_id|server_uuid|master_key_id|redo_log_version)=[A-Za-z0-9_.:;,-]*)$/p' $N &gt; tmp/n
+cat tmp/n &gt; $N
 # 1) 뜨는 동안 바뀐 것을 맞춥니다. 끝에 completed OK!가 나와야 합니다
 $B --no-defaults --prepare --target-dir="$D/db/data"
 rm -f db/data/mysqld-auto.cnf db/data/auto.cnf
@@ -146,8 +162,8 @@ case $S in /usr/sbin/*) cp "$S" server; S=$D/server;; esac
 W=Aa1.$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
 ( umask 077; echo "CREATE USER noah_paper@localhost IDENTIFIED BY '$W';
 GRANT ALL PRIVILEGES ON *.* TO noah_paper@localhost WITH GRANT OPTION;" > init.sql )
-export TZ=$(sed -n 's/^# zone=//p' "$O")
-"$S" --defaults-file="$O" --basedir="$R" --datadir="$D/db/data" \
+export TZ=$(sed -n 's/^# zone=\([A-Za-z0-9_+/-]*\)$/\1/p' "$O")
+"$S" --defaults-file="$D/db/my.cnf" --basedir="$R" --datadir="$D/db/data" \
   --socket="$D/db/s" --log-error="$D/db/db.log" \
   --pid-file="$D/db/pid" --init-file="$D/init.sql" &gt;&gt; db/out 2&gt;&amp;1 &amp;
 P=$!; export MYSQL_PWD=$W
@@ -165,7 +181,7 @@ TZ=Asia/Seoul $L --no-defaults $G --start-position="$N" "$@" \
   | sql --binary-mode --max-allowed-packet=1G
 sql -e 'DROP USER noah_paper@localhost'
 echo '다 됐습니다' )</pre>
-<p class="small"><b>"다 됐습니다"가 나와야 끝난 것입니다.</b> 안 나오면 바로 위의 말과 <code>~/noah/db/db.log</code>의 끝을 봅니다. MariaDB는 바뀐 시각을 초까지만 적으므로, 정한 시각의 앞뒤 1초는 직접 확인하세요.</p>
+<p class="small"><b>"다 됐습니다"가 나와야 끝난 것입니다.</b> 안 나오면 바로 위의 말과 <code>~/noah/db/db.log</code>의 끝을 봅니다. MariaDB는 작업이 <b>시작한</b> 시각을 초까지만 적습니다. 정한 시각에 오래 걸리는 삭제나 변경이 돌고 있었으면 그 결과까지 들어갑니다. 남아 있어야 할 것이 비어 있으면 <code>T</code>를 그 작업이 시작하기 앞으로 하고 ④부터 다시 합니다. 노아가 있으면 이것까지 가려 줍니다.</p>
 <table><tr><th>들어가 보기</th><td><code>mariadb -S ~/noah/db/s -u root -p</code> <span class="small">(MySQL이면 <code>mysql</code>. 원래 쓰던 관리자 계정과 비밀번호)</span></td></tr>
 <tr><th>끄기</th><td><code>kill $(cat ~/noah/db/pid)</code></td></tr>
 <tr><th>쓰기 전에</th><td class="small">원본의 설정 값은 <code>~/noah/db/conf/settings.json</code>에 있습니다. 필요한 것만 옮깁니다. 정해 둔 때에 도는 일(EVENT)은 꺼 두었습니다. 운영을 옮긴 다음에 켭니다.</td></tr></table></section>

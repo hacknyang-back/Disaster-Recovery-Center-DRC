@@ -56,12 +56,29 @@ func TestMyDoubtfulIsNotGreen(t *testing.T) {
 		if d := w.notGreen("연결 하나가 명령으로 적음"); !has(d.Problems, core.ProbStatement) {
 			t.Errorf("까닭이 다르다: %+v", d.Problems)
 		}
+		w.backup()
+		w.green("새로 떠서 의심이 없어짐")
+		if kind == "mariadb" { // 줄로 적는 서버도 구조를 바꾸는 명령은 글로 적는다. 채운 값이 원본과 다르다. MySQL은 이 명령을 받지 않는다
+			w.my.In("shop", "alter table `주문` add column `번호표` varchar(40) default (uuid())")
+			w.log()
+			if d := w.notGreen("구조를 바꾸며 돌릴 때마다 다른 값을 채움"); !has(d.Problems, core.ProbStatement) {
+				t.Errorf("까닭이 다르다: %+v", d.Problems)
+			}
+		}
+		w.my.SQL("set global binlog_format='MIXED'")
+		w.backup()
+		w.my.In("shop", "update `손님` set `잔액`=`잔액`+1 where id=1")
+		w.log()
+		if d := w.notGreen("섞어 적음(MIXED)"); !has(d.Problems, core.ProbStatement) {
+			t.Errorf("까닭이 다르다: %+v", d.Problems)
+		}
 		w.my.SQL("set global binlog_format='STATEMENT'")
 		w.backup()
 		if d := w.notGreen("서버가 명령으로 적음"); !has(d.Problems, core.ProbStatement) {
 			t.Errorf("까닭이 다르다: %+v", d.Problems)
 		}
 		w.my.SQL("set global binlog_format='ROW'")
+		w.now = time.Now()
 		w.backup()
 		w.green("다시 줄로 적음")
 		w.my.In("shop", "create table `옛 표`(a int) engine=MyISAM", "insert into `옛 표` values(1),(2)")

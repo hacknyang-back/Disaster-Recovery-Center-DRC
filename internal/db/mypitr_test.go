@@ -74,7 +74,7 @@ func TestMyRandomTimes(t *testing.T) {
 		}
 		r := ready(t, w.roomOf(t, h))
 		for _, T := range at {
-			stop, mixed, err := r.When(T)
+			stop, mixed, unsure, err := r.When(T)
 			must(t, err)
 			must(t, r.Replay(ctx, stop))
 			k, err := r.Dial(ctx)
@@ -103,7 +103,10 @@ func TestMyRandomTimes(t *testing.T) {
 			if n < lo || n > hi || sumv != want || tot != want {
 				t.Errorf("%s: %d건(합 %d, 다른 표의 합 %d). 정답은 %d~%d건, 합 %d", T.Format("05.000000"), n, sumv, tot, lo, hi, want)
 			}
-			t.Logf("%s → %s: %d건, 정답 %d~%d건, 합계 같음 %v, 뒤섞임 %d", T.Format("15:04:05.000"), stop, n, lo, hi, sumv == want, mixed)
+			t.Logf("%s → %s: %d건, 정답 %d~%d건, 합계 같음 %v, 뒤섞임 %d, 모름 %d", T.Format("15:04:05.000"), stop, n, lo, hi, sumv == want, mixed, unsure)
+			if mixed+unsure > 0 { // 노아가 내내 보고 있었다. 모른다고 하면 멀쩡한 되돌리기가 늘 노랑이 된다
+				t.Errorf("%s: 뒤섞임 %d, 모름 %d", T, mixed, unsure)
+			}
 		}
 	})
 }

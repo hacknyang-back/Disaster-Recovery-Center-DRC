@@ -3,6 +3,7 @@
 package app
 
 import (
+	"errors"
 	"fmt"
 	"html"
 	"os"
@@ -185,6 +186,13 @@ func TestMyDropTableAndGoBack(t *testing.T) {
 		if m == nil {
 			t.Fatal("종이에 켜는 명령이 없다")
 		}
+		// 누가 사본의 설정에 제 프로그램을 끼워 넣어도, 종이의 명령은 그것을 켜지 않는다
+		for _, n := range []string{"conf/noah.cnf", "data/backup-my.cnf"} {
+			f, err := os.OpenFile(filepath.Join(home, "noah", "db", n), os.O_APPEND|os.O_WRONLY, 0)
+			must(t, err)
+			_, err = f.WriteString("\n[mysqld]\nplugin_dir=/proc/self/cwd\nplugin-load-add=evil.so\ninit_file=/tmp/evil\n")
+			must(t, errors.Join(err, f.Close()))
+		}
 		sh := strings.Replace(html.UnescapeString(m[1]), "\nT=''\n", "\nT='"+before.In(core.KST).Format("2006-01-02 15:04:05")+"'\n", 1)
 		c := exec.Command("bash", "-c", sh)
 		c.Env = []string{"HOME=" + home, "PATH=" + w.my.Bin + ":" + w.my.Tool + ":/usr/bin:/bin", "LANG=C.UTF-8"}
@@ -199,6 +207,11 @@ func TestMyDropTableAndGoBack(t *testing.T) {
 		if err != nil || !strings.Contains(string(out), "다 됐습니다") {
 			b, _ := os.ReadFile(filepath.Join(home, "noah", "db", "db.log"))
 			t.Fatalf("종이의 명령: %v\n%s\n%s", err, out, b)
+		}
+		for _, n := range []string{"my.cnf", "data/backup-my.cnf"} {
+			if b, err := os.ReadFile(filepath.Join(home, "noah", "db", n)); err != nil || strings.Contains(string(b), "evil") || !strings.Contains(string(b), "innodb_page_size") {
+				t.Errorf("%s: %v\n%s", n, err, b)
+			}
 		}
 		if got := w.at(filepath.Join(home, "noah", "db", "s"), mySum); got != want {
 			t.Errorf("종이의 명령으로: %s, 지우기 직전 %s", got, want)

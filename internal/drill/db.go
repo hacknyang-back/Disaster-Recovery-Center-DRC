@@ -88,7 +88,7 @@ func DB(ctx context.Context, in io.Reader) (r DBResult) {
 	if err := pgroom.ReadJSON(filepath.Join(j.Room, LogDir, LogName), core.FormatLog, &l); err != nil {
 		return fail(fmt.Errorf("%w: 변경 기록의 첫 장을 읽지 못했습니다: %v", engine.ErrCorrupt, err))
 	}
-	if m.Item != j.Item || l.Item != j.Item || m.Server.System != l.System || m.Server.Kind == "" {
+	if m.Item != j.Item || l.Item != j.Item || m.Server.System != l.System || !core.KnownDB(m.Server.Kind) {
 		return fail(fmt.Errorf("%w: 서로 다른 DB의 기록이 섞여 있습니다", engine.ErrCorrupt))
 	}
 	r.Scope, r.Notes, r.Missing = m.Scope, m.Notes, m.Missing()

@@ -12,4 +12,8 @@
 | [rsc.io/qr](https://pkg.go.dev/rsc.io/qr) | 복구 종이의 QR | BSD-3-Clause | 실행 파일 안 |
 | [pgx](https://github.com/jackc/pgx) 5.14.0 (접속하는 부분만), pgpassfile, pgservicefile | PostgreSQL에 말 걸기 | MIT | 실행 파일 안 |
 | PostgreSQL의 `pg_basebackup`, `pg_receivewal`, `pg_verifybackup`, `pg_waldump`, `pg_amcheck`와 서버 | DB를 뜨고 되살린다 | PostgreSQL License | **넣지 않는다.** 이 컴퓨터에 깔린 것을 쓴다. 서버와 주 버전이 같아야 한다 |
+| [go-sql-driver/mysql](https://github.com/go-sql-driver/mysql) 1.11.0 | MariaDB와 MySQL에 말 걸기 | MPL-2.0. 고치지 않고 쓴다. 소스는 왼쪽 주소에 있다 | 실행 파일 안 |
+| filippo.io/edwards25519 1.2.0 | 위의 것이 쓰는 암호 셈 | BSD-3-Clause | 실행 파일 안 |
+| MariaDB의 서버와 `mariadb-backup`, `mariadb-binlog`, `mariadb` | DB를 뜨고 되살린다 | GPL-2.0 | **넣지 않는다.** 이 컴퓨터에 깔린 것을 쓴다 |
+| MySQL 8.4의 서버와 `mysqlbinlog`, `mysql`, [Percona XtraBackup](https://github.com/percona/percona-xtrabackup) 8.4 | DB를 뜨고 되살린다 | GPL-2.0 | **넣지 않는다.** 이 컴퓨터에 깔린 것을 쓴다 |
 | Go 1.27.5 | 언어와 기본 라이브러리 | BSD-3-Clause | 실행 파일 안 |

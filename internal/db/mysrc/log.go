@@ -131,6 +131,11 @@ func (s Source) Receive(ctx context.Context, dir string) error {
 		r, err := proc.Run(ctx, proc.Cmd{Path: p.Binlog, Args: append(args, from), Env: s.env(p.Binlog), Dir: dir, Write: []string{dir}})
 		done <- end{r, err}
 	}()
+	if s.Kind == "mariadb" {
+		seen := make(chan struct{})
+		go func() { defer close(seen); s.observe(ctx, dir) }()
+		defer func() { stop(nil); <-seen }()
+	}
 	m := &mover{in: in, dir: dir, first: from}
 	quiet, grown := time.Now(), int64(0)
 	for {
@@ -318,6 +323,9 @@ func (s Source) Stamp(ctx context.Context, dir, name string, wait time.Duration)
 	if err := arrived(ctx, dir, p, wait); err != nil {
 		return h, err
 	}
+	if err := s.same(ctx, dir, p.File); err != nil {
+		return h, err
+	}
 	return h, s.sizes(ctx, c, dir, p.File)
 }
 
@@ -403,7 +411,7 @@ func (s Source) Collect(dir, into string, h core.LogHead) (from string, err erro
 			return
 		}
 	}
-	return mylog.First(l[0]), nil
+	return mylog.First(l[0]), keepSeen(dir, into, mylog.First(l[0]))
 }
 
 func head(from, to string, n int64, exact bool) error {
@@ -513,5 +521,5 @@ func (s Source) Trim(dir, from string) error {
 			err = errors.Join(err, os.Remove(filepath.Join(dir, n)))
 		}
 	}
-	return err
+	return errors.Join(err, keepSeen(dir, dir, from))
 }

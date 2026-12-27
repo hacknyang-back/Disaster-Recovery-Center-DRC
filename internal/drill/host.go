@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -65,7 +66,11 @@ func BindDB(bin, tool string) (inBin, inTool string, ro []platform.Bind, err err
 		if strings.HasPrefix(real, "/usr/") {
 			return real, nil
 		}
-		ro = append(ro, platform.Bind{Host: filepath.Dir(real), In: at})
+		up := filepath.Dir(real)
+		if home, err := os.UserHomeDir(); err == nil && (home == up || strings.HasPrefix(home, strings.TrimSuffix(up, "/")+"/")) { // 옆의 lib까지 보여야 하므로 한 층 위를 붙인다. 그것이 집이면 집이 통째로 보인다
+			return "", errors.New("DB 프로그램 폴더의 바로 위가 집 폴더입니다. 새 폴더를 만들어 그 안에 풀어 주세요: " + dir)
+		}
+		ro = append(ro, platform.Bind{Host: up, In: at})
 		return filepath.Join(at, filepath.Base(real)), nil
 	}
 	if inBin, err = one(bin, inPG); err != nil || tool == "" {

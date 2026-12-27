@@ -102,7 +102,7 @@ func Whole(dir, from, to string) ([]string, error) {
 // Tx 는 끝난 작업 하나다.
 type Tx struct {
 	From, To Pos
-	At       time.Time // 끝난 시각. Coarse면 그 초의 처음이다
+	At       time.Time // 끝난 시각. Coarse면 시작한 때이고, 그 초의 처음이다
 	Coarse   bool
 	Changes  bool // 글(STATEMENT)로 적힌 고치기가 들어 있다
 }
@@ -112,8 +112,11 @@ const (
 	evQuery       = 2
 	evStop        = 3
 	evRotate      = 4
+	evLoadOld     = 6
 	evFormat      = 15
 	evXid         = 16
+	evLoadBlock   = 17
+	evLoad        = 18
 	evGtid        = 33
 	evAnonymous   = 34
 	evXAPrepare   = 38
@@ -133,7 +136,7 @@ type event struct {
 	body     []byte // 앞부분만(많아야 head 바이트)
 }
 
-const head = 64 << 10
+const head = 1 << 20
 
 // reader 는 조각 하나를 사건마다 읽는다. 합계(CRC32)가 있으면 확인한다.
 type reader struct {
@@ -230,25 +233,6 @@ func (r *reader) next() (e event, err error) {
 	r.off = e.to
 	return e, nil
 }
-
-// query 는 글로 적힌 사건의 앞부분이다.
-func query(b []byte) string {
-	if len(b) < 13 {
-		return ""
-	}
-	skip := 13 + int(binary.LittleEndian.Uint16(b[11:])) + int(b[8]) + 1
-	if skip > len(b) {
-		return ""
-	}
-	return string(b[skip:])
-}
-
-var (
-	note   = regexp.MustCompile(`(?s)^(?:\s+|/\*.*?\*/|--[ \t][^\n]*\n|#[^\n]*\n|\()+`)
-	change = regexp.MustCompile(`(?i)^(insert|update|delete|replace|load|with|call|do|values)\b`)
-)
-
-func verb(q string) string { return strings.ToUpper(note.ReplaceAllString(q, "")) }
 
 // stamp 는 MySQL 8의 작업 머리에 적힌 끝난 시각(100만분의 1초)이다. 없으면 0이다.
 func stamp(b []byte) int64 {
@@ -351,17 +335,20 @@ func scan(path, file string, start, end int64, exact, last bool, fn func(Tx) boo
 			}
 		case evXid, evXAPrepare, evPayload:
 			done = true
-		case evMariaQueryZ:
-			done = alone
-		case evQuery:
-			q := verb(query(e.body))
+		case evLoadOld, evLoadBlock, evLoad: // 명령으로 적힌 LOAD DATA
+			if t != nil {
+				t.Changes = true
+			}
+		case evQuery, evMariaQueryZ:
+			raw, back, ok := query(e.body, e.kind == evMariaQueryZ)
+			q, whole := plain(raw, back)
 			switch {
-			case q == "BEGIN" || strings.HasPrefix(q, "XA START") || strings.HasSuffix(q, "START TRANSACTION"): // 끝의 것은 CREATE TABLE ... SELECT
+			case q == "begin" || strings.HasPrefix(q, "xa start") || strings.HasSuffix(q, "start transaction"): // 끝의 것은 CREATE TABLE ... SELECT
 				begun = true
-			case q == "COMMIT" || q == "ROLLBACK":
+			case q == "commit" || q == "rollback":
 				done = true
 			default:
-				if t != nil && change.MatchString(q) {
+				if t != nil && (!ok || !whole || int64(len(e.body)) >= head || doubtful(q)) {
 					t.Changes = true
 				}
 				done = alone || !begun // 구조 바꾸기는 혼자서 작업 하나다

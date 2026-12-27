@@ -49,7 +49,7 @@ func needs(kind string, major int) []string {
 	if kind == "mysql" {
 		return append(l, "REPLICATION CLIENT", "BACKUP_ADMIN", "SHOW_ROUTINE")
 	}
-	if l = append(l, "BINLOG MONITOR"); major >= 1103 {
+	if l = append(l, "BINLOG MONITOR", "SLAVE MONITOR"); major >= 1103 {
 		l = append(l, "SHOW CREATE ROUTINE")
 	}
 	return l
@@ -178,7 +178,10 @@ func (s Source) Check(ctx context.Context) (in dbsrc.Info, out []dbsrc.Finding, 
 		return in, out, nil
 	}
 	replica := `show replica status`
-	if r, e := c.Rows(ctx, replica); e != nil && !(s.Kind == "mariadb" && mysum.Code(e) == 1227) {
+	if c.Maria { // 이름을 붙인 연결까지
+		replica = `show all slaves status`
+	}
+	if r, e := c.Rows(ctx, replica); e != nil {
 		return in, nil, e
 	} else if len(r) > 0 {
 		add("standby", "복제본입니다. 원본에 연결하세요", "", true)
@@ -210,7 +213,7 @@ func (s Source) Check(ctx context.Context) (in dbsrc.Info, out []dbsrc.Finding, 
 	case "STATEMENT":
 		add("statement", "변경 기록이 줄이 아니라 명령(STATEMENT)으로 적힙니다. 다시 돌리면 원본과 달라질 수 있어, 되살려 봐도 초록이 되지 않습니다", "SET GLOBAL binlog_format = 'ROW';", false)
 	default:
-		add("mixed", "변경 기록에 명령으로 적히는 것이 섞입니다("+v["binlog_format"]+"). ROW가 더 믿을 만합니다. my.cnf에도 적어 두세요", "SET GLOBAL binlog_format = 'ROW';", false)
+		add("mixed", "변경 기록에 명령으로 적히는 것이 섞입니다("+v["binlog_format"]+"). 명령으로 적힌 변경이 하나라도 있으면 되살려 봐도 초록이 되지 않습니다. ROW로 바꾸고 my.cnf에도 적어 두세요", "SET GLOBAL binlog_format = 'ROW';", false)
 	}
 	if x := v["binlog_row_image"]; x != "" && x != "FULL" {
 		add("row_image", "변경 기록에 바뀐 칸만 적힙니다(binlog_row_image="+x+"). 되살리는 데는 문제가 없지만, 기록만 보고 한 줄을 되돌리기는 어렵습니다", "", false)

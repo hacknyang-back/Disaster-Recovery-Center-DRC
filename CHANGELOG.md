@@ -2,6 +2,17 @@
 
 버전마다 쓰는 사람에게 달라지는 것을 적습니다. 왜 그랬는지는 [개발 기록](docs/DEVLOG.md)에 있습니다.
 
+## 0.6.0 · 2026-12-28
+
+MariaDB와 MySQL 8.4도 지킵니다. PostgreSQL에서 되던 것이 그대로 됩니다. 이 판은 리눅스용입니다. Windows는 [v0.3.0](https://github.com/hacknyang-back/Disaster-Recovery-Center-DRC/releases/tag/v0.3.0)에서 받으세요.
+
+- MariaDB(`mariadb-backup`)와 MySQL 8.4(Percona XtraBackup 8.4)의 전체 뜨기, 변경 기록(binlog) 받기, 정한 시각으로 되돌리기, 줄마다의 내용까지 견주기, 다른 장소, 재해 훈련, 보고서, `drc rescue`
+- 복구 종이에 노아 없이 MariaDB와 MySQL을 되살리는 명령
+- `drc add-db … --kind mariadb|mysql`, `drc db-account`, `drc rescue --mariadb --mysql --xtrabackup`. `--pg`는 그대로 된다
+- 다시 돌린 결과를 믿을 수 없는 기록(명령으로 적힌 것, `DEFAULT (uuid())`로 채운 것), InnoDB가 아닌 표, 언제 끝났는지 모르는 작업이 있으면 초록이 아니다
+- 뜨는 도구와 서버의 판이 다르면 시작하지 않는다
+- **고침:** 일꾼이 꺼져 있을 때 `drc exercise`가 "일꾼을 먼저 켜세요"라고 말한다. 전에는 명령이 스스로 잠깐 켠 일꾼을 켜져 있는 것으로 알고 훈련을 시작했고, 명령이 끝나면 종이의 값을 잊었다
+
 ## 0.5.0 · 2026-12-27
 
 재해 훈련을 합니다. 훈련과 진짜 재해가 같은 순서표, 같은 화면을 씁니다.

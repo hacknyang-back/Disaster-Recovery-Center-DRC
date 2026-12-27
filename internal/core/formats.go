@@ -144,3 +144,8 @@ func (m Marks) Missing() (out []string) {
 	}
 	return
 }
+
+// KnownDB 는 우리가 아는 DB의 종류인지다. 이 글자는 저장소에서 오고, 되살린 DB를 켜는 설정에 쓰인다.
+func KnownDB(kind string) bool {
+	return kind == "postgres" || kind == "mariadb" || kind == "mysql"
+}

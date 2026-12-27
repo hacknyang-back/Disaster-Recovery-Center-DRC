@@ -133,7 +133,7 @@ func (r *Room) Boot(ctx context.Context) error {
 	args := []string{"--no-defaults", "--basedir=" + base, "--datadir=" + r.data(), "--socket=" + r.sock(), "--pid-file=" + filepath.Join(r.run, "pid"), "--log-error=" + filepath.Join(r.run, "log"),
 		"--init-file=" + filepath.Join(r.run, "init.sql"), "--tmpdir=" + tmp, "--secure-file-priv=" + tmp, "--skip-networking", "--event-scheduler=OFF", "--local-infile=1", "--max-allowed-packet=1G", "--innodb-buffer-pool-size=256M"}
 	if r.maria() {
-		args = append(args, "--skip-log-bin", "--skip-slave-start", "--loose-wsrep-on=OFF")
+		args = append(args, "--skip-log-bin", "--skip-slave-start", "--loose-wsrep-on=OFF", keepHistory)
 	} else {
 		args = append(args, "--disable-log-bin", "--skip-replica-start", "--mysqlx=OFF", "--persisted-globals-load=OFF", "--performance-schema=OFF")
 	}
@@ -231,6 +231,9 @@ func copyFile(from, to string) error {
 	_, err = io.Copy(w, r)
 	return errors.Join(err, w.Close())
 }
+
+// keepHistory 가 없으면 지난 줄을 남기는 표(SYSTEM VERSIONING)의 구조를 바꾼 기록에서 막힌다. 운영에서 이미 된 일을 다시 하는 것이다.
+const keepHistory = "--loose-system-versioning-alter-history=KEEP"
 
 func (r *Room) sock() string { return filepath.Join(r.run, "s") }
 
@@ -341,24 +344,27 @@ func (r *Room) Check() (txs int, statements int, err error) {
 	return
 }
 
-// When 은 그 시각에 멈출 자리다. 그 시각까지 끝난 작업까지만 넣는다. 뒤섞임(mixed)은 그 뒤에 나오는, 시각이 더 앞선 작업의 수다.
-// MariaDB는 끝난 시각을 초까지만 적는다. 그 초에 끝난 것은 그 시각보다 뒤일 수 있으므로 넣지 않는다.
-func (r *Room) When(at time.Time) (stop mylog.Pos, mixed int, err error) {
+// When 은 그 시각에 멈출 자리다. 그 시각까지 끝난 작업까지만 넣는다.
+// mixed는 시각과 순서가 뒤섞인 작업, unsure는 그 시각까지 끝났는지 알 수 없는데 넣은 작업의 수다. 둘 다 0이어야 그 시각의 모습이라고 할 수 있다.
+func (r *Room) When(at time.Time) (stop mylog.Pos, mixed, unsure int, err error) {
 	if stop, err = mylog.ParsePos(r.Log.End); err != nil {
+		return
+	}
+	seen, err := mylog.ReadSeen(r.Logs)
+	if err != nil {
 		return
 	}
 	found := false
 	err = mylog.Scan(r.Logs, r.at, stop, func(t mylog.Tx) bool {
-		done := t.At
-		if t.Coarse {
-			done = done.Add(time.Second)
+		fit := seen.Fit(t, at)
+		if !found && (fit == mylog.Out || fit == mylog.Mixed) {
+			found, stop = true, t.From
 		}
-		if done.After(at) {
-			if !found {
-				found, stop = true, t.From
-			}
-		} else if found {
+		switch {
+		case fit == mylog.Mixed, found && fit != mylog.Out:
 			mixed++
+		case fit == mylog.Unsure:
+			unsure++
 		}
 		return true
 	})
@@ -497,6 +503,14 @@ func (r *Room) Stop() {
 
 // Close 는 끄고 우리가 만든 짧은 폴더를 지운다. 되살린 자료는 그대로 둔다.
 func (r *Room) Close() {
+	if r.x != nil && !r.Fast { // 끝까지 못 간 자료도 사람에게 남는다. 우리가 만든 관리자 계정은 남기지 않는다
+		ctx, stop := context.WithTimeout(context.Background(), 10*time.Second)
+		if c, err := r.Dial(ctx); err == nil {
+			_ = c.Exec(ctx, "drop user "+mysum.Text(r.user)+"@'localhost'")
+			c.Close()
+		}
+		stop()
+	}
 	r.Stop()
 	if r.run != "" {
 		_ = os.RemoveAll(r.run)
@@ -533,6 +547,9 @@ const ConfName = "noah.cnf"
 
 // Common 은 자리(폴더, 소켓)를 뺀 설정이다.
 func Common(srv core.DBServer) (string, error) {
+	if srv.Kind != "mariadb" && srv.Kind != "mysql" { // 저장소에서 온 글이 설정 파일에 그대로 들어간다
+		return "", fmt.Errorf("%w: 모르는 DB입니다", ErrUnsafe)
+	}
 	set, err := settings(srv)
 	if err != nil {
 		return "", err

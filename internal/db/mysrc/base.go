@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -80,6 +81,12 @@ func (s Source) Base(ctx context.Context, in dbsrc.Info, into engine.EmptyDir, f
 
 func last(s string, n int) string { return s[max(0, len(s)-n):] }
 
+// 값을 적어도 되는 설정의 이름이다. 비밀번호나 열쇠를 받는 설정도 있어, 아는 것만 값을 적고 나머지는 이름만 남긴다.
+var (
+	shown  = regexp.MustCompile(`^(innodb|character_set|collation|max|min|table|thread|sort|join|tmp|read|key_buffer|binlog|log_bin$|expire|lower_case|default|time_zone|system_time_zone|transaction|tx|wait|interactive|port$|server_id$|gtid|query_cache|aria|myisam|net|lock|group_concat|event_scheduler|explicit|long_query|slow_query|back_log|open_files|local_infile|sync|optimizer|concurrent|sql_mode|bulk|eq_range|ft|histogram|internal_tmp|preload|range|skip|updatable|windowing|datadir|log_output|log_warnings|log_error_verbosity|old|performance_schema$|autocommit)`)
+	hidden = regexp.MustCompile(`password|passwd|secret|token|credential|authentication|private|_key_|proxy|user`)
+)
+
 // confs 는 기본값과 다른 설정을 값으로 담는다. 설정 파일에는 비밀번호가 적혀 있을 수 있어 담지 않는다.
 func (s Source) confs(ctx context.Context, dir string) error {
 	c, err := s.dial(ctx)
@@ -94,6 +101,11 @@ func (s Source) confs(ctx context.Context, dir string) error {
 	rows, err := c.Rows(ctx, q)
 	if err != nil {
 		return err
+	}
+	for _, r := range rows {
+		if !shown.MatchString(r[0]) || hidden.MatchString(r[0]) {
+			r[1] = "(노아가 적지 않음)"
+		}
 	}
 	b, err := json.MarshalIndent(rows, "", " ")
 	if err != nil {

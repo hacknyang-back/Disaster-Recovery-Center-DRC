@@ -1,7 +1,7 @@
 # 노아 (Noah) · 재해복구 센터 DRC
 
 백업은 많이들 합니다. 그런데 그 백업으로 **정말 되살아나는지** 해 본 사람은 적습니다.
-노아는 폴더와 PostgreSQL을 백업한 다음, 그 사본을 떼어 놓은 자리에 **실제로 되살려 보고** 원본 기록과 하나씩 견줍니다. DB는 정말로 켜서 줄마다 봅니다. 모두 같았을 때만 초록색입니다. 해 보지 않았으면 "모름"이라고 씁니다.
+노아는 폴더와 DB(PostgreSQL, MariaDB, MySQL)를 백업한 다음, 그 사본을 떼어 놓은 자리에 **실제로 되살려 보고** 원본 기록과 하나씩 견줍니다. DB는 정말로 켜서 줄마다 봅니다. 모두 같았을 때만 초록색입니다. 해 보지 않았으면 "모름"이라고 씁니다.
 
 첫 화면의 질문은 하나입니다.
 
@@ -9,9 +9,9 @@
 
 ![첫 화면. 다른 장소에 사본이 없어서 답은 아니요이고, 가까운 사본은 되살려 봤다고 나온다](docs/img/home.png)
 
-> **지금은 0.5입니다. 리눅스와 Windows에서 씁니다.** 리눅스에서는 폴더와 PostgreSQL을 백업하고, 잠긴 저장소(S3)에 한 벌 더 보내고, 되살려 보고, 복구 종이로 되살리고, 재해 훈련을 해서 한 장 보고서로 남기는 데까지 됩니다. 저장소는 이 컴퓨터 안에 켠 연습용(versitygw)으로만 시험했습니다. **실제 AWS와 네이버 클라우드에서는 확인하지 않았습니다.** 진짜 자료의 하나뿐인 백업으로 쓰지 마세요.
+> **지금은 0.6입니다. 리눅스와 Windows에서 씁니다.** 리눅스에서는 폴더와 PostgreSQL, MariaDB, MySQL을 백업하고, 잠긴 저장소(S3)에 한 벌 더 보내고, 되살려 보고, 복구 종이로 되살리고, 재해 훈련을 해서 한 장 보고서로 남기는 데까지 됩니다. 저장소는 이 컴퓨터 안에 켠 연습용(versitygw)으로만 시험했습니다. **실제 AWS와 네이버 클라우드에서는 확인하지 않았습니다.** 진짜 자료의 하나뿐인 백업으로 쓰지 마세요.
 >
-> **Windows는 [v0.3.0](https://github.com/hacknyang-back/Disaster-Recovery-Center-DRC/releases/tag/v0.3.0)에서 받으세요.** 폴더와 외장 디스크(또는 공유 폴더)만 고르면 백업하고 날짜별로 되살립니다. 0.5의 릴리스에는 Windows 설치 파일이 없습니다. 서명이 없어 Windows가 경고하니 [Windows판 안내](docs/windows/README.md)를 먼저 읽으세요. PostgreSQL과 "다른 장소"와 재해 훈련은 아직 리눅스에서만 됩니다.
+> **Windows는 [v0.3.0](https://github.com/hacknyang-back/Disaster-Recovery-Center-DRC/releases/tag/v0.3.0)에서 받으세요.** 폴더와 외장 디스크(또는 공유 폴더)만 고르면 백업하고 날짜별로 되살립니다. 0.6의 릴리스에는 Windows 설치 파일이 없습니다. 서명이 없어 Windows가 경고하니 [Windows판 안내](docs/windows/README.md)를 먼저 읽으세요. DB와 "다른 장소"와 재해 훈련은 아직 리눅스에서만 됩니다.
 
 ## 5분 안에 써 보기 (리눅스)
 
@@ -19,7 +19,7 @@
 
 ```sh
 # 1. 받아서 확인하고 푼다
-v=0.5.0
+v=0.6.0
 curl -fLO https://github.com/hacknyang-back/Disaster-Recovery-Center-DRC/releases/download/v$v/noah-$v-linux-amd64.tar.gz
 curl -fLO https://github.com/hacknyang-back/Disaster-Recovery-Center-DRC/releases/download/v$v/SHA256SUMS
 sha256sum -c SHA256SUMS && tar xzf noah-$v-linux-amd64.tar.gz
@@ -35,11 +35,26 @@ sha256sum -c SHA256SUMS && tar xzf noah-$v-linux-amd64.tar.gz
 
 ### PostgreSQL도 지키기
 
-지킬 것 화면의 "PostgreSQL 더하기"를 엽니다. DB 관리자가 한 번 칠 명령(백업용 계정 만들기)이 나오고, **연결 확인**을 누르면 모자란 것과 고치는 명령을 말해 줍니다. 운영 DB의 설정은 노아가 바꾸지 않습니다. 변경 기록이 쌓이는 한도(`max_slot_wal_keep_size`)가 정해져 있지 않으면 시작하지 않습니다. 노아가 멈춘 날 운영 DB의 디스크가 차지 않게 하는 마지막 안전장치이기 때문입니다.
+지킬 것 화면의 "DB 더하기"를 엽니다. DB 관리자가 한 번 칠 명령(백업용 계정 만들기)이 나오고, **연결 확인**을 누르면 모자란 것과 고치는 명령을 말해 줍니다. 운영 DB의 설정은 노아가 바꾸지 않습니다. 변경 기록이 쌓이는 한도(`max_slot_wal_keep_size`)가 정해져 있지 않으면 시작하지 않습니다. 노아가 멈춘 날 운영 DB의 디스크가 차지 않게 하는 마지막 안전장치이기 때문입니다.
 
 - 날마다 전체를 뜨고, 그 뒤로는 변경 기록을 끊김 없이 받아 5분마다 보관합니다.
 - 실수로 표를 지웠으면 되살리기 화면에서 **지우기 직전 시각**을 고릅니다. 새 폴더에 되살리고 도는 DB는 건드리지 않습니다. 명령으로는 `drc restore <DB 항목> --at "2026-12-25 02:59"`.
 - 되살린 DB는 네트워크가 없는 칸에서 켜 보고, 원본에서 미리 세어 둔 것과 **줄마다의 내용까지** 견준 다음 꺼 둡니다. 켜는 명령을 알려 줍니다.
+
+### MariaDB와 MySQL도 지키기
+
+같은 화면에서 DB의 종류만 고릅니다. 명령으로는 이렇게 합니다.
+
+```sh
+drc db-account mariadb        # DB 관리자가 한 번 칠, 읽기만 하는 백업 계정을 만드는 명령이 나온다. mysql도 같다
+drc add-db /run/mysqld/mysqld.sock 3306 drc_backup --kind mariadb
+```
+
+- **노아와 같은 컴퓨터에서 도는 DB만** 됩니다. 백업 도구가 DB의 파일을 직접 읽기 때문입니다. 노아를 켠 계정이 그 폴더를 읽을 수 없으면, 관리자가 칠 명령을 알려 줍니다.
+- MariaDB는 서버와 판이 같은 `mariadb-backup`, MySQL 8.4는 [Percona XtraBackup 8.4](https://docs.percona.com/percona-xtrabackup/8.4/)가 있어야 합니다. 판이 다르면 시작하지 않습니다.
+- 변경 기록(binlog)이 켜져 있어야 합니다. `binlog_format`은 `ROW`로 하세요(MariaDB의 기본값은 `MIXED`입니다). 줄이 아니라 명령으로 적힌 변경이 하나라도 있으면 되살려 봐도 초록이 되지 않습니다. 명령을 다시 돌린 결과가 원본과 같다고 할 수 없기 때문입니다. InnoDB가 아닌 표가 있을 때도 초록이 아닙니다.
+- MariaDB는 작업이 시작한 시각만, 그것도 초까지만 적습니다. 그래서 노아가 켜져 있는 동안 DB가 어디까지 끝냈는지를 0.5초마다 따로 적어 둡니다. 앞뒤 1초는 어긋날 수 있습니다. 노아가 꺼져 있던 때로 되돌리면 "그 시각의 모습이라고 할 수 없음"이라고 말합니다.
+- PostgreSQL과 달리 운영 DB에 아무것도 남기지 않습니다. 노아가 멈춰도 운영 디스크는 차지 않습니다. 대신 서버가 기록을 버리는 날수(`binlog_expire_logs_seconds`)보다 오래 노아가 꺼져 있었으면 전체를 다시 뜹니다.
 
 ### 다른 장소에도 한 벌 두기
 
@@ -146,8 +161,10 @@ CPU 2개, 메모리 8GB인 가상 컴퓨터입니다. 다른 일이 함께 돌�
 - **실제 AWS와 네이버 클라우드(NOT RUN).** 연습용 저장소에서 된 것이 그곳에서도 된다는 뜻은 아닙니다. 버킷을 만들고 열쇠에 권한을 붙이는 화면은 회사마다 다릅니다.
 - 사무실 컴퓨터를 통째로 빼앗겨 자료 암호와 올리는 열쇠가 **둘 다** 넘어가면, 도둑이 앞뒤가 맞는 가짜 백업을 새로 올릴 수 있습니다. 노아는 그것을 가려내지 못합니다. 그 앞에 올린 사본은 잠겨 남으므로, 그때는 `drc rescue --before 시각`으로 빼앗기기 전의 모습을 엽니다.
 - 다른 장소에 쌓인 옛 조각을 정리하는 기능은 없습니다(0.8). 요금은 조금씩 늘어납니다. 저장소 계정을 닫거나 요금을 안 내면 잠금과 상관없이 사라질 수 있습니다.
-- **MariaDB와 MySQL(0.6)** 은 없습니다. **Windows판에는 PostgreSQL과 다른 장소로 보내기와 재해 훈련이 아직 없습니다.** 켜져 있는 DB의 폴더를 폴더로 고르면 백업을 막습니다. 그대로 복사한 DB는 되살아나지 않을 수 있기 때문입니다.
+- **MariaDB는 11.8.10, MySQL은 8.4.13에서만** 해 봤습니다. MariaDB 10.11~11.4는 더할 수 있지만 "시험해 보지 않은 판"이라고 말합니다. MySQL 8.0과 9.x, 다른 컴퓨터의 DB, Galera, 복제본, 암호로 잠근 자료는 받지 않습니다. 배포판이 깐 패키지(AppArmor가 걸린 서버)로는 해 보지 않았습니다(NOT RUN).
+- **Windows판에는 DB와 다른 장소로 보내기와 재해 훈련이 아직 없습니다.** 켜져 있는 DB의 폴더를 폴더로 고르면 백업을 막습니다. 그대로 복사한 DB는 되살아나지 않을 수 있기 때문입니다.
 - PostgreSQL은 **18.7에서만** 해 봤습니다. 14~17과 배포판이 준 패키지, 원본과 새 컴퓨터의 glibc가 다른 경우는 해 보지 않았습니다. 되살릴 컴퓨터에는 주 버전이 같은 PostgreSQL이 있어야 합니다.
+- MariaDB의 지난 줄까지 담는 표(SYSTEM VERSIONING)는 지난 줄의 내용만 견주고, 언제 바뀌었는지의 시각은 견주지 않습니다. `mysql` DB 안에 사람이 만든 표도 견주지 않습니다.
 - 되살린 DB에서 순번(sequence)의 지금 값, 역할의 비밀번호, 설정 파일의 뜻이 같은지는 견주지 않습니다. 설정 파일은 옆에 함께 담습니다.
 - Ubuntu 24.04와 다른 배포판, NAS, 진짜 외장 디스크를 뽑아 보기, 종이 인쇄와 QR은 해 보지 않았습니다. 모두 [docs/linux/TO_VERIFY.md](docs/linux/TO_VERIFY.md)에 있습니다.
 - 리눅스의 노아는 설치한 사용자의 권한으로 돕니다. 그 사용자가 못 읽는 파일은 백업하지 못하고, 못 읽었다고 적습니다.
@@ -180,9 +197,10 @@ CPU 2개, 메모리 8GB인 가상 컴퓨터입니다. 다른 일이 함께 돌�
 Go 1.26 이상이 필요합니다.
 
 ```sh
-packaging/linux/build.sh 0.5.0          # dist/ 에 배포 묶음
+packaging/linux/build.sh 0.6.0          # dist/ 에 배포 묶음
 export DRC_TEST_KOPIA=/경로/kopia        # Kopia 0.23.1. 없으면 진짜 엔진을 쓰는 시험은 건너뛴다
 export DRC_TEST_PG=/경로/pgsql/bin       # PostgreSQL 18의 프로그램 폴더. 없으면 DB 시험은 건너뛴다
+export DRC_TEST_MARIADB=/경로/mariadb/bin DRC_TEST_MYSQL=/경로/mysql/bin DRC_TEST_XTRABACKUP=/경로/xtrabackup/bin  # 없으면 그 시험은 건너뛴다
 export DRC_TEST_VGW=/경로/versitygw      # versitygw 1.12. 없으면 다른 장소의 시험은 건너뛴다
 go vet ./... && go test ./...
 ```

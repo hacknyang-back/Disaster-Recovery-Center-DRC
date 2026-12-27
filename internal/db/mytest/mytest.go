@@ -1,3 +1,5 @@
+//go:build linux
+
 // Package mytest 는 시험에서만 쓰는 MariaDB나 MySQL을 하나 만들어 켠다. DRC_TEST_MARIADB, DRC_TEST_MYSQL, DRC_TEST_XTRABACKUP에 프로그램 폴더를 적어야 한다.
 package mytest
 

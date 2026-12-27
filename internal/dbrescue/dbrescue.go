@@ -71,6 +71,9 @@ func Restore(ctx context.Context, x engine.Session, s Spec) (r Result, err error
 	if err := pgroom.ReadJSON(filepath.Join(root, drill.TruthDir, drill.MarksName), core.FormatMarks, &m); err != nil {
 		return r, engine.Detail(engine.ErrCorrupt, "원본의 기록을 읽지 못했습니다: "+err.Error())
 	}
+	if !core.KnownDB(m.Server.Kind) { // 이 글자가 사람이 켤 때 쓰는 설정 파일까지 간다
+		return r, engine.Detail(engine.ErrCorrupt, "원본의 기록에 모르는 DB가 적혀 있습니다")
+	}
 	r.Base = false
 	r.Srv, r.Bin = m.Server, cmp.Or(s.Bin, s.Bins[m.Server.Kind])
 	my, name := m.Server.Kind != "postgres", fmt.Sprintf("PostgreSQL %d", m.Server.Major)
@@ -150,7 +153,12 @@ func Restore(ctx context.Context, x engine.Session, s Spec) (r Result, err error
 	if err != nil {
 		return r, err
 	}
-	return r, os.WriteFile(filepath.Join(root, "my.cnf"), []byte(conf), 0o600)
+	f, err := os.OpenFile(filepath.Join(root, "my.cnf"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600) // 칸 안에서 만들어 둔 링크를 따라가지 않는다
+	if err != nil {
+		return r, err
+	}
+	_, err = f.WriteString(conf)
+	return r, errors.Join(err, f.Close())
 }
 
 func (r *Result) lookPG(ctx context.Context) error {

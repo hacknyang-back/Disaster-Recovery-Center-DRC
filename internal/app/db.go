@@ -15,6 +15,7 @@ import (
 
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/core"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/db/dbsrc"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/db/mylog"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/db/myroom"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/db/mysrc"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/db/pgroom"
@@ -703,7 +704,7 @@ func pieces(kind, dir string) map[string]int64 {
 	out := map[string]int64{}
 	l, _ := os.ReadDir(dir)
 	for _, e := range l {
-		if i, err := e.Info(); err == nil {
+		if i, err := e.Info(); err == nil && mylog.Number(e.Name()) > 0 {
 			out[e.Name()] = i.Size()
 		}
 	}

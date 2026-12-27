@@ -19,6 +19,11 @@ var ErrBusy = errors.New("비교할 수 있는 기준점을 얻지 못했습니�
 
 var errYield = fmt.Errorf("%w: 운영의 작업이 기다려서 그만뒀습니다", ErrBusy)
 
+// errStall 은 모든 표를 잠그려다 못 하고 물러난 것이다. 기다리는 동안 쓰기가 멈췄으므로 여러 번 되풀이하지 않는다.
+var errStall = fmt.Errorf("%w: 잠그지 못했습니다", ErrBusy)
+
+const stalls = 3 // 백업 한 번에 물러나는 횟수
+
 // moved 는 이 DB의 구조가 세는 동안 바뀌었다는 것이다.
 type moved struct{ db string }
 
@@ -36,6 +41,7 @@ func (s Source) Mark(ctx context.Context, dir string, volatile []string, budget 
 	bad := map[string]int{} // DB마다 구조가 바뀐 횟수
 	end := time.Now().Add(budget)
 	var why error
+	stalled := 0
 	for try.Tried == 0 || time.Now().Before(end) {
 		try.Tried++
 		var skip []string
@@ -62,8 +68,15 @@ func (s Source) Mark(ctx context.Context, dir string, volatile []string, budget 
 		} else if !errors.Is(e, ErrBusy) {
 			break
 		}
+		wait := time.Second
+		if errors.Is(e, errStall) {
+			if stalled++; stalled >= stalls {
+				break
+			}
+			wait = time.Duration(stalled*stalled) * 5 * time.Second
+		}
 		select {
-		case <-time.After(time.Second):
+		case <-time.After(wait):
 		case <-ctx.Done():
 		}
 	}
@@ -187,7 +200,7 @@ func freezeMaria(ctx context.Context, c *mysum.Conn) (p mylog.Pos, err error) {
 }
 
 // stallMax 는 MySQL에서 모든 표를 잠그려고 기다리는 가장 긴 시간이다. 넘으면 그만두고 나중에 다시 한다.
-const stallMax = time.Second
+const stallMax = 300 * time.Millisecond
 
 // freezeMySQL 은 모든 표를 잠깐 잠그고, 그동안 순간을 붙잡고 자리를 읽는다.
 // 오래 도는 물음이 하나라도 있으면 시작하지 않는다: 잠그려는 우리가 그 뒤에 서고, 뒤에 온 업무가 모두 우리 뒤에 선다.
@@ -219,7 +232,7 @@ func (s Source) freezeMySQL(ctx context.Context, c *mysum.Conn) (p mylog.Pos, er
 	t0 := time.Now()
 	if err = l.Exec(ctx, `flush tables with read lock`); err != nil {
 		if ctx.Err() == nil {
-			err = fmt.Errorf("%w: %.0f밀리초 안에 잠그지 못해 그만뒀습니다(%v)", ErrBusy, float64(time.Since(t0).Milliseconds()), err)
+			err = fmt.Errorf("%w. %.0f밀리초를 기다리고 그만뒀습니다(%v)", errStall, float64(time.Since(t0).Milliseconds()), err)
 		}
 		return
 	}
@@ -262,7 +275,7 @@ func (s Source) watch(parent context.Context, me *mysum.Conn, table *atomic.Poin
 			if t == nil {
 				continue
 			}
-			n, err := c.One(ctx, `select count(*) from `+from+` where id<>? and state like 'Waiting for table metadata lock%' and locate(convert(? using utf8mb4), convert(coalesce(info,'') using utf8mb4))>0`, me.ID(), *t)
+			n, err := c.One(ctx, `select count(*) from `+from+` where id<>? and (state in ('Waiting for table flush','Waiting for global read lock','Waiting for backup lock') or state like 'Waiting for table metadata lock%' and locate(convert(? using utf8mb4), convert(coalesce(info,'') using utf8mb4))>0)`, me.ID(), *t)
 			if err != nil && ctx.Err() == nil {
 				stop(fmt.Errorf("%w: 기다리는 작업이 있는지 보지 못했습니다", ErrBusy))
 			} else if err == nil && n != "0" {
