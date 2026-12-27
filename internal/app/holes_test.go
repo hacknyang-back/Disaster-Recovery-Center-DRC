@@ -46,12 +46,19 @@ func (w *world) scope(f func(s *core.Scope)) {
 	must(w.t, w.a.SetItem(w.item, "", it.Scope, it.Goal, it.Schedule))
 }
 
-func (w *world) rescue() []rescue.Result {
+func (w *world) rescue() []rescue.Result { return w.rescueAt(time.Time{}, "") }
+
+func (w *world) tryRescue(at time.Time, pg string) ([]rescue.Result, error) {
 	w.t.Helper()
 	s, _ := w.a.store("")
 	sec, err := w.a.secrets(s)
 	must(w.t, err)
-	rs, err := rescue.Run(ctx, rescue.Options{Paper: paper.Paper{Store: paper.PlaceOf(s), Password: sec.Password.Reveal()}, Engine: w.a.eng, Into: filepath.Join(w.t.TempDir(), "r")})
+	return rescue.Run(ctx, rescue.Options{Paper: paper.Paper{Store: paper.PlaceOf(s), Password: sec.Password.Reveal()}, Engine: w.a.eng, Into: filepath.Join(w.t.TempDir(), "r"), At: at, PG: pg, Host: drill.Host{Plat: w.a.plat, Programs: w.a.o.Programs}})
+}
+
+func (w *world) rescueAt(at time.Time, pg string) []rescue.Result {
+	w.t.Helper()
+	rs, err := w.tryRescue(at, pg)
 	must(w.t, err)
 	return rs
 }

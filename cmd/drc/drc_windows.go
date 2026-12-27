@@ -47,9 +47,15 @@ func init() {
 	}
 	ctx, off := signal.NotifyContext(context.Background(), os.Interrupt)
 	switch args[0] {
-	case "help", "-h", "--help", "version", "--version":
+	case "help", "-h", "--help":
+		fmt.Fprintf(out1, help, app.Version, app.DefaultDir())
+		fmt.Fprintln(out1, "\nWindows에서는 PostgreSQL을 아직 지키지 않습니다(add-db, db-password, restore --at).")
+		done(nil)
+	case "version", "--version":
 		off()
 		return
+	case "add-db", "db-password":
+		done(errors.New("PostgreSQL을 지키는 일은 Windows에서 아직 하지 않습니다. 리눅스의 노아를 쓰세요"))
 	case "agent":
 		if sys {
 			done(errors.New("설치한 노아는 서비스가 일합니다. 저절로 켜집니다"))

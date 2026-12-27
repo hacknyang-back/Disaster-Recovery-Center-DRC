@@ -114,7 +114,7 @@ func TestHomeFolderCanTurnGreen(t *testing.T) {
 	home := filepath.Dir(w.dir)
 	must(t, os.Rename(filepath.Dir(w.dst), home+"-디스크"))
 	t.Cleanup(func() { _ = os.RemoveAll(home + "-디스크") })
-	_, err := w.a.MoveOffice(ctx, filepath.Join(home+"-디스크", "새 노아"))
+	_, _, err := w.a.MoveOffice(ctx, filepath.Join(home+"-디스크", "새 노아"))
 	must(t, err)
 	w.item, err = w.a.AddFolder(home, "홈")
 	must(t, err)
@@ -140,7 +140,7 @@ func (w *world) queued() (out []string) {
 // settle 은 일정이 넣은 일이 다 끝날 때까지 기다린다.
 func (w *world) settle() {
 	w.t.Helper()
-	for range 600 {
+	for range 3600 { // 바쁜 컴퓨터에서는 DB를 켜고 끄는 데만 1분이 넘기도 한다
 		if len(w.queued()) == 0 {
 			return
 		}
@@ -218,10 +218,10 @@ func TestMoveOffice(t *testing.T) {
 	w.drill()
 	must(t, os.WriteFile(filepath.Join(w.dst, "kopia.repository.f"), []byte("망가짐"), 0o600)) // 못 여는 저장소에서 빠져나온다
 	to := filepath.Join(filepath.Dir(w.dst), "새 디스크")
-	if _, err := w.a.MoveOffice(ctx, filepath.Join(w.dst, "안쪽")); err == nil {
+	if _, _, err := w.a.MoveOffice(ctx, filepath.Join(w.dst, "안쪽")); err == nil {
 		t.Error("옛 저장소 안으로 옮겼다")
 	}
-	_, err := w.a.MoveOffice(ctx, to)
+	_, _, err := w.a.MoveOffice(ctx, to)
 	must(t, err)
 	w.is(core.Unknown, "never_tested")
 	w.backup()

@@ -201,3 +201,12 @@ func TestSameCopyHeals(t *testing.T) {
 	w.again("d_up_s_nas", func(d *Drill) {})
 	w.must(t, "i_up", "s_nas", Proven, "")
 }
+
+// 못 센 DB가 하나 있다고, 센 DB의 빈 표까지 모른다고 하지 않는다.
+func TestMissingNextToADarkDB(t *testing.T) {
+	m := Marks{NoMark: []string{"arch"}, Marks: []Mark{{DBs: []DBSum{{Name: "shop", Tables: []TableSum{{Name: "public.orders"}}}}}}}
+	m.Scope.Must = []string{"public.orders", "public.gone"}
+	if l := m.Missing(); len(l) != 1 || l[0] != "public.orders" {
+		t.Errorf("%v", l)
+	}
+}

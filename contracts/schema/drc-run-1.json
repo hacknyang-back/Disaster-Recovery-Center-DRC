@@ -76,6 +76,15 @@
     },
     "tried": {
      "type": "integer"
+    },
+    "why": {
+     "items": {
+      "type": "string"
+     },
+     "type": [
+      "array",
+      "null"
+     ]
     }
    },
    "required": [

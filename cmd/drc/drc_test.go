@@ -103,6 +103,38 @@ var tags = regexp.MustCompile(`<[^>]*>`)
 // text 는 종이에 보이는 글자뿐이다. 사람이 보는 것과 같다.
 func text(page string) string { return html.UnescapeString(tags.ReplaceAllString(page, " ")) }
 
+// block 은 종이의 명령 한 덩어리다.
+func block(t *testing.T, page, id string) string {
+	t.Helper()
+	m := regexp.MustCompile(`(?s)<pre class="sh" id="` + id + `">(.*?)</pre>`).FindStringSubmatch(page)
+	if m == nil {
+		t.Fatalf("종이에 %s 덩어리가 없다", id)
+	}
+	return html.UnescapeString(m[1])
+}
+
+// 종이의 줄이 저절로 꺾이면 어디까지가 한 줄인지 알 수 없다. 이음표 없이 꺾인 주소와 이름은 그대로 치면 안 된다.
+func narrow(t *testing.T, page string) {
+	t.Helper()
+	all := regexp.MustCompile(`(?s)<pre[^>]*>(.*?)</pre>`).FindAllStringSubmatch(page, -1)
+	if len(all) < 5 {
+		t.Fatalf("명령 덩어리가 %d개뿐이다", len(all))
+	}
+	for _, m := range all {
+		for _, l := range strings.Split(html.UnescapeString(m[1]), "\n") {
+			w := 0
+			for _, r := range l {
+				if w++; r > 0x1100 {
+					w++
+				}
+			}
+			if w > 92 && !strings.HasPrefix(l, "  --") {
+				t.Errorf("종이에서 꺾일 줄(%d칸): %s", w, l)
+			}
+		}
+	}
+}
+
 func TestPaperAloneIsEnough(t *testing.T) {
 	k := build(t)
 	d := t.TempDir()
@@ -147,6 +179,7 @@ func TestPaperAloneIsEnough(t *testing.T) {
 		t.Fatal(err)
 	}
 	k.home = t.TempDir()
+	narrow(t, string(page))
 	words := text(string(page))
 	line := regexp.MustCompile(`[12]줄[\s\x{a0}]+((?:[2-9a-z]{4}\s+){4}[2-9a-z])\s`)
 	var pw []string
@@ -191,10 +224,15 @@ func TestPaperAloneIsEnough(t *testing.T) {
 		_ = os.Mkdir(noah, 0o755)
 		b, _ := os.ReadFile(os.Getenv("DRC_TEST_KOPIA")) // 받는 줄은 인터넷이 있어야 해서 받아 둔 같은 파일로 대신한다
 		_ = os.WriteFile(filepath.Join(noah, "kopia"), b, 0o755)
-		_, cmds, _ := strings.Cut(words, "# 암호는 화면에 보이지 않게 넣습니다")
-		cmds, _, _ = strings.Cut(cmds, "5. 연락할 사람")
-		cmds = strings.Replace(cmds, "symlinks 번호", `symlinks "$(./kopia --config-file ~/noah/c snapshot list --all | grep -A1 /i_ | grep -o ' k[0-9a-f]\{32\}' | tail -1 | tr -d ' ')"`, 1)
-		cmds = strings.Replace(cmds, "# 끝나면", "cp -a ~/noah/restored ~/ok #", 1)
+		cmds := ""
+		for _, id := range []string{"keys", "open", "get"} {
+			cmds += block(t, string(page), id) + "\n"
+		}
+		m := regexp.MustCompile(`get 사본번호 (~/noah/1)<`).FindStringSubmatch(string(page))
+		if m == nil {
+			t.Fatal("폴더를 푸는 명령이 종이에 없다")
+		}
+		cmds += `get "$(k snapshot list --all | grep -A1 /i_ | grep -o ' k[0-9a-f]\{32\}' | tail -1 | tr -d ' ')" ` + m[1] + "\ncp -a ~/noah/1 ~/ok\n" + block(t, string(page), "end")
 		x := exec.Command("/bin/bash", "-euc", "cd ~/noah\n"+cmds)
 		x.Env = []string{"HOME=" + k.home, "PATH=/usr/bin:/bin"}
 		plain := ""
@@ -234,6 +272,50 @@ func TestPaperAloneIsEnough(t *testing.T) {
 			return nil
 		})
 	})
+}
+
+// 옛 버전이 만든 DB의 사본을 지금 버전이 되살린다. 견준 결과만 믿지 않고, 켜서 만들 때 적어 둔 답과 다시 맞춰 본다.
+func TestOldDatabaseSamples(t *testing.T) {
+	all, _ := filepath.Glob("../../contracts/samples/*/db/paper.txt")
+	pg := os.Getenv("DRC_TEST_PG")
+	if len(all) == 0 || pg == "" {
+		t.Skip("DB 표본이나 PostgreSQL이 없다")
+	}
+	k := build(t)
+	for _, p := range all {
+		d := filepath.Dir(p)
+		t.Run(filepath.Base(filepath.Dir(d)), func(t *testing.T) {
+			repo, into := filepath.Join(t.TempDir(), "repo"), filepath.Join(t.TempDir(), "out")
+			if err := os.CopyFS(repo, os.DirFS(filepath.Join(d, "repo"))); err != nil {
+				t.Fatal(err)
+			}
+			pw, _ := os.ReadFile(p)
+			out, err := k.try(repo+"\n"+string(pw), "rescue", "--into", into, "--pg", pg)
+			if err != nil {
+				t.Fatalf("%v\n%s", err, out)
+			}
+			at, _ := filepath.Glob(filepath.Join(into, "*", "data"))
+			if len(at) != 1 {
+				t.Fatalf("%v\n%s", at, out)
+			}
+			s, err := os.MkdirTemp("", "s")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer os.RemoveAll(s)
+			if b, err := exec.Command(filepath.Join(pg, "pg_ctl"), "-D", at[0], "-l", filepath.Join(s, "log"), "-o", "-c unix_socket_directories="+s, "-w", "start").CombinedOutput(); err != nil {
+				t.Fatalf("%v %s", err, b)
+			}
+			defer exec.Command(filepath.Join(pg, "pg_ctl"), "-D", at[0], "-m", "immediate", "-w", "stop").Run()
+			c := exec.Command(filepath.Join(pg, "psql"), "-XAtq", "-h", s, "-p", "5433", "-U", "postgres", "-d", "shop")
+			c.Env = append(os.Environ(), "PGPASSWORD=sample-root")
+			c.Stdin = strings.NewReader(`select count(*), sum("금액"), md5(string_agg(o::text, ',' order by id)) from "주문" o; select count(*) from dup`)
+			got, err := c.CombinedOutput()
+			if want, _ := os.ReadFile(filepath.Join(d, "want.txt")); err != nil || string(got) != string(want) {
+				t.Fatalf("%v 되살린 것 %s, 만들 때 %s", err, got, want)
+			}
+		})
+	}
 }
 
 // 옛 버전이 만든 사본을 지금 버전이 열고 되살린다.

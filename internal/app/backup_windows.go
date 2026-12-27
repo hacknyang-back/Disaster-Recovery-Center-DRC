@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/core"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/drill"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/engine"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/engine/kopia"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/manifest"
@@ -19,9 +20,12 @@ import (
 )
 
 // 이 파일의 RunWindows, backupWindows는 공통의 Run, Backup, backupFolder와 같은 순서로 일한다. 다른 것은 셋이다.
+//
 //  1. 원본을 바로 읽지 않고, 한 순간을 붙잡은 것(VSS)에서 읽는다. 다른 프로그램이 열어 둔 파일도 읽힌다
 //  2. Windows가 다르게 읽는 이름(CON, 끝의 점)은 담지 않고 "담지 못한 이름"으로 센다. 사본에 하나라도 있으면 되살릴 때 전체를 거절하기 때문이다
 //  3. 되살린 폴더의 권한을 노아의 주인에게 넘긴다
+//
+// DB는 Windows에서 아직 받지 않는다(접수대가 거절한다). 그래서 변경 기록을 담는 일과, 운영 DB의 디스크를 지키는 일(spare)이 여기에는 없다.
 // 공통의 backupFolder가 Freeze를 부르게 되면 이 파일은 없어진다(docs/windows/REQUESTS.md). 그때까지 공통이 바뀌면 TestCopiedFromCommon이 떨어져 알려 준다.
 
 // RunWindows 는 일을 하나씩 한다. schedule이 켜져 있으면 때가 된 일을 스스로 넣는다.
@@ -288,7 +292,7 @@ func (a *App) backupWindows(ctx context.Context, j *Job, it core.Item, s core.St
 	if err := t.Write(a.manifest(snap.ID)); err != nil {
 		return nil, err
 	}
-	if err := a.saveRecords(ctx, x, it.ID, snap.ID); err != nil {
+	if err := a.saveRecords(ctx, x, it.ID, snap.ID, a.manifest(snap.ID), drill.ManifestName); err != nil {
 		return nil, err
 	}
 	all, err := x.List(ctx)

@@ -33,6 +33,15 @@ type desk struct {
 	who map[string]*windows.Caller // 표나 화면 열쇠의 해시 → 그것을 받아 간 사람
 }
 
+// through 는 서비스가 그대로 해도 되는 부탁이다: 사람이 고른 자리나 프로그램이 들어 있지 않다. 여기에도 없고 serve가 따로 다루지도 않는 부탁은 거절한다.
+// 공통에 새 부탁이 생기면 TestDeskKnowsEveryRoute가 떨어진다. 그때 사람이 보고 정한다. 0.2의 /api/db는 부탁한 사람이 적은 폴더의 프로그램을
+// 켜는데, 그대로 넘기면 일반 사용자의 프로그램이 시스템 권한으로 돈다.
+var through = []string{"POST /api/records/reset", "POST /api/item", "POST /api/item/remove", "POST /api/backup", "POST /api/drill", "POST /api/read", "GET /api/wait", "POST /api/cancel",
+	"GET /api/copies", "GET /api/files", "POST /api/ack", "POST /api/paper/ask", "POST /api/paper/confirm", "POST /api/paper/open", "POST /api/own/stop"}
+
+// noDB 는 알지만 Windows에서는 아직 하지 않는 부탁이다.
+var noDB = []string{"GET /api/db/account", "POST /api/db/check", "POST /api/db/change", "POST /api/db"}
+
 type connKey struct{}
 type callerKey struct{}
 
@@ -188,6 +197,7 @@ func (d *desk) fromWeb(in http.Handler) http.Handler {
 
 // words 는 공통의 글 가운데 Windows에서는 거짓 안내가 되는 것이다. 공통이 바뀌어 없어지면 TestWindowsWords가 떨어진다.
 var words = [][2]string{
+	{`dbPanel(), panel('폴더 더하기'`, `panel('폴더 더하기'`}, // PostgreSQL은 아직이다. 안 되는 단추를 보이지 않는다
 	{`예: /home/me/문서`, `예: C:\\회사\\문서`},
 	{`예: /srv/shop/uploads`, `예: D:\\거래처`},
 	{`예: /media/me/외장디스크/노아`, `예: E:\\노아`},
@@ -296,9 +306,15 @@ func (d *desk) serve(r *http.Request) (*kept, error) {
 		}
 		return d.store(r, who, &q.Path, func() any { return q })
 	case "POST /api/restore":
-		var q struct{ Item, Store, Snapshot, Sub, Parent string }
+		var q struct {
+			Item, Store, Snapshot, Sub, Parent string
+			At                                 time.Time
+		}
 		if err := decode(r, &q); err != nil {
 			return nil, err
+		}
+		if !q.At.IsZero() {
+			return nil, errNoDB
 		}
 		if q.Parent == "" {
 			q.Parent = who.Home()
@@ -333,8 +349,16 @@ func (d *desk) serve(r *http.Request) (*kept, error) {
 		}
 		return give(map[string]string{"html": html, "id": id})
 	}
-	return nil, nil
+	switch {
+	case slices.Contains(through, route):
+		return nil, nil
+	case slices.Contains(noDB, route):
+		return nil, errNoDB
+	}
+	return nil, errors.New("Windows의 노아가 모르는 부탁입니다")
 }
+
+var errNoDB = errors.New("PostgreSQL을 지키는 일은 Windows에서 아직 하지 않습니다. 리눅스의 노아를 쓰세요")
 
 // store 는 보관할 곳을 정하는 부탁이다.
 func (d *desk) store(r *http.Request, who *windows.Caller, p *string, body func() any) (*kept, error) {

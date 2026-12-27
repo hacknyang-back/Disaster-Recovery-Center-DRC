@@ -277,7 +277,7 @@ func trouble(runs []Run, word string) (out []Reason) {
 		far = far || runs[i].Result != ResInterrupted
 	}
 	if n >= strikes {
-		return []Reason{{Fail, "unreachable", fmt.Sprintf("%s가 %d번 이어서 끊겼습니다", word, n), nil}}
+		return []Reason{{Fail, "unreachable", fmt.Sprintf("%s %d번 이어서 끊겼습니다", word, n), nil}}
 	}
 	if far { // 아직 빨강은 아니지만, 사본이 거기 그대로 있는지 모르므로 초록도 아니다
 		out = append(out, unreached)
@@ -289,7 +289,7 @@ func trouble(runs []Run, word string) (out []Reason) {
 	switch r := runs[i]; r.Result {
 	case ResOK, ResPartial, ResNotRun:
 	case ResFailed, ResCorrupt, ResMismatch:
-		out = append(out, Reason{Fail, first(r.Problems, r.Result), fmt.Sprintf("마지막 %s가 실패했습니다: %s", word, ProblemText(r.Problems)), sample(r.Problems)})
+		out = append(out, Reason{Fail, first(r.Problems, r.Result), fmt.Sprintf("마지막 %s 실패했습니다: %s", word, ProblemText(r.Problems)), sample(r.Problems)})
 	default:
 		out = append(out, Reason{Unknown, "bad_record", "모르는 결과가 적혀 있습니다: " + r.Result, nil})
 	}
@@ -306,8 +306,14 @@ func (b *book) cell(it Item, s Store) Cell {
 	// 1. 백업, 변경 기록, 복사가 실패했나
 	backups := b.jobs("backup", it.ID, b.officeOf(s))
 	if s.Place == PlaceOffice {
-		add(trouble(backups, "백업")...)
-		add(trouble(b.jobs("log", it.ID, s.ID), "변경 기록 저장")...)
+		add(trouble(backups, "백업이")...)
+		logs := b.jobs("log", it.ID, s.ID)
+		for _, r := range backups { // DB 전체를 뜰 때는 변경 기록도 함께 담는다. 그 앞에서 끊긴 것은 다시 떠서 풀렸다
+			if r.Snapshot != "" {
+				logs = slices.DeleteFunc(logs, func(l Run) bool { return l.Seq < r.Seq })
+			}
+		}
+		add(trouble(logs, "변경 기록 저장이")...)
 		for _, far := range b.t.Stores { // 복사가 멈춘 까닭이 사무실 저장소에 있으면 사무실의 실패다
 			if far.Place != PlaceFar {
 				continue
@@ -325,7 +331,7 @@ func (b *book) cell(it Item, s Store) Cell {
 				own = append(own, r)
 			}
 		}
-		add(trouble(own, "다른 장소로 복사")...)
+		add(trouble(own, "다른 장소로 복사가")...)
 	}
 	add(b.readPart(s)...)
 
@@ -422,7 +428,14 @@ func (b *book) officeOf(s Store) string {
 // held 는 이 저장소에 있다고 확인된 사본들이다. 다른 장소는 마지막 복사가 확인한 것까지만 센다.
 func (b *book) held(it Item, s Store, backups []Run) (out []SnapRef) {
 	if s.Place == PlaceOffice {
-		for _, job := range [][]Run{backups, b.jobs("log", it.ID, s.ID)} {
+		logs := b.jobs("log", it.ID, s.ID)
+		for i := len(logs) - 1; i >= 0; i-- { // 새 변경 기록 사본은 앞의 것을 모두 품는다. 옛것은 정리되므로 마지막 하나만 본다
+			if logs[i].Snapshot != "" {
+				logs = logs[i : i+1]
+				break
+			}
+		}
+		for _, job := range [][]Run{backups, logs} {
 			for _, r := range job {
 				if r.Snapshot != "" && !b.gone[s.ID][r.Snapshot] && !r.AsOf.IsZero() && (r.Result == ResOK || r.Result == ResPartial) {
 					out = append(out, SnapRef{it.ID, r.Snapshot, r.AsOf, r.Job})
@@ -782,7 +795,47 @@ func FilesText(f FileCompare, missing []string, scope Scope) (ok bool, text stri
 	return
 }
 
+// DBText 는 되살린 DB의 결과를 한 줄로 말한다. 모든 표의 내용이 같을 때만 ok다.
+func DBText(m DBCompare, rows int64, asOf time.Time, missing []string, scope Scope) (ok bool, text string) {
+	var rs []Reason
+	dbTruth(Drill{}, m, func(s State, code, text string, names ...string) { rs = append(rs, Reason{s, code, text, names}) })
+	if len(missing) > 0 {
+		rs = append(rs, Reason{Fail, ProbMustMissing, fmt.Sprintf("꼭 있어야 하는데 없거나 빈 표 %d개", len(missing)), missing})
+	}
+	slices.SortStableFunc(rs, func(x, y Reason) int { return rank[x.State] - rank[y.State] })
+	text = Stamp(asOf) + "까지 되살렸습니다. "
+	for i, r := range rs {
+		if i > 0 {
+			text += ". "
+		}
+		text += r.Text
+	}
+	if ok = len(rs) == 0; ok {
+		text += fmt.Sprintf("비교할 순간에 멈춰 표 %d개(%d건)의 내용이 원본과 모두 같은 것을 확인했습니다", m.ContentEqual, rows)
+	}
+	if s := after(m, asOf); s != "" {
+		text += ". " + s
+	}
+	for _, s := range declared(Drill{DB: &m, Range: scope}) {
+		text += ". " + s
+	}
+	return
+}
+
+// after 는 내용을 견준 때와 되살린 끝이 다르면 그것을 말한다. 끝의 시각만 적으면 거기까지 다 견준 것으로 읽힌다.
+func after(m DBCompare, asOf time.Time) string {
+	if m.Mark != "exact" || m.MarkAt.IsZero() || asOf.Sub(m.MarkAt) < time.Minute {
+		return ""
+	}
+	return fmt.Sprintf("내용은 %s의 것으로 견줌. 그 뒤 %s까지 바뀐 것은 이어 돌리기만 함", Stamp(m.MarkAt), Stamp(asOf))
+}
+
 func declared(d Drill) (out []string) {
+	if d.DB != nil && !d.From.AsOf.IsZero() {
+		if s := after(*d.DB, d.From.AsOf); s != "" {
+			out = append(out, s)
+		}
+	}
 	if f := d.Files; f != nil && f.Volatile > 0 {
 		out = append(out, fmt.Sprintf("미리 정해 둔 늘 바뀌는 파일 %d개는 내용을 비교하지 않음", f.Volatile))
 	}
@@ -818,11 +871,19 @@ func (b *book) onTime(it Item, s Store, backups []Run, newest *SnapRef) Axis {
 		return Axis{"unknown", "백업 일정을 읽을 수 없습니다", ""}
 	}
 	due := it.Schedule.nextFrom(last, it.Kind != "folder")
-	allow := max(b.took(backups, s), minAllowance) // 끝나는 데 걸리는 시간만큼은 기다려 준다
+	allow := max(b.took(b.often(it, s, backups), s), minAllowance) // 끝나는 데 걸리는 시간만큼은 기다려 준다
 	if b.now.After(due.Add(allow)) {
 		return Axis{"late", fmt.Sprintf("예정한 백업이 제때 돌지 않았습니다. 새 사본이 %s 전 것입니다", Span(b.now.Sub(last))), "노아가 켜져 있는지 확인하세요"}
 	}
 	return Axis{"ok", "예정한 대로 돌고 있습니다", ""}
+}
+
+// often 은 새 사본을 만드는 일이다. 변경 기록을 따로 담는 DB는 전체를 뜨는 시간이 아니라 변경 기록을 담는 시간을 본다.
+func (b *book) often(it Item, s Store, backups []Run) []Run {
+	if it.Kind != "folder" && it.Schedule.LogEveryMin > 0 {
+		return b.jobs("log", it.ID, b.officeOf(s))
+	}
+	return backups
 }
 
 // took 은 백업(다른 장소면 복사까지)이 최근 다섯 번 가운데 가장 오래 걸린 시간이다. 잰 값 그대로다.
@@ -855,7 +916,7 @@ func (b *book) rpo(it Item, s Store, backups []Run, newest *SnapRef) Axis {
 		return Axis{"unknown", now, ""}
 	}
 	if every, plan := it.Schedule.interval(); plan != "manual" && every > 0 {
-		took := b.took(backups, s)
+		took := b.took(b.often(it, s, backups), s)
 		if every+took > goal {
 			return Axis{"cannot", fmt.Sprintf("이 설정으로는 목표를 지킬 수 없음: 목표는 %s인데 백업은 %s마다입니다. %s", Span(goal), Span(every), now), fixInterval(goal-took, it)}
 		}

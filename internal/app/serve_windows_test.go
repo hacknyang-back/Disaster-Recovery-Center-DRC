@@ -19,6 +19,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -36,9 +37,9 @@ import (
 // 공통에서 베껴 온 것들이다. 공통이 바뀌면 여기서 떨어진다. 바뀐 까닭을 보고 *_windows.go를 맞춘 다음 값을 고친다.
 func TestCopiedFromCommon(t *testing.T) {
 	want := map[string]string{
-		"backup.go Backup":       "a895efaa4722ed24",
-		"backup.go backupFolder": "30c26556a3a77bdd",
-		"jobs.go Run":            "bb6827dc9ad07673",
+		"backup.go Backup":       "dff5c9036b11aad5",
+		"backup.go backupFolder": "53a0a69ab39e6ff0",
+		"jobs.go Run":            "be675fb3dfd5b801",
 		"web.go Serve":           "b84acc1e5a406d56",
 	}
 	for k, w := range want {
@@ -62,6 +63,43 @@ func TestCopiedFromCommon(t *testing.T) {
 	}
 }
 
+// 접수대는 공통의 부탁을 하나도 빠짐없이 안다. 모르는 부탁은 안으로 들어가지 않는다.
+func TestDeskKnowsEveryRoute(t *testing.T) {
+	src, err := os.ReadFile("web.go")
+	must(t, err)
+	own, err := os.ReadFile("serve_windows.go")
+	must(t, err)
+	found := regexp.MustCompile(`\bon\("([A-Z]+ /api/[^"]+)"`).FindAllSubmatch(src, -1)
+	if len(found) < 25 {
+		t.Fatalf("공통의 부탁 목록을 찾지 못했다: %d", len(found))
+	}
+	for _, m := range found {
+		r := string(m[1])
+		special := bytes.Contains(own, []byte("case \""+r+"\"")) || bytes.Contains(own, []byte("\", \""+r+"\":"))
+		if n := btoi(special) + btoi(slices.Contains(through, r)) + btoi(slices.Contains(noDB, r)); n == 0 {
+			t.Errorf("접수대가 모르는 부탁이다. 시스템 권한으로 해도 되는지 보고 정한다: %s", r)
+		}
+	}
+	o := newOffice(t)
+	evil := filepath.Join(t.TempDir(), "bin")
+	for _, r := range []string{"POST /api/db", "POST /api/db/check", "POST /api/db/change", "POST /api/새것"} {
+		m, p, _ := strings.Cut(r, " ")
+		for _, by := range []func(string, string, any, any) error{o.web, func(m, p string, in, out any) error { return o.ask(o.pipe, "http://drc", m, p, in, out) }} {
+			err := by(m, p, map[string]any{"host": "127.0.0.1", "port": 1, "user": "x", "bin": evil}, nil)
+			if err == nil || !strings.Contains(err.Error(), "아직 하지 않습니다") && !strings.Contains(err.Error(), "모르는 부탁") {
+				t.Errorf("%s를 막지 않았다: %v", r, err)
+			}
+		}
+	}
+}
+
+func btoi(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
 // 화면의 글에 리눅스에서만 맞는 말이 남아 있으면 안 된다. 바꿀 말이 공통에서 사라졌으면 그것도 알아야 한다.
 func TestWindowsWords(t *testing.T) {
 	js, err := web.Files.ReadFile("static/app.js")
@@ -80,7 +118,7 @@ func TestWindowsWords(t *testing.T) {
 	k := &kept{h: http.Header{}}
 	_, _ = k.Write(js)
 	inWindowsWords(k)
-	for _, bad := range []string{"/home/me", "/media/", "/srv/", "예: /", "drc ui", "터미널", "sudo", "리눅스", "ssh "} {
+	for _, bad := range []string{"/home/me", "/media/", "/srv/", "예: /", "dbPanel(), panel", "drc ui", "터미널", "sudo", "리눅스", "ssh "} {
 		if bytes.Contains(k.b.Bytes(), []byte(bad)) {
 			t.Errorf("Windows 화면에 남았다: %s", bad)
 		}

@@ -16,6 +16,8 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -36,6 +38,10 @@ const help = `노아(DRC) %s — 되살려 보지 않은 백업은 초록이 아
   drc ui                       화면을 엽니다 (처음이면 여기서 시작하세요)
   drc status                   지금 살릴 수 있는지 한눈에 봅니다
   drc add <폴더>               지킬 폴더를 더합니다
+  drc add-db <주소> <포트> <계정> [--pg 폴더]
+                               지킬 PostgreSQL을 더합니다. 비밀번호는 따로 묻습니다
+  drc db-password <항목> [--pg 폴더]
+                               DB의 비밀번호를 바꿨을 때 새것을 넣습니다
   drc keep <폴더>              보관할 곳을 정합니다 (외장 디스크처럼 다른 디스크)
   drc move <새 폴더>           보관할 곳을 바꿉니다. 옛 폴더는 그대로 둡니다. 복구 종이를 다시 만들어야 합니다
   drc backup [항목]            지금 백업합니다
@@ -43,6 +49,8 @@ const help = `노아(DRC) %s — 되살려 보지 않은 백업은 초록이 아
   drc copies [항목]            사본 목록
   drc restore <항목> <사본> [--sub 이름] [--to 윗폴더]
                                새 폴더에 되살립니다. 있던 것을 덮지 않습니다
+  drc restore <DB 항목> [--at "2026-12-25 02:59"] [--to 윗폴더]
+                               DB를 그 시각으로 되돌려 새 폴더에 둡니다. 안 적으면 받아 둔 끝까지입니다
   drc paper --out <파일>       복구 종이를 만듭니다 (암호가 들어 있습니다. 인쇄한 뒤 지우세요)
   drc reset-records            깨져서 읽을 수 없는 기록장을 옆으로 옮기고 새로 시작합니다. 사본은 그대로입니다
   drc rescue --into <새 폴더>  새 컴퓨터에서 복구 종이만으로 되살립니다
@@ -108,6 +116,7 @@ func run(ctx context.Context, cmd string, args []string) error {
 		return rescueCmd(ctx, f, args)
 	}
 	sub, to, out := f.String("sub", "", "사본 안의 폴더나 파일 하나"), f.String("to", "", "새 폴더를 만들 윗폴더"), f.String("out", "", "종이를 쓸 파일")
+	at, pg := f.String("at", "", "DB를 되돌릴 시각. 예: 2026-12-25 02:59 (한국 시각)"), f.String("pg", "", "PostgreSQL 프로그램 폴더")
 	name, store := f.String("name", "", "보일 이름"), f.String("store", "", "보관하는 곳 번호")
 	pos, err := parse(f, args)
 	if err != nil {
@@ -130,7 +139,7 @@ func run(ctx context.Context, cmd string, args []string) error {
 		}
 		return p
 	}
-	var id struct{ ID string }
+	var id struct{ ID, Note string }
 	switch cmd {
 	case "status":
 		return c.status(ctx)
@@ -139,6 +148,48 @@ func run(ctx context.Context, cmd string, args []string) error {
 			return err
 		}
 		fmt.Fprintln(out1, "지킬 것에 넣었습니다:", id.ID)
+	case "add-db":
+		// 주소와 포트와 계정만 명령줄로 받는다. 비밀번호를 명령줄에 적으면 다른 사용자에게 보인다
+		q := map[string]any{"host": arg(0), "user": arg(2), "name": *name, "bin": abs(*pg)}
+		if q["port"], err = strconv.Atoi(arg(1)); err != nil || arg(2) == "" {
+			return errors.New("주소(또는 소켓 폴더), 포트, 계정을 차례로 적어 주세요. 예: drc add-db /var/run/postgresql 5432 drc")
+		}
+		if q["password"], err = ask(bufio.NewReader(os.Stdin), "DB 비밀번호(없으면 엔터)", true); err != nil {
+			return err
+		}
+		var k app.DBCheck
+		if err := c.post(ctx, "/api/db/check", q, &k); err != nil {
+			return err
+		}
+		for _, x := range k.Findings {
+			fmt.Fprintln(out1, "-", x.Text)
+			if x.Fix != "" {
+				fmt.Fprintln(out1, "   ", strings.ReplaceAll(x.Fix, "\n", "\n    "))
+			}
+		}
+		if !k.OK {
+			return errors.New("먼저 고칠 것이 있습니다. 위의 명령을 DB 관리자에게 부탁하세요")
+		}
+		if err := c.post(ctx, "/api/db", q, &id); err != nil {
+			return err
+		}
+		fmt.Fprintln(out1, "지킬 것에 넣었습니다:", id.ID)
+	case "db-password":
+		items, err := c.items(ctx, arg(0))
+		if err != nil {
+			return err
+		}
+		if len(items) != 1 || items[0].DB == nil {
+			return errors.New("어느 DB인지 항목 번호를 적어 주세요. 번호는 drc status에 나옵니다")
+		}
+		q := map[string]string{"item": items[0].ID, "bin": abs(*pg)}
+		if q["password"], err = ask(bufio.NewReader(os.Stdin), "새 DB 비밀번호(없으면 엔터)", true); err != nil {
+			return err
+		}
+		if err := c.post(ctx, "/api/db/change", q, nil); err != nil {
+			return err
+		}
+		fmt.Fprintln(out1, "바꿨습니다. 사본과 기록은 그대로 이어집니다")
 	case "keep":
 		if err := c.post(ctx, "/api/office", map[string]string{"path": abs(arg(0))}, &id); err != nil {
 			return err
@@ -149,7 +200,10 @@ func run(ctx context.Context, cmd string, args []string) error {
 			return err
 		}
 		fmt.Fprintln(out1, "보관할 곳을 바꿨습니다:", id.ID)
-		fmt.Fprintln(out1, "옛 폴더는 그대로 두었습니다. 옛 종이로는 새 폴더를 열 수 없으니 drc backup을 하고 drc paper로 종이를 다시 만드세요")
+		if id.Note != "" {
+			fmt.Fprintln(out1, id.Note)
+		}
+		fmt.Fprintln(out1, "옛 폴더는 그대로 두었습니다. 옛 종이로는 새 폴더를 열 수 없으니 drc backup을 하고 drc paper로 종이를 다시 만드세요. DB는 그 백업이 끝날 때까지의 시각으로는 되돌릴 수 없습니다")
 	case "reset-records":
 		var m struct{ Moved string }
 		if err := c.post(ctx, "/api/records/reset", nil, &m); err != nil {
@@ -192,10 +246,17 @@ func run(ctx context.Context, cmd string, args []string) error {
 		if err != nil {
 			return err
 		}
-		if len(items) != 1 || arg(1) == "" {
+		if len(items) != 1 || arg(1) == "" && items[0].Kind == "folder" {
 			return errors.New("항목과 사본 번호를 적어 주세요. drc copies에 나옵니다")
 		}
-		return c.job(ctx, "/api/restore", map[string]string{"item": items[0].ID, "store": *store, "snapshot": arg(1), "sub": *sub, "parent": abs(*to)}, items[0].Label())
+		when, err := moment(*at)
+		if err != nil {
+			return err
+		}
+		if !when.IsZero() && items[0].Kind == "folder" {
+			return errors.New("--at은 DB에만 씁니다. 폴더는 사본 번호로 고르세요")
+		}
+		return c.job(ctx, "/api/restore", map[string]any{"item": items[0].ID, "store": *store, "snapshot": arg(1), "sub": *sub, "parent": abs(*to), "at": when}, items[0].Label())
 	case "paper":
 		if *out == "" {
 			return errors.New("--out 뒤에 종이를 쓸 파일 이름을 적어 주세요(.html)")
@@ -424,6 +485,9 @@ func (c *client) job(ctx context.Context, path string, in any, label string) err
 			if t, _ := m["text"].(string); t != "" && s.Error == "" {
 				fmt.Fprintf(out1, "%s: %s\n", label, t)
 			}
+			if t, _ := m["start"].(string); t != "" {
+				fmt.Fprintf(out1, "DB를 켜는 명령(이 컴퓨터 안에서만 열립니다):\n  %s\n", t)
+			}
 		}
 		if s.Error != "" {
 			return errors.New(s.Error + "\n" + s.Detail)
@@ -511,10 +575,24 @@ func ask(in *bufio.Reader, what string, secret bool) (string, error) {
 	return strings.TrimSpace(s), err
 }
 
+// moment 는 "2026-12-25 02:59"나 초까지 적은 한국 시각이다.
+func moment(s string) (time.Time, error) {
+	if s == "" {
+		return time.Time{}, nil
+	}
+	for _, f := range []string{"2006-01-02 15:04:05", "2006-01-02 15:04"} {
+		if t, err := time.ParseInLocation(f, s, core.KST); err == nil {
+			return t, nil
+		}
+	}
+	return time.Time{}, errors.New("시각은 2026-12-25 02:59처럼 적어 주세요")
+}
+
 func rescueCmd(ctx context.Context, f *flag.FlagSet, args []string) error {
 	into, file := f.String("into", "", "되살릴 새 폴더"), f.String("paper", "", "QR에서 나온 글이 든 파일. -면 표준 입력")
 	item, before, eng := f.String("item", "", "항목 하나만"), f.String("before", "", "이 시각까지의 사본만. 예: 2026-12-25 03:00 (한국 시각)"), f.String("engine", app.FindEngine(), "엔진(kopia)의 자리")
 	report := f.String("report", "", "결과를 JSON으로 쓸 새 파일")
+	at, pg := f.String("at", "", "DB를 이 시각까지 되돌립니다. 예: 2026-12-25 02:59 (한국 시각)"), f.String("pg", "", "PostgreSQL 프로그램 폴더. 안 적으면 찾습니다")
 	if _, err := parse(f, args); err != nil {
 		return err
 	}
@@ -531,6 +609,11 @@ func rescueCmd(ctx context.Context, f *flag.FlagSet, args []string) error {
 			return errors.New("시각은 2026-12-25 03:00처럼 적어 주세요")
 		}
 	}
+	if o.At, err = moment(*at); err != nil {
+		return err
+	}
+	o.PG = *pg
+	o.Host = app.LocalHost()
 	if o.Paper, err = readPaper(*file); err != nil {
 		return err
 	}
@@ -567,8 +650,16 @@ func rescueCmd(ctx context.Context, f *flag.FlagSet, args []string) error {
 		}
 		fmt.Fprintf(out1, "\n[%s] %s · %s 사본\n  %s\n  되살린 곳: %s\n  받기와 되살리기 %s, 비교하기 %s\n", mark, r.Name, core.Stamp(r.AsOf), r.Text, r.Path,
 			core.Span(time.Duration(r.Fetch*float64(time.Second))), core.Span(time.Duration(r.Compare*float64(time.Second))))
-		for _, n := range r.Files.Names {
+		names := r.Files.Names
+		if r.DB != nil {
+			names = r.DB.Names
+			fmt.Fprintf(out1, "  DB를 켜고 변경 기록을 다시 돌린 시간 %s\n", core.Span(time.Duration(r.Replay*float64(time.Second))))
+		}
+		for _, n := range append(slices.Clone(names), r.Notes...) {
 			fmt.Fprintln(out1, "   -", n)
+		}
+		if r.Start != "" {
+			fmt.Fprintf(out1, "  DB를 켜는 명령(이 컴퓨터 안에서만 열립니다):\n    %s\n", r.Start)
 		}
 	}
 	if err != nil {

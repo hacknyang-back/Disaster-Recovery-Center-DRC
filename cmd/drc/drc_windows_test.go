@@ -184,3 +184,24 @@ func TestWinOldSamples(t *testing.T) {
 		})
 	}
 }
+
+// 리눅스에서 만든 DB 사본은 Windows에서 아직 되살리지 못한다. 됐다고 하지 않고, 무엇이 없어서인지 말해야 한다.
+func TestWinDatabaseSampleIsHonest(t *testing.T) {
+	all, _ := filepath.Glob("../../contracts/samples/*/db/paper.txt")
+	if len(all) == 0 {
+		t.Fatal("표본이 없다")
+	}
+	k := buildWin(t)
+	for _, p := range all {
+		repo, into := filepath.Join(t.TempDir(), "repo"), filepath.Join(t.TempDir(), "out")
+		if err := os.CopyFS(repo, os.DirFS(filepath.Join(filepath.Dir(p), "repo"))); err != nil {
+			t.Fatal(err)
+		}
+		pw, _ := os.ReadFile(p)
+		out, err := k.try(repo+"\n"+string(pw), "rescue", "--into", into)
+		t.Log(out)
+		if err == nil || strings.Contains(out, "모두 같") || !strings.Contains(out, "PostgreSQL") {
+			t.Errorf("정직하지 않다: %v\n%s", err, out)
+		}
+	}
+}

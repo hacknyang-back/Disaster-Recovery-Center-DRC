@@ -6,4 +6,6 @@
 - `paper.txt` 복구 종이의 암호 두 줄. **이 표본만 여는 시험용 암호**입니다. 자료도 지어낸 것입니다
 - `want.txt` 원본 파일의 SHA-256
 
-만들기: `python3 -I tools/sample/make.py <drc가 있는 폴더> <버전>`. 한 번 남긴 표본은 고치지 않습니다.
+`0.2.0`부터는 `db/`도 있습니다. 지어낸 작은 PostgreSQL DB의 사본입니다. 그 안의 `want.txt`는 만들 때 물어본 답(건수, 금액 합계, 줄 전체의 md5)이고, `TestOldDatabaseSamples`가 되살린 DB를 켜서 다시 물어봅니다.
+
+만들기: `python3 -I tools/sample/make.py <drc가 있는 폴더> <버전> [PostgreSQL 프로그램 폴더]`. 한 번 남긴 표본은 고치지 않습니다.

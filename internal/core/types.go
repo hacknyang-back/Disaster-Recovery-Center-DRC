@@ -16,6 +16,7 @@ const (
 	FormatPlan     = "drc-plan/1"
 	FormatPaper    = "drc-paper/1"
 	FormatMarks    = "drc-marks/1"
+	FormatLog      = "drc-log/1"  // 변경 기록 사본의 첫 장
 	FormatDone     = "drc-done/1" // 다른 장소에 남기는 완료 표시
 )
 
@@ -96,11 +97,12 @@ type Tests struct {
 
 // DBConn 은 DB에 닿는 방법이다. 비밀번호는 여기에 없다.
 type DBConn struct {
-	BinDir    string   `json:"bin_dir"`
-	Host      string   `json:"host"` // 소켓 폴더 또는 주소
-	Port      int      `json:"port"`
-	User      string   `json:"user"`
-	Databases []string `json:"databases,omitempty"` // 비우면 모두
+	BinDir  string `json:"bin_dir"`
+	Host    string `json:"host"` // 소켓 폴더 또는 주소
+	Port    int    `json:"port"`
+	User    string `json:"user"`
+	Version string `json:"version,omitempty"`  // 주 버전. 되살릴 컴퓨터에 같은 것이 있어야 한다
+	DataDir string `json:"data_dir,omitempty"` // 이 컴퓨터에 있으면 그 자리. 되살린 것이 건드리지 못하게 막고, 빈자리를 본다
 }
 
 type Store struct {
@@ -170,6 +172,7 @@ const (
 	ProbLogBroken     = "log_broken"         // 변경 기록이 끊김
 	ProbNoMark        = "no_mark"            // 비교할 수 있는 기준점을 얻지 못함
 	ProbNotReached    = "target_not_reached" // 부탁한 지점에 닿지 못함
+	ProbDBNotReady    = "db_not_ready"       // DB에 연결하지 못했거나 백업할 준비가 안 됨
 	ProbTampered      = "store_tampered"     // 누가 다른 장소의 조각을 숨기거나 덮음
 )
 
@@ -207,8 +210,9 @@ type Run struct {
 }
 
 type MarkTry struct {
-	Tried int `json:"tried"`
-	Got   int `json:"got"`
+	Tried int      `json:"tried"`
+	Got   int      `json:"got"`
+	Why   []string `json:"why,omitempty"` // 바빠서가 아닌 까닭
 }
 
 // Drill 은 되살려 본 결과다. Result는 요약일 뿐이고 판정은 수를 보고 다시 계산한다.
@@ -294,19 +298,20 @@ type FileCompare struct {
 }
 
 type DBCompare struct {
-	Mark         string   `json:"mark" enum:"exact,not_comparable,none"` // exact, not_comparable, none
-	MarksTried   int      `json:"marks_tried"`
-	MarksGot     int      `json:"marks_got"`
-	Reached      bool     `json:"reached"` // 부탁한 지점까지 되살아난 것을 위치로 확인했나
-	Tables       int      `json:"tables"`
-	ContentEqual int      `json:"content_equal"`
-	CountOnly    int      `json:"count_only"`
-	Skipped      int      `json:"skipped"`
-	Volatile     int      `json:"volatile"`
-	Mismatch     int      `json:"mismatch"`
-	SchemaEqual  bool     `json:"schema_equal"`
-	IndexCheck   string   `json:"index_check" enum:"not_needed,ok,failed,not_done"` // not_needed, ok, failed, not_done
-	Names        []string `json:"names,omitempty"`
+	Mark         string    `json:"mark" enum:"exact,not_comparable,none"` // exact, not_comparable, none
+	MarksTried   int       `json:"marks_tried"`
+	MarksGot     int       `json:"marks_got"`
+	Reached      bool      `json:"reached"` // 부탁한 지점까지 되살아난 것을 위치로 확인했나
+	Tables       int       `json:"tables"`
+	ContentEqual int       `json:"content_equal"`
+	CountOnly    int       `json:"count_only"`
+	Skipped      int       `json:"skipped"`
+	Volatile     int       `json:"volatile"`
+	Mismatch     int       `json:"mismatch"`
+	SchemaEqual  bool      `json:"schema_equal"`
+	IndexCheck   string    `json:"index_check" enum:"not_needed,ok,failed,not_done"` // not_needed, ok, failed, not_done
+	Names        []string  `json:"names,omitempty"`
+	MarkAt       time.Time `json:"mark_at,omitzero"` // 내용을 견준 순간. 그 뒤로는 이어 돌리기만 했다
 }
 
 // Check 는 판정에 쓰는 나머지 사실이다.

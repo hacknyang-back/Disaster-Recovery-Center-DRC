@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/core"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/db/pgsrc"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/manifest"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/web"
 )
@@ -239,7 +240,11 @@ func (a *App) State() State {
 			s.Next[it.ID] = n.UTC().Format(time.RFC3339)
 		}
 		for _, o := range t.Stores {
-			if o.Kind == "folder" && it.Scope.Path != "" && a.plat.SameDisk(it.Scope.Path, o.Path) == "yes" {
+			p := it.Scope.Path
+			if it.DB != nil {
+				p = it.DB.DataDir
+			}
+			if o.Kind == "folder" && p != "" && a.plat.SameDisk(p, o.Path) == "yes" {
 				s.SameDisk[o.ID] = "yes"
 			}
 		}
@@ -355,8 +360,8 @@ func (a *App) api() http.Handler {
 		if err := body(r, &q); err != nil {
 			return nil, err
 		}
-		id, err := a.MoveOffice(r.Context(), q.Path)
-		return map[string]string{"id": id}, err
+		id, note, err := a.MoveOffice(r.Context(), q.Path)
+		return map[string]string{"id": id, "note": note}, err
 	})
 	on("POST /api/records/reset", func(*http.Request) (any, error) {
 		at, err := a.ResetRecords()
@@ -381,7 +386,40 @@ func (a *App) api() http.Handler {
 		}
 		return ok, a.RemoveItem(q.ID)
 	})
-	type pick struct{ Item, Store, Snapshot, Sub, Parent string }
+	type pick struct {
+		Item, Store, Snapshot, Sub, Parent string
+		At                                 time.Time // DB를 이 시각까지
+	}
+	type dbq struct {
+		Host, User, Password, Name string
+		Port                       int
+		Bin                        string
+	}
+	on("GET /api/db/account", func(r *http.Request) (any, error) { // 관리자가 한 번 칠 명령. 비밀번호는 사람이 정해 넣는다
+		return map[string]string{"sql": pgsrc.Account("여기에-긴-비밀번호", 10)}, nil
+	})
+	on("POST /api/db/check", func(r *http.Request) (any, error) { // 아무것도 바꾸지 않는다
+		var q dbq
+		if err := body(r, &q); err != nil {
+			return nil, err
+		}
+		return a.CheckDB(r.Context(), core.DBConn{Host: q.Host, Port: q.Port, User: q.User, BinDir: q.Bin}, q.Password)
+	})
+	on("POST /api/db/change", func(r *http.Request) (any, error) {
+		var q struct{ Item, User, Password, Bin string }
+		if err := body(r, &q); err != nil {
+			return nil, err
+		}
+		return a.ChangeDB(r.Context(), q.Item, q.User, q.Password, q.Bin)
+	})
+	on("POST /api/db", func(r *http.Request) (any, error) {
+		var q dbq
+		if err := body(r, &q); err != nil {
+			return nil, err
+		}
+		id, c, err := a.AddDB(r.Context(), core.DBConn{Host: q.Host, Port: q.Port, User: q.User, BinDir: q.Bin}, q.Password, q.Name)
+		return map[string]any{"id": id, "check": c}, err
+	})
 	on("POST /api/backup", func(r *http.Request) (any, error) {
 		var q pick
 		if err := body(r, &q); err != nil {
@@ -411,7 +449,7 @@ func (a *App) api() http.Handler {
 		if err := body(r, &q); err != nil {
 			return nil, err
 		}
-		return job(a.Restore(q.Item, q.Store, q.Snapshot, q.Sub, q.Parent))
+		return job(a.RestoreAt(q.Item, q.Store, q.Snapshot, q.Sub, q.Parent, q.At))
 	})
 	on("POST /api/read", func(r *http.Request) (any, error) {
 		var q pick

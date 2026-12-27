@@ -96,6 +96,13 @@ func (a *App) finish(j *Job) {
 func (a *App) Run(ctx context.Context, schedule bool) {
 	tick := time.NewTicker(15 * time.Second)
 	defer tick.Stop()
+	if schedule {
+		over := make(chan struct{})
+		braked := make(chan struct{})
+		go func() { a.logLoop(ctx); close(over) }()
+		go func() { a.brakeLoop(ctx); close(braked) }()
+		defer func() { <-over; <-braked }()
+	}
 	for {
 		if schedule {
 			a.plan()
@@ -199,6 +206,7 @@ func (a *App) plan() {
 			continue
 		case last != nil && last.Snapshot == "" && now.After(last.End.Add(retryAfter)) && it.Schedule.Full != "manual",
 			last != nil && !now.Before(it.Schedule.NextFull(last.Start)),
+			last != nil && it.DB != nil && now.After(last.End.Add(retryAfter)) && a.cut(evs, it.ID, last.Seq),
 			last != nil && last.Start.After(now.Add(clockSlack)) && it.Schedule.Full != "manual": // 시계가 앞으로 갔을 때 적은 기록이다. 그때까지 기다리면 몇 년을 쉰다
 			a.backupDue(it)
 			continue
@@ -207,7 +215,7 @@ func (a *App) plan() {
 			continue
 		}
 		// 처음 백업했거나, 범위를 바꿨거나, 되살려 본 지 오래됐으면 다시 되살려 본다
-		if okRun != nil && it.Kind == "folder" {
+		if okRun != nil {
 			old := time.Duration(max(it.Tests.OfficeDays-3, 1)) * 24 * time.Hour
 			need := drill == nil || slices.Contains(redrill, it.ID) || now.Sub(drill.End) > old || okRun.Seq > drill.Seq && okRun.Scope != nil && !drill.Range.Same(*okRun.Scope)
 			wait := time.Hour
@@ -257,4 +265,14 @@ func explain(err error) (text, detail string) {
 		}
 	}
 	return s, ""
+}
+
+// cut 은 마지막 전체 백업 뒤에 변경 기록이 끊겼는지다. 끊긴 채로는 새로 바뀐 것을 되살릴 수 없으므로 일정을 기다리지 않고 전체를 다시 뜬다.
+func (a *App) cut(evs []core.Evidence, item string, after int64) (yes bool) {
+	for _, e := range evs {
+		if r := e.Run; r != nil && r.Item == item && r.Job == engine.KindLog && r.Seq > after {
+			yes = slices.ContainsFunc(r.Problems, func(p core.Problem) bool { return p.Code == core.ProbLogBroken || p.Code == "new_tablespace" })
+		}
+	}
+	return
 }

@@ -97,6 +97,22 @@ jobs:
           go test -count=1 -timeout 30m -v -run "ExfatAgain|RestoreFromShare" ./internal/app
           if ($a -or $LASTEXITCODE) { exit 1 }
 
+  rules:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    defaults:
+      run: { shell: pwsh }
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: { go-version: "1.27.5", cache: false }
+      - run: ./packaging/windows/engine.ps1 -Into "$env:RUNNER_TEMP\k"
+      - name: 아무 순서로나 (서로 다른 순서로 열두 번)
+        env: { DRC_TEST_ADMIN: "1" }
+        run: go test -count=12 -timeout 38m -v -run "RulesInAnyOrder|UnreadableIsNot" ./internal/app
+
   shadow:
     runs-on: windows-2025
     timeout-minutes: 40
