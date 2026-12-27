@@ -122,7 +122,7 @@ func TestSuddenDB(t *testing.T) {
 		}
 		wk = append(wk, r)
 	}
-	if weekly > 2 {
+	if weekly > 3 {
 		t.Errorf("주마다 비우는 표를 70일 동안 %d번 묻는다", weekly)
 	}
 	// 전에 두 번 비었다고, 가장 큰 표가 정말 빈 날을 놓치지 않는다

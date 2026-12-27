@@ -283,7 +283,7 @@ func seal(dir string, l core.LogHead) (sum, timeline string, err error) {
 // ErrNoLog 는 마지막으로 담은 뒤에 새로 끝난 작업이 없는 것이다.
 var ErrNoLog = errors.New("새로 담을 변경 기록이 없습니다")
 
-var commitLine = regexp.MustCompile(`^rmgr: Transaction .*?lsn: ([0-9A-F]+/[0-9A-F]+), .*desc: COMMIT(?:_PREPARED \d+:)? (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)?) UTC`)
+var commitLine = regexp.MustCompile(`^rmgr: Transaction [^,]*, tx: +\d+, lsn: ([0-9A-F]+/[0-9A-F]+), prev [0-9A-F]+/[0-9A-F]+, desc: COMMIT(?:_PREPARED \d+:)? (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)?) UTC`)
 
 // Tail 은 끊긴 줄에 받아 둔 것 가운데, 마지막으로 담은 끝(last) 뒤로 이어지는 마지막 작업까지를 찾는다. 서버가 없어도 된다.
 // sum은 last를 담을 때 적어 둔 Seal이다. 바이트가 하나라도 다르면 다른 역사가 섞인 것이라 쓰지 않는다.

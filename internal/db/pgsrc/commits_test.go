@@ -14,6 +14,7 @@ func TestCommitsFirst(t *testing.T) {
 	}{
 		{real, true},
 		{"rmgr: Transaction len (rec/tot):     90/    90, tx:        750, lsn: 0/03000100, prev 0/030000D8, desc: PREPARE gid x\n" + real, false},
+		{"rmgr: Transaction len (rec/tot):     90/    90, tx:        750, lsn: 0/03000100, prev 0/030000D8, desc: PREPARE gid x desc: COMMIT 2000-01-01 00:00:00.000000 UTC\n" + real, false},
 	} {
 		var got commits
 		fmt.Fprint(&got, c.out)

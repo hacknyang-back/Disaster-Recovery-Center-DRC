@@ -444,7 +444,9 @@ func (a *App) backupDB(ctx context.Context, j *Job, it core.Item, s core.Store, 
 	}
 
 	a.step(j, "변경 기록을 함께 담습니다")
-	a.logs.Lock()
+	if err := a.logs.wait(ctx); err != nil {
+		return nil, err
+	}
 	defer a.logs.Unlock()
 	h, _, err := a.putLog(ctx, x, it, src)
 	if err != nil {
@@ -576,14 +578,14 @@ func (a *App) suddenDB(past []core.Run, now core.Marks) bool {
 
 // regular 는 이번에 빈 것까지 넣어, 비는 간격이 고른지 본다. 주마다 비우는 표는 고르고, 사고로 두 번 비었던 표는 고르지 않다.
 func regular(at []int) bool {
-	if len(at) < 2 {
+	if len(at) < 3 {
 		return false
 	}
 	lo, hi := at[0], at[0]
 	for i := 1; i < min(len(at), 4); i++ {
 		lo, hi = min(lo, at[i]-at[i-1]), max(hi, at[i]-at[i-1])
 	}
-	return hi-lo <= 1+lo/4
+	return hi-lo <= lo/4
 }
 
 var digits = regexp.MustCompile(`[0-9]+`)
@@ -746,27 +748,36 @@ func (t turn) Lock()   { t <- struct{}{} }
 func (t turn) Unlock() { <-t }
 
 // farewell 은 담지 못한 DB와, 옛 곳에서 되돌릴 수 있는 마지막 시각을 말한다. 말없이 버리지 않는다.
+// 화면을 닫아도 담기는 이어 하고, 못 담은 것은 기록에도 남긴다.
 func (a *App) farewell(ctx context.Context, t core.Target, wait time.Duration) string {
+	ctx = context.WithoutCancel(ctx)
+	old, err := a.store("")
+	if err != nil {
+		return ""
+	}
 	var lost []string
-	stuck := false
 	for _, it := range t.Items {
 		st := a.dbState(it.ID)
-		if it.DB == nil || len(st.Bases) == 0 {
+		if it.DB == nil || len(st.Bases) == 0 || st.Store != old.ID { // 옛 곳에 이 DB의 사본이 없다. 담아도 되살릴 수 없다
 			continue
 		}
-		if !stuck {
-			err := a.lastLog(ctx, it, wait)
-			if err == nil {
-				continue
-			}
-			stuck = errors.Is(err, context.DeadlineExceeded) // 멈춘 곳이다. 나머지 DB마다 또 기다리지 않는다
+		start := a.now()
+		err := a.lastLog(ctx, it, wait)
+		if err == nil {
+			continue
 		}
-		lost = append(lost, fmt.Sprintf("%s(%s까지)", it.Name, st.Last.At.In(core.KST).Format(time.DateTime)))
+		if errors.Is(err, context.DeadlineExceeded) {
+			wait = min(wait, 10*time.Second) // 멈춘 곳일 수 있다. 나머지 DB는 짧게만 기다린다
+		} else if q := a.dbState(it.ID); q.Line == "" && q.Left == "" { // 끊긴 줄의 남은 것은 담고 치웠다
+			continue
+		}
+		_ = a.recordLog(core.Run{Target: t.ID, Item: it.ID, Job: engine.KindLog, Store: old.ID, Start: start, End: a.now(), Result: core.ResFailed, Problems: []core.Problem{{Code: problemCode(err)}}})
+		lost = append(lost, fmt.Sprintf("%s(%s)", it.Name, st.Last.At.In(core.KST).Format(time.DateTime)))
 	}
 	if len(lost) == 0 {
 		return ""
 	}
-	return "옛 곳에 마지막 변경 기록을 담지 못했습니다. 옛 곳에서 되돌릴 수 있는 시각: " + strings.Join(lost, ", ")
+	return "옛 곳에 마지막 변경 기록을 담지 못했습니다. 옛 곳에 마지막으로 담은 시각: " + strings.Join(lost, ", ")
 }
 
 // lastLog 는 보관할 곳을 바꾸기 전에 옛 곳에 마지막으로 담아 본다. 옛 곳이 멈춰서 옮기는 것일 수 있으므로, 얼마 기다리다가 돌던 담기까지 그만두게 하고 돌아온다.
