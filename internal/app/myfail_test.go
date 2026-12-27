@@ -275,12 +275,15 @@ func TestMyManyTroubles(t *testing.T) {
 			write(30)
 			w.my.SQL("flush binary logs")
 			w.open()
+			it, err := w.a.item(w.item)
+			must(t, err)
+			src, err := w.a.source(it)
+			must(t, err)
+			must(t, w.a.listen(it, src)) // 일꾼이 켜지자마자 하는 일이다
 			write(30)
 			time.Sleep(2100 * time.Millisecond)
 			log = append(log, point{time.Now(), n, sum})
 			time.Sleep(1100 * time.Millisecond)
-			it, err := w.a.item(w.item)
-			must(t, err)
 			for end := time.Now().Add(time.Minute); ; time.Sleep(time.Second) { // 다시 붙을 때까지는 담지 못했다고 해야 한다
 				if _, err = w.a.SaveLog(ctx, it); err == nil || time.Now().After(end) {
 					break

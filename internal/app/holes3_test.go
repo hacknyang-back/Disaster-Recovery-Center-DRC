@@ -43,6 +43,7 @@ func TestUnreadableInsideFolder(t *testing.T) {
 // 상태 폴더를 옛것으로 되돌린 뒤 저절로 도는 시험이, 저장소의 더 새 사본 대신 우리가 아는 옛 사본을 골라 초록으로 만들었다.
 func TestOldStateThenPlan(t *testing.T) {
 	w := newWorld(t)
+	w.away()
 	w.backup()
 	w.drill()
 	w.stop()

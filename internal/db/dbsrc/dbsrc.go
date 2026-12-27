@@ -45,6 +45,9 @@ type Source interface {
 	// Leave 는 운영 DB에 남긴 우리 것을 지운다. 못 지우면 사람이 칠 명령을 함께 준다.
 	Leave(ctx context.Context) (byHand string, err error)
 	Receive(ctx context.Context, dir string) error
+	// Watch 는 서버가 언제 어디까지 끝나 있었는지를 ctx가 끝날 때까지 dir에 적는다. 변경 기록에 끝난 때가 적히는 DB는 할 일이 없다.
+	// 받기와 따로 돈다. 받기가 끊겨 다시 붙는 동안의 일도 언제 끝났는지 알아야 한다.
+	Watch(ctx context.Context, dir string)
 	Base(ctx context.Context, in Info, into engine.EmptyDir, fast bool) (notes []string, err error)
 	// BaseFrom 은 뜬 폴더를 되살리는 데 필요한 첫 조각이다. 24자이고 뒤 16자가 자리다.
 	BaseFrom(root string) (string, error)

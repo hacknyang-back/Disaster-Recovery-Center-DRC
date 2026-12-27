@@ -29,6 +29,9 @@ func (d Door) Leave(ctx context.Context) (byHand string, err error) {
 	return fmt.Sprintf("SELECT pg_drop_replication_slot('%s');", d.Slot), d.DropSlot(ctx)
 }
 
+// Watch 는 할 일이 없다. PostgreSQL의 변경 기록에는 끝난 때가 적힌다.
+func (d Door) Watch(context.Context, string) {}
+
 func (d Door) BaseFrom(root string) (string, error) { return StartWAL(root) }
 
 func (d Door) Stamp(ctx context.Context, _, name string, wait time.Duration) (core.LogHead, error) {

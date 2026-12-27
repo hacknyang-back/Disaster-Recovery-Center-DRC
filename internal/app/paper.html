@@ -127,7 +127,7 @@ while pg_isready -h /tmp -p 5433; [ $? = 1 ]; do sleep 2; done )</pre>
 {{end}}
 {{if .My}}
 <section><h2>⑤ MariaDB나 MySQL을 켭니다</h2>
-<p class="small">2번 표에 적힌 것과 종류와 앞의 두 수가 같은 DB 프로그램을 깝니다. MariaDB면 <code>mariadb-backup</code>도, MySQL이면 <code>Percona XtraBackup 8.4</code>도 깝니다. 깔 때 저절로 켜진 빈 DB는 그대로 두어도 됩니다. 관리자(root)가 아닌 계정의 <b>bash 창</b>에서 합니다. 프로그램을 다른 폴더에 풀었으면 <code>PATH=그폴더/bin:$PATH</code>를 먼저 칩니다. DB가 여럿이면 하나를 끝낸 뒤 <code>~/noah/db</code>와 <code>~/noah/log</code>의 이름을 바꾸고 다음 것을 합니다. <b>틀려서 다시 할 때는 <code>~/noah/db</code>를 지우고 ④부터 다시 합니다.</b> 반쯤 돌린 것에 또 돌리면 안 됩니다. 되돌릴 시각이 있으면 ④에서 DB 전체는 그 시각보다 <b>앞에</b> 뜬 것 가운데 가장 새 것을 고릅니다.</p>
+<p class="small">2번 표에 적힌 것과 종류와 앞의 두 수가 같은 DB 프로그램을 깝니다. MariaDB면 <code>mariadb-backup</code>도, MySQL이면 <code>Percona XtraBackup 8.4</code>도 깝니다. 깔 때 저절로 켜진 빈 DB는 그대로 두어도 됩니다. 관리자(root)가 아닌 계정의 <b>bash 창</b>에서 합니다. 프로그램을 다른 폴더에 풀었으면 <code>PATH=그폴더/bin:$PATH</code>를 먼저 칩니다. DB가 여럿이면 하나를 끝낸 뒤 <code>~/noah/db</code>와 <code>~/noah/log</code>의 이름을 바꾸고 다음 것을 합니다. <b>누가 사본을 바꿔 놓은 것 같으면 버려도 되는 새 컴퓨터(VM)에서 하세요.</b> 이 명령은 사본에 적힌 변경을 그대로 다시 돌립니다. <b>틀려서 다시 할 때는 <code>~/noah/db</code>를 지우고 ④부터 다시 합니다.</b> 반쯤 돌린 것에 또 돌리면 안 됩니다. 되돌릴 시각이 있으면 ④에서 DB 전체는 그 시각보다 <b>앞에</b> 뜬 것 가운데 가장 새 것을 고릅니다.</p>
 <pre class="sh" id="my"># 되돌릴 시각(한국 시각). 끝까지 되살리려면 비워 둡니다. 예: T='2026-12-25 02:59:00'
 T=''
 ( set -e -o pipefail; cd ~/noah; chmod 700 . db; D=$PWD; O=$D/db/conf/noah.cnf
@@ -172,7 +172,7 @@ until sql -e 'select 1' &gt;/dev/null 2&gt;&amp;1; do kill -0 $P; sleep 1; done
 rm -f init.sql
 # 3) 그 뒤에 바뀐 것을 이어 돌립니다. 도중에 멈추면 그 앞까지만 된 것입니다
 I=$(ls db/data/*_binlog_info | head -n 1); read -r F N _ &lt; "$I"
-set --; for f in log/wal/*; do
+set --; for f in log/wal/*.[0-9]*; do
   if [ "${f##*/}" = "$F" ] || [ $# -gt 0 ]; then set -- "$@" "$f"; fi
 done
 [ $# -gt 0 ]

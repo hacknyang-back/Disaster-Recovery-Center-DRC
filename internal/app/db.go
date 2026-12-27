@@ -291,6 +291,10 @@ func (a *App) listen(it core.Item, src dbsrc.Source) error {
 	a.recv[it.ID] = r
 	go func() {
 		defer close(r.done)
+		ctx, quit := context.WithCancel(ctx)
+		seen := make(chan struct{})
+		go func() { defer close(seen); src.Watch(ctx, dir) }()
+		defer func() { quit(); <-seen }()
 		for ctx.Err() == nil {
 			err := src.Receive(ctx, dir)
 			if ctx.Err() != nil {

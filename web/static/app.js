@@ -217,7 +217,7 @@ const PRODUCT = { postgres: 'PostgreSQL', mariadb: 'MariaDB', mysql: 'MySQL' };
 const DBHOST = { postgres: ['/var/run/postgresql', '5432'], mariadb: ['/run/mysqld/mysqld.sock', '3306'], mysql: ['/var/run/mysqld/mysqld.sock', '3306'] };
 // DB 더하기. 먼저 붙어 보고, 모자란 것은 고칠 명령과 함께 보인다
 function dbPanel() {
-  const kind = h('select', Object.entries(PRODUCT).map(([k, v]) => h('option', { value: k }, v)));
+  const kind = h('select.hn-input', Object.entries(PRODUCT).map(([k, v]) => h('option', { value: k }, v)));
   const host = input(DBHOST.postgres[0], { class: 'drc-path' }), port = input('5432', { inputmode: 'numeric' }), user = input('drc_backup'), name = input('', { placeholder: '안 적으면 DB의 종류' }), bin = input('', { class: 'drc-path', placeholder: '안 적으면 찾습니다' }), tool = input('', { class: 'drc-path', placeholder: '안 적으면 찾습니다' });
   const pw = input('', { type: 'password', autocomplete: 'new-password' }), found = h('div.drc-stack', { 'aria-live': 'polite' }), sql = h('pre.drc-cmd'), how = h('p.drc-note'), xtra = field('XtraBackup 폴더', tool, 'MySQL은 Percona XtraBackup 8.4로 뜹니다');
   const pick = async () => {

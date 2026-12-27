@@ -1,6 +1,9 @@
 package mylog
 
 import (
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -12,13 +15,13 @@ func TestDoubtfulText(t *testing.T) {
 		"ALTER TABLE `t` MODIFY `id` int NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=77", "alter table db1.`add` add index k(a)", "/*!40000 ALTER TABLE `t` DISABLE KEYS */",
 		"CREATE DEFINER=`root`@`localhost` PROCEDURE p() begin insert into t select uuid(); end", "create view v as select 1", "TRUNCATE t", "GRANT SELECT ON *.* TO a@b", "create unique index k on t (a)",
 		"alter table t add a json default (json_array())", "# Dum", "", "savepoint `a`", "alter table t add constraint c foreign key (a) references u (id)", "CREATE TABLE t (a int) partition by range (a) (partition p0 values less than (5))",
-		"alter table t add partition (partition p9 values less than (99))", "alter table t add a int not null default 0 comment 'x', auto_increment = 9", "SET PASSWORD FOR a@b='*AA'",
+		"alter table t add partition (partition p9 values less than (99))", "alter table t add a int not null default 0 comment 'x', auto_increment = 9", "SET PASSWORD FOR a@b='*AA'", "SET STATEMENT lock_wait_timeout=5 FOR ALTER TABLE t ADD a int", "alter table t change id id bigint not null auto_increment",
 	}
 	bad := []string{
 		"insert into t values (1)", "/* x */ UPDATE t set a=1", "/*!50000 insert into t values (uuid()) */", "/*M!100100 delete from t */", "select f()", "SELECT NEXTVAL(s)", "with a as (select 1) delete from t", "call p()", "set statement max_statement_time=1 for insert into t values(1)",
 		"create table t as select uuid()", "create table t (a int) ignore select * from u", "create table t table u", "create table t values row(1)", "ALTER TABLE t ADD COLUMN u varchar(36) DEFAULT (uuid())", "ALTER TABLE t\nADD COLUMN u varchar(36)\nDEFAULT uuid()",
 		"alter online table if exists `a`.`t` add (a int default 1, b double default rand())", "alter table t add id int auto_increment primary key", "alter table t add a int default 1, add b varchar(80) default current_user()", "alter table t add a bigint default nextval(s)", "alter table t add a bigint default next value for s",
-		"insert into t values ('abc", "load data infile 'a' into table t", "do release_lock('a')", "create something new",
+		"insert into t values ('abc", "alter table t add id serial", "ALTER TABLE t ADD id BIGINT SERIAL DEFAULT VALUE", "alter ignore table t add unique(v)", "alter table t modify z int not null auto_increment primary key", "set statement x=1 for\nupdate t set a=1", "load data infile 'a' into table t", "do release_lock('a')", "create something new",
 	}
 	for i, l := range [][]string{good, bad} {
 		for _, q := range l {
@@ -33,6 +36,17 @@ func TestDoubtfulText(t *testing.T) {
 	}
 }
 
+// 갑자기 꺼지면 쪽지에 긴 쓰레기나 덜 적힌 줄이 남을 수 있다. 그 줄만 못 본 것으로 치고 나머지는 읽는다.
+func TestSeenAfterCrash(t *testing.T) {
+	d := t.TempDir()
+	if err := os.WriteFile(filepath.Join(d, SeenName), []byte("0 5 b.000001:10\n"+strings.Repeat("\x00", 200000)+"\n5 9 b.0000\n6 11 b.000001:30\n7 12"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if l, err := ReadSeen(d); err != nil || len(l) != 2 || l[1].At.Off != 30 {
+		t.Errorf("%v %v", l, err)
+	}
+}
+
 func TestSeen(t *testing.T) {
 	T := time.Date(2026, 1, 1, 3, 0, 0, 0, time.UTC)
 	w := Seen{{Lo: T.Add(-9 * time.Second), Hi: T.Add(-8500 * time.Millisecond), At: Pos{"b.000001", 500}}, {Lo: T.Add(-200 * time.Millisecond), Hi: T.Add(300 * time.Millisecond), At: Pos{"b.000001", 900}},
@@ -44,9 +58,10 @@ func TestSeen(t *testing.T) {
 		t    Tx
 		want Fit
 	}{
-		{tx("b.000001", 400, 9*time.Second), In}, {tx("b.000001", 900, time.Second), In}, // 끝난 때를 안다. 1초 안의 어긋남은 말해 둔 것이다
+		{tx("b.000001", 400, 9*time.Second), In}, {tx("b.000001", 900, time.Second), Near}, // 끝난 때를 안다. 1초 안의 어긋남은 말해 둔 것이다
 		{tx("b.000001", 1000, 9*time.Second), Out},         // 오래 걸린 명령: 앞에 시작했지만 뒤에 끝났다
 		{tx("b.000001", 1400, 9*time.Second), Unsure},      // 보고 있지 않던 때다
+		{tx("b.000001", 400, 500*time.Millisecond), Out},   // 그 초에 시작해 끝났다. 초까지만 적히므로 넣지 않지만 뒤섞인 것은 아니다
 		{tx("b.000001", 1000, 0), Out},                     // 그 초에 시작했다
 		{tx("b.000001", 400, -3*time.Second), Mixed},       // 뒤에 시작했다는데 앞에 끝나 있었다
 		{tx("b.000003", 400, 9*time.Second), Unsure},       // 본 적이 없다

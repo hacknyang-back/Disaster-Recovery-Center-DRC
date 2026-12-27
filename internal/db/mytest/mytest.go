@@ -201,8 +201,10 @@ func (s *Server) Receiving(dir string) (stop func()) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
+	seen := make(chan struct{})
+	go func() { defer close(seen); src.Watch(ctx, dir) }()
 	go func() {
-		defer close(done)
+		defer func() { <-seen; close(done) }()
 		for ctx.Err() == nil {
 			if err := src.Receive(ctx, dir); ctx.Err() == nil {
 				s.T.Logf("받기가 끊겼다: %s", strconv.Quote(err.Error()))

@@ -230,6 +230,11 @@ func (s Source) freezeMySQL(ctx context.Context, c *mysum.Conn) (p mylog.Pos, er
 	})
 	defer stop.Stop()
 	t0 := time.Now()
+	defer func() { // 잠그려고 한 번이라도 줄을 섰으면, 어디서 틀어졌든 세 번 가운데 하나로 센다
+		if err != nil && ctx.Err() == nil && !errors.Is(err, errStall) {
+			err = fmt.Errorf("%w: %v", errStall, err)
+		}
+	}()
 	if err = l.Exec(ctx, `flush tables with read lock`); err != nil {
 		if ctx.Err() == nil {
 			err = fmt.Errorf("%w. %.0f밀리초를 기다리고 그만뒀습니다(%v)", errStall, float64(time.Since(t0).Milliseconds()), err)

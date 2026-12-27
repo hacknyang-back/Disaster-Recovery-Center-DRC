@@ -131,11 +131,6 @@ func (s Source) Receive(ctx context.Context, dir string) error {
 		r, err := proc.Run(ctx, proc.Cmd{Path: p.Binlog, Args: append(args, from), Env: s.env(p.Binlog), Dir: dir, Write: []string{dir}})
 		done <- end{r, err}
 	}()
-	if s.Kind == "mariadb" {
-		seen := make(chan struct{})
-		go func() { defer close(seen); s.observe(ctx, dir) }()
-		defer func() { stop(nil); <-seen }()
-	}
 	m := &mover{in: in, dir: dir, first: from}
 	quiet, grown := time.Now(), int64(0)
 	for {
@@ -351,16 +346,21 @@ func (s Source) sizes(ctx context.Context, c *mysum.Conn, dir, now string) error
 }
 
 func now(ctx context.Context, c *mysum.Conn) (p mylog.Pos, at time.Time, err error) {
-	v, err := c.One(ctx, `select floor(unix_timestamp(now(6))*1000)`)
-	if err != nil {
-		return
-	}
-	ms, err := strconv.ParseInt(v, 10, 64)
-	if err != nil {
+	if at, err = clock(ctx, c); err != nil {
 		return
 	}
 	p, err = position(ctx, c)
-	return p, time.UnixMilli(ms).UTC(), err
+	return
+}
+
+// clock 은 서버의 시계다.
+func clock(ctx context.Context, c *mysum.Conn) (time.Time, error) {
+	v, err := c.One(ctx, `select floor(unix_timestamp(now(6))*1000)`)
+	if err != nil {
+		return time.Time{}, err
+	}
+	ms, err := strconv.ParseInt(v, 10, 64)
+	return time.UnixMilli(ms).UTC(), err
 }
 
 // Now 는 지금의 자리와 서버의 시각이다.

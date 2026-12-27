@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -44,9 +45,13 @@ func ReadSeen(dir string) (out Seen, err error) {
 		return nil, err
 	}
 	defer f.Close()
-	r := bufio.NewScanner(f)
-	for r.Scan() {
-		w := strings.SplitN(r.Text(), " ", 3)
+	r := bufio.NewReader(f)
+	for end := false; !end; {
+		line, err := r.ReadString('\n')
+		if end = err == io.EOF; err != nil && !end {
+			return nil, err
+		}
+		w := strings.SplitN(strings.TrimSuffix(line, "\n"), " ", 3)
 		if len(w) != 3 {
 			continue
 		}
@@ -62,7 +67,7 @@ func ReadSeen(dir string) (out Seen, err error) {
 		}
 		out = append(out, s)
 	}
-	return out, r.Err()
+	return out, nil
 }
 
 // Fit 은 작업 하나가 그 시각까지 끝난 것인지다.
@@ -71,6 +76,7 @@ type Fit int
 const (
 	Out    Fit = iota // 그 시각 뒤에 끝났다
 	In                // 그 시각까지 끝났다
+	Near              // 그 시각의 앞뒤 1초 안에 끝났다. 넣되, 순서 때문에 빠져도 어긋난 것은 아니다
 	Unsure            // 그 시각 앞에 시작했지만 언제 끝났는지 모른다
 	Mixed             // 그 시각까지 끝난 것을 봤는데, 시작은 그 뒤라고 적혀 있다
 )
@@ -85,12 +91,13 @@ func (s Seen) Fit(t Tx, at time.Time) Fit {
 		}
 		return In
 	}
+	at = at.Truncate(time.Second) // 시작한 때가 초까지만 적힌다. 부탁한 시각도 초의 처음으로 맞춘다
 	var lo, hi time.Time
 	if i := sort.Search(len(s), func(i int) bool { return s[i].At.Num() >= t.To.Num() }); i < len(s) {
 		lo, hi = s[i].Lo, s[i].Hi
 	}
 	if t.At.Add(time.Second).After(at) { // 그 초나 그 뒤에 시작했다
-		if !hi.IsZero() && !hi.After(at) {
+		if t.At.After(at) && !hi.IsZero() && !hi.After(at) { // 같은 초 안이면 초까지만 적힌 탓이다. 뒤섞인 것이 아니다
 			return Mixed
 		}
 		return Out
@@ -98,8 +105,10 @@ func (s Seen) Fit(t Tx, at time.Time) Fit {
 	switch {
 	case !lo.IsZero() && !lo.Before(at):
 		return Out
-	case !hi.IsZero() && !hi.After(at.Add(slack)):
+	case !hi.IsZero() && !hi.After(at):
 		return In
+	case !hi.IsZero() && !hi.After(at.Add(slack)):
+		return Near
 	}
 	return Unsure
 }

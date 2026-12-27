@@ -122,7 +122,9 @@ var (
 	object = regexp.MustCompile(`\b(table|view|procedure|function|trigger|event|database|schema|index|user|role|server|sequence|package|tablespace|undo|logfile|resource|spatial)\b`)
 	filled = regexp.MustCompile(`\bselect\b|\bvalues\s*(row\b|\()|\btable\b.*\btable\b`)
 	adding = regexp.MustCompile(`^[\s(]*add\b`)
-	number = regexp.MustCompile(`\bauto_increment\b\s*($|[^=\s])`)
+	number = regexp.MustCompile(`\b(auto_increment|serial)\b\s*($|[^=\s])`)
+	key    = regexp.MustCompile(`\b(primary|unique|key)\b`)
+	during = regexp.MustCompile(`^set\s+statement\b.*?\bfor\s+`) // MariaDB: 이 명령 하나에만 거는 설정
 	value  = regexp.MustCompile(`\bdefault\b\s*(.*)$`)
 	fixed  = regexp.MustCompile(`^([+-]?[0-9.]|_?[a-z0-9]*\s*''|null\b|true\b|false\b)`)
 	call   = regexp.MustCompile(`([a-z0-9_$]+)\s*\(`)
@@ -132,6 +134,7 @@ var (
 
 // doubtful 은 다시 돌린 결과가 원본과 같다고 말할 수 없는 글인지다. s는 plain을 거친 것이다.
 func doubtful(s string) bool {
+	s = during.ReplaceAllString(strings.ReplaceAll(s, "\n", " "), "")
 	switch {
 	case s == "" || safe.MatchString(s):
 		return false
@@ -140,14 +143,14 @@ func doubtful(s string) bool {
 		case "":
 			return true
 		case "table": // 내용까지 채우는 CREATE TABLE ... SELECT. 줄로 적는 서버는 구조만 글로 적고 내용은 줄로 적는다
-			return filled.MatchString(strings.ReplaceAll(s, "\n", " "))
+			return filled.MatchString(s)
 		}
 		return false
 	case strings.HasPrefix(s, "alter"):
 		if object.FindString(s) != "table" {
 			return false
 		}
-		return grows(strings.ReplaceAll(s, "\n", " "))
+		return grows(s)
 	}
 	return true
 }
@@ -155,7 +158,11 @@ func doubtful(s string) bool {
 var alter = regexp.MustCompile(`^alter\s+(online\s+|ignore\s+)*table\s+(if\s+exists\s+)?\S+(\s*\.\s*\S+)?\s+((no)?wait\s*[0-9]*\s+)?`)
 
 // grows 는 있던 줄에 새 값을 채워 넣는 ALTER TABLE 가운데, 채우는 값이 돌릴 때마다 다를 수 있는 것이다: DEFAULT (uuid()), 새 AUTO_INCREMENT.
+// 겹치는 줄을 버리라는 것(IGNORE)도 어느 줄이 남을지 모른다. 있던 칸을 AUTO_INCREMENT로 바꾸는 것은 값이 그대로 남으므로 괜찮지만, 그 자리에서 열쇠(KEY)까지 붙이면 0이던 줄에 새 번호가 매겨질 수 있다.
 func grows(s string) bool {
+	if m := alter.FindString(s); strings.Contains(m, "ignore ") {
+		return true
+	}
 	s = alter.ReplaceAllString(s, "")
 	depth, from := 0, 0
 	for i := 0; i <= len(s); i++ {
@@ -170,7 +177,11 @@ func grows(s string) bool {
 				continue
 			}
 		}
-		if one := s[from:i]; adding.MatchString(one) {
+		one := s[from:i]
+		if number.MatchString(one) && key.MatchString(one) {
+			return true
+		}
+		if adding.MatchString(one) {
 			if number.MatchString(one) {
 				return true
 			}

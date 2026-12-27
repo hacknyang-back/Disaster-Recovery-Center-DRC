@@ -357,11 +357,11 @@ func (r *Room) When(at time.Time) (stop mylog.Pos, mixed, unsure int, err error)
 	found := false
 	err = mylog.Scan(r.Logs, r.at, stop, func(t mylog.Tx) bool {
 		fit := seen.Fit(t, at)
-		if !found && (fit == mylog.Out || fit == mylog.Mixed) {
+		if !found && fit == mylog.Out {
 			found, stop = true, t.From
 		}
 		switch {
-		case fit == mylog.Mixed, found && fit != mylog.Out:
+		case fit == mylog.Mixed, found && (fit == mylog.In || fit == mylog.Unsure):
 			mixed++
 		case fit == mylog.Unsure:
 			unsure++
