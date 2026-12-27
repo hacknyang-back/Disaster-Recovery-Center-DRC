@@ -34,7 +34,11 @@ type past struct {
 	names    map[string]string // 항목의 이름
 	restores []string
 	fail     func(p *past, id string) error // 되살릴 때 내는 오류
-	src      string
+	wrong    map[string]bool                // 원본 기록과 내용이 다르게 되살아나는 사본
+	cut      func(at time.Time) error       // 열 때 내는 오류
+	opens    int
+	doubt    string
+	ctx      context.Context
 }
 
 type session struct {
@@ -47,6 +51,11 @@ type session struct {
 func (p *past) Info(context.Context) (engine.Info, error)                 { return engine.Info{}, nil }
 func (p *past) Create(context.Context, engine.Repo, engine.Secrets) error { return nil }
 func (p *past) Open(_ context.Context, _ engine.Repo, _ engine.Secrets, o engine.OpenOpts) (engine.Session, error) {
+	if p.opens++; p.cut != nil {
+		if err := p.cut(o.At); err != nil {
+			return nil, err
+		}
+	}
 	s := &session{p: p, harm: map[string]bool{}}
 	for _, e := range p.events {
 		if !o.At.IsZero() && e.at.After(o.At) {
@@ -77,7 +86,11 @@ func (s *session) Restore(ctx context.Context, id, _ string, d engine.EmptyDir, 
 	of := strings.TrimSuffix(id, "-truth")
 	if of == id {
 		s.p.restores = append(s.p.restores, id)
-		if err = os.WriteFile(filepath.Join(d.Path(), "자료"), []byte(id), 0o600); err != nil {
+		what := id
+		if s.p.wrong[id] {
+			what = "다른 내용"
+		}
+		if err = os.WriteFile(filepath.Join(d.Path(), "자료"), []byte(what), 0o600); err != nil {
 			return
 		}
 	}
@@ -148,7 +161,7 @@ func (p *past) run() []Result {
 	slices.SortStableFunc(p.events, func(a, b event) int { return a.at.Compare(b.at) })
 	slices.SortStableFunc(p.marks, func(a, b s3.Mark) int { return b.At.Compare(a.At) })
 	o := Options{Engine: p, Paper: paper.Paper{Password: "x", Store: paper.Place{Kind: "s3", Bucket: "b"}}, Say: func(string) {}}
-	q := &search{o: o, marks: p.marks, d: p.d, times: []time.Time{{}}, views: map[int64]*view{}, fine: map[int]bool{}}
+	q := &search{o: o, marks: p.marks, d: p.d, times: []time.Time{{}}, views: map[int64]*view{}, fine: map[int]bool{}, blind: map[string]bool{}, doubt: p.doubt}
 	var l []time.Time
 	for _, e := range p.events {
 		l = append(l, e.at)
@@ -164,11 +177,16 @@ func (p *past) run() []Result {
 		p.Fatal(err)
 	}
 	t0 := time.Now()
-	out, err := run(p.Context(), o, q, into)
-	if err != nil {
+	if p.ctx == nil {
+		p.ctx = p.Context()
+	}
+	out, err := run(p.ctx, o, q, into)
+	if err != nil && p.ctx.Err() == nil {
 		p.Fatal(err)
 	}
-	p.Logf("때 %d개: 모습 %d번, 조각 확인 %d번, 되살리기 %d번, %s", len(q.times), len(q.views), len(q.fine), len(p.restores), time.Since(t0).Round(time.Millisecond))
+	if len(p.events) > 20 {
+		p.Logf("때 %d개: 모습 %d번, 조각 확인 %d번, 되살리기 %d번, %s", len(q.times), len(q.views), len(q.fine), len(p.restores), time.Since(t0).Round(time.Millisecond))
+	}
 	for _, r := range out {
 		if r.OK {
 			if _, err := os.Stat(filepath.Join(r.Path, "자료")); err != nil {
@@ -330,7 +348,7 @@ func TestDBMomentNeedsBaseAndLog(t *testing.T) {
 			p.marks = append(p.marks, s3.Mark{At: day(36.1)}) // 빈 거짓 표시
 			p.junk(day(36.2), 5000)
 			slices.SortStableFunc(p.events, func(a, b event) int { return a.at.Compare(b.at) })
-			q := &search{o: Options{Engine: p, Say: func(string) {}}, marks: p.marks, times: []time.Time{{}}, views: map[int64]*view{}, fine: map[int]bool{}}
+			q := &search{o: Options{Engine: p, Say: func(string) {}}, marks: p.marks, times: []time.Time{{}}, views: map[int64]*view{}, fine: map[int]bool{}, blind: map[string]bool{}}
 			for _, e := range slices.Backward(p.events) {
 				q.times = append(q.times, e.at)
 			}
@@ -460,5 +478,188 @@ func TestManyItemsUnderAttack(t *testing.T) {
 	}
 	if len(r) != items {
 		t.Errorf("%d개", len(r))
+	}
+}
+
+// 올라오다 만 새 사본이나 때가 이상한 새 사본을 봤으면, 옛 사본이 멀쩡해도 "모두 같다"로 끝내지 않는다.
+func TestUnusableNewerCopyIsNotForgotten(t *testing.T) {
+	for name, q := range map[string]engine.Snapshot{"기록표가 아직 안 올라옴": {ID: "새것", Start: day(2)}, "앞날의 사본": {ID: "새것", Start: time.Now().Add(time.Hour)}} {
+		t.Run(name, func(t *testing.T) {
+			p := &past{T: t}
+			p.backup(a, 1)
+			q.Tags = map[string]string{"item": a, "kind": "folder"}
+			p.events = append(p.events, event{at: day(1.5), harm: []string{a + "@1"}}, event{at: day(2), add: []engine.Snapshot{q}})
+			if r := p.run(); len(r) != 1 || r[0].OK || r[0].Snapshot != a+"@1" || !r[0].same || !strings.Contains(r[0].Text, "더 새 자료") {
+				t.Errorf("%+v", r)
+			}
+		})
+	}
+}
+
+// 더 새것을 받아 보니 원본과 다르면, 견줘서 맞은 옛것을 남긴다.
+func TestVerifiedCopyBeatsDifferentNewer(t *testing.T) {
+	p := &past{T: t, wrong: map[string]bool{a + "@4": true, a + "@3": true}}
+	for n := 1; n <= 5; n++ {
+		p.backup(a, n)
+	}
+	p.d.Covered, p.d.Before, p.d.Times = 1, day(1.5), []time.Time{day(1.5)}
+	p.fail = func(_ *past, id string) error {
+		if id == a+"@5" {
+			return engine.ErrCorrupt
+		}
+		return nil
+	}
+	if r := p.run(); len(r) != 1 || r[0].OK || r[0].Snapshot != a+"@2" || !r[0].same {
+		t.Errorf("%+v\n%v", r, p.restores)
+	}
+}
+
+// 사본이 몇 개든, 뒤의 몇 개가 못 쓰게 됐든, 거짓 흔적이 있든, 쓸 수 있는 가장 새것을 찾는다.
+func TestEveryRottenTail(t *testing.T) {
+	for _, mark := range []bool{true, false} {
+		for _, decoy := range []bool{false, true} {
+			for n := 2; n <= 14; n++ {
+				for rot := 1; rot < n && rot <= 9; rot++ {
+					p := &past{T: t}
+					for i := 1; i <= n; i++ {
+						p.backup(a, i)
+					}
+					if !mark {
+						p.marks = nil
+					}
+					bad := map[string]bool{}
+					for i := n - rot + 1; i <= n; i++ {
+						bad[fmt.Sprintf("%s@%d", a, i)] = true
+					}
+					if decoy {
+						p.d.Covered, p.d.Before, p.d.Times = 1, day(1.5), []time.Time{day(1.5)}
+						bad[a+"@1"] = n-rot > 1
+					}
+					p.fail = func(_ *past, id string) error {
+						if bad[id] {
+							return engine.ErrCorrupt
+						}
+						return nil
+					}
+					if r := p.run(); len(r) != 1 || r[0].OK || r[0].Snapshot != fmt.Sprintf("%s@%d", a, n-rot) {
+						t.Errorf("표시 %v 거짓 흔적 %v, %d개 가운데 뒤의 %d개: %s %s\n%v", mark, decoy, n, rot, r[0].Snapshot, r[0].Text, p.restores)
+					}
+				}
+			}
+		}
+	}
+}
+
+// 다 받은 더 새것은 어느 차례에 받았든 지우지 않는다.
+func TestCompleteNewerIsKeptInAnyOrder(t *testing.T) {
+	p := &past{T: t}
+	for n := 1; n <= 3; n++ {
+		p.backup(a, n)
+	}
+	p.d.Covered, p.d.Before, p.d.Times = 1, day(1.5), []time.Time{day(1.5)}
+	p.fail = func(_ *past, id string) error {
+		if id == a+"@3" || id == a+"@2-truth" {
+			return engine.ErrCorrupt
+		}
+		return nil
+	}
+	r := p.run()
+	if len(r) != 1 || r[0].OK || r[0].Snapshot != a+"@1" || !strings.Contains(strings.Join(r[0].Notes, " "), "더 새 사본") {
+		t.Fatalf("%+v", r)
+	}
+	if b, _ := filepath.Glob(filepath.Join(filepath.Dir(r[0].Path), "*", "자료")); len(b) != 2 {
+		t.Errorf("%v", b)
+	}
+}
+
+// 줄이 끊긴 것을 저장소 탓으로 하지 않고, 끝없이 기다리지도 않는다.
+func TestNetworkCutDuringTheWalk(t *testing.T) {
+	defer func(d time.Duration) { pause = d }(pause)
+	pause = time.Millisecond
+	p := &past{T: t}
+	for n := 1; n <= 50; n++ {
+		p.backup(a, n)
+	}
+	p.events = append(p.events, event{at: day(50.5), harm: []string{a + "@50"}})
+	p.cut = func(at time.Time) error {
+		if !at.IsZero() {
+			return engine.ErrUnreachable
+		}
+		return nil
+	}
+	r := p.run()
+	if len(r) != 1 || r[0].OK || !strings.Contains(strings.Join(r[0].Notes, " "), "닿지 않아") || p.opens > 12 {
+		t.Errorf("연 횟수 %d\n%+v", p.opens, r)
+	}
+}
+
+// 도중에 멈춰도, 끝까지 했으면 안 됐을 "같음"을 내지 않는다.
+func TestCancelDoesNotSkipTheLastCheck(t *testing.T) {
+	p := &past{T: t, doubt: "표시를 다 못 봤습니다"}
+	p.backup(a, 1)
+	p.backup(b, 1)
+	p.events = append(p.events, event{at: day(1.5), harm: []string{b + "@1"}})
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	p.ctx = ctx
+	n := 0
+	p.fail = func(_ *past, id string) error {
+		if n++; id == b+"@1" {
+			stop()
+		}
+		return nil
+	}
+	r := p.run()
+	if len(r) == 0 {
+		t.Fatal("결과가 없다")
+	}
+	for _, x := range r {
+		if x.OK {
+			t.Errorf("%+v", x)
+		}
+	}
+}
+
+// 하나뿐인 사본의 기록표를 못 읽을 때 같은 것을 두 번 받지 않는다.
+func TestOnlyCopyIsFetchedOnce(t *testing.T) {
+	p := &past{T: t}
+	p.backup(a, 1)
+	p.events[0].harm = []string{a + "@1-truth"}
+	if r := p.run(); len(r) != 1 || r[0].OK || r[0].Path == "" || len(p.restores) != 1 {
+		t.Errorf("%+v\n%v", r, p.restores)
+	}
+}
+
+// DB는 전체 사본이 멀쩡해도 변경 기록만 지워질 수 있어 앞선 때를 들춰 본다. 그때를 열지 못했으면 다 봤다고 하지 않는다.
+func TestUnseenPastIsDoubt(t *testing.T) {
+	p := &past{T: t}
+	tags := func(kind string, n int, at time.Time) map[string]string {
+		return map[string]string{"item": b, "kind": kind, "system": "s", "line": "l", "from": fmt.Sprintf("%024X", 0), "end": fmt.Sprintf("%016X", n), "at": fmt.Sprint(at.UnixMilli())}
+	}
+	p.events = append(p.events, event{at: day(1), add: []engine.Snapshot{{ID: "base", Start: day(1), Tags: tags("base", 1, day(1))}, {ID: "base-truth", Start: day(1), Tags: map[string]string{"for": "base"}}}})
+	for n := 2; n < 50; n++ {
+		at := day(1 + float64(n)/288)
+		p.events = append(p.events, event{at: at, add: []engine.Snapshot{{ID: fmt.Sprint("log", n), Start: at, Tags: tags("log", n, at)}}})
+	}
+	q := func() *search {
+		s := &search{o: Options{Engine: p, Say: func(string) {}}, times: []time.Time{{}}, views: map[int64]*view{}, fine: map[int]bool{}, blind: map[string]bool{}}
+		for _, e := range slices.Backward(p.events) {
+			s.times = append(s.times, e.at)
+		}
+		return s
+	}
+	s := q()
+	if pick, err := s.choose(t.Context()); err != nil || pick[b] != 0 || s.blind[b] {
+		t.Errorf("멀쩡한데: %v %v %v", pick, s.blind, err)
+	}
+	p.cut = func(at time.Time) error {
+		if !at.IsZero() {
+			return engine.ErrCorrupt
+		}
+		return nil
+	}
+	s = q()
+	if _, err := s.choose(t.Context()); err != nil || !s.blind[b] {
+		t.Errorf("%v %v", s.blind, err)
 	}
 }

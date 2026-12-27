@@ -207,3 +207,24 @@ func TestFarSpecIsChecked(t *testing.T) {
 		}
 	}
 }
+
+// 보관하는 곳을 옮기면 다른 장소에는 새 사본이 못 간다. 그것을 말하고, 옛 사본은 그대로 두고, 초록이라고 하지 않는다.
+func TestMoveTellsAboutTheFarPlace(t *testing.T) {
+	w := newWorld(t)
+	srv := s3test.New(t, 30, farPrefix)
+	w.ok(w.a.Backup(w.item))
+	id, _ := w.far(srv, true)
+	w.ok(w.a.Copy(id))
+	_, note, err := w.a.MoveOffice(ctx, filepath.Join(filepath.Dir(w.dst), "새 디스크"))
+	must(t, err)
+	if !strings.Contains(note, "앞이름") {
+		t.Errorf("말하지 않았다: %q", note)
+	}
+	w.ok(w.a.Backup(w.item))
+	if j := w.wait(w.a.Copy(id)); !strings.Contains(j.Error+j.Detail, "서로 다릅니다") {
+		t.Errorf("섞었거나 까닭을 모른다: %+v", j)
+	}
+	if c := w.farCell(); c.State == core.Proven {
+		t.Errorf("%+v", c)
+	}
+}

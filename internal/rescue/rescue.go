@@ -58,8 +58,10 @@ type Result struct {
 	taken time.Time // 이 사본을 뜬 때
 	nth   string
 	rank  int
-	again bool // 저장소가 다친 것이라, 다른 때의 모습으로 열면 될 수도 있다
-	loose bool // 자료는 다 받았지만 원본 기록표를 못 읽었다
+	again bool  // 저장소가 다친 것이라, 다른 때의 모습으로 열면 될 수도 있다
+	loose bool  // 자료는 다 받았지만 원본 기록표를 못 읽었다
+	same  bool  // 원본의 기록과 견줬고 다른 것이 없었다
+	lost  error // 기록표를 못 읽은 까닭
 	err   error
 	seen  time.Time // 이것을 되살린 모습에서 보이던 가장 새 자료의 때
 }
@@ -149,7 +151,9 @@ func run(ctx context.Context, o Options, p *search, into engine.EmptyDir) (out [
 			_, done := from[id]
 			return !done && (!ok || k == i)
 		})
-		if ctx.Err() != nil {
+		if ctx.Err() != nil { // 멈춰도, 여기까지의 결과는 끝까지 한 것과 같은 잣대로 말한다
+			out = append(out, l...)
+			p.finish(out)
 			return out, ctx.Err()
 		}
 		if err != nil {
@@ -174,34 +178,36 @@ func run(ctx context.Context, o Options, p *search, into engine.EmptyDir) (out [
 			continue
 		}
 		o.Say(out[k].Name + ": 되살아나지 않아 저장소의 앞선 모습을 찾습니다")
-		// 셋 가운데 가장 나은 것 하나를 남긴다: 견줘서 맞은 것이나 견준 것 > 다 받았지만 기록표가 없어 못 견준 것 > 받다 만 것.
-		// 다 받은 더 새것은, 견준 옛것을 찾아도 지우지 않고 어디 있는지 말한다
+		// 가장 나은 것 하나를 남긴다. 더 나은 것이 생겼을 때만 앞의 것을 지운다
 		rank := func(r Result) int {
 			switch {
 			case r.Path == "":
 				return 0
-			case r.err != nil:
+			case r.err != nil: // 받다 만 것
 				return 1
-			case r.loose:
-				return 2
+			case r.same:
+				return 4
+			case r.loose: // 다 받았지만 못 견준 것
+				return 3
 			}
-			return 3
+			return 2 // 견줬더니 다른 것
 		}
-		var spare []Result
+		var spare *Result // 다 받은 더 새것은, 견줘서 맞은 옛것을 찾아도 지우지 않고 어디 있는지 말한다
 		keep := func(r Result) {
-			old := out[k]
-			switch a, b := rank(r), rank(old); {
-			case a <= b && a < 3:
-				drop(r)
-			case b == 2 && a == 3 && old.Snapshot != r.Snapshot:
-				spare = append(spare, old)
-				out[k] = r
-			default:
-				drop(old)
-				out[k] = r
+			win, lose := out[k], r
+			if a, b := rank(r), rank(win); a > b || a == b && r.taken.After(win.taken) {
+				win, lose = r, win
 			}
+			if out[k] = win; rank(lose) == 3 && lose.taken.After(win.taken) && (spare == nil || lose.taken.After(spare.taken)) {
+				if spare != nil {
+					drop(*spare)
+				}
+				spare = &lose
+				return
+			}
+			drop(lose)
 		}
-		p.retry(ctx, id, from[id], func(i int) tried {
+		short := p.retry(ctx, id, from[id], func() bool { return rank(out[k]) >= 3 }, func(i int) tried {
 			run := func() (r Result, ok bool) {
 				l, _ := look(i, func(x string) bool { return x == id })
 				if len(l) == 1 {
@@ -219,25 +225,32 @@ func run(ctx context.Context, o Options, p *search, into engine.EmptyDir) (out [
 			switch {
 			case !ok:
 				return broken
-			case r.again:
-				keep(r)
-				return broken
-			case r.err != nil:
+			case r.err != nil && !r.again:
 				drop(r)
 				out[k].Notes = append(out[k].Notes, "다른 때의 모습으로도 해 봤지만 여기에서 막혔습니다: "+r.err.Error())
 				return stuck
 			}
 			keep(r)
-			return back
+			switch {
+			case r.same:
+				return back
+			case errors.Is(r.lost, engine.ErrFull) || errors.Is(r.lost, engine.ErrUnreachable):
+				return stuck
+			}
+			return broken
 		})
-		for _, r := range spare {
-			out[k].Notes = append(out[k].Notes, fmt.Sprintf("더 새 사본(%s)도 되살렸지만 원본 기록표가 없어 맞는지 확인하지 못했습니다: %s", core.Stamp(r.taken), r.Path))
+		if spare != nil {
+			out[k].Notes = append(out[k].Notes, fmt.Sprintf("더 새 사본(%s)도 되살렸지만 원본 기록표가 없어 맞는지 확인하지 못했습니다: %s", core.Stamp(spare.taken), spare.Path))
 		}
 		if ctx.Err() != nil {
+			p.finish(out)
 			return out, ctx.Err()
 		}
-		if out[k].again {
-			out[k].Notes = append(out[k].Notes, "저장소의 앞선 모습에서도 되살리지 못했습니다. 더 앞의 시각을 알면 --before로 적어 보세요")
+		if short == "" && !out[k].same {
+			short = "저장소의 앞선 모습에서도 원본과 같은 것을 찾지 못했습니다. 멀쩡하던 때를 알면 --before로 적어 보세요"
+		}
+		if short != "" {
+			out[k].Notes = append(out[k].Notes, short)
 		}
 	}
 	if len(out) == 0 {
@@ -276,8 +289,12 @@ func run(ctx context.Context, o Options, p *search, into engine.EmptyDir) (out [
 func (p *search) finish(out []Result) {
 	for i := range out {
 		r := &out[i]
-		if p.doubt != "" {
-			if r.Notes = append(r.Notes, p.doubt); r.OK {
+		doubt := p.doubt
+		if doubt == "" && p.blind[r.Item] {
+			doubt = "더 새 자료가 있었는지는 다 보지 못했습니다: 저장소의 지난 모습 가운데 열지 못한 것이 있습니다"
+		}
+		if doubt != "" {
+			if r.Notes = append(r.Notes, doubt); r.OK {
 				r.OK, r.Text = false, r.Text+". 그러나 더 새 자료가 있었는지는 알 수 없습니다"
 			}
 			continue
@@ -291,7 +308,7 @@ func (p *search) finish(out []Result) {
 		// 이번에 연 모습 어디에든 더 새 자료가 보였으면, 되살린 것이 멀쩡해도 다 살린 것이 아니다
 		var t time.Time
 		for _, v := range p.views {
-			if n := v.newest[r.Item]; n.After(r.seen.Add(slack)) && n.After(t) {
+			if n := v.any[r.Item]; n.After(r.seen.Add(slack)) && n.After(t) {
 				t = n
 			}
 		}
@@ -321,6 +338,9 @@ func pass(ctx context.Context, x engine.Session, all []engine.Snapshot, n int, o
 		if than.ID == "" {
 			return true
 		}
+		if x, y := sound(all, truth, s, o.At), sound(all, truth, than, o.At); x != y {
+			return x
+		}
 		if x, y := truth[s.ID] != "", truth[than.ID] != ""; x != y {
 			return x
 		}
@@ -344,7 +364,10 @@ func pass(ctx context.Context, x engine.Session, all []engine.Snapshot, n int, o
 		id := s.Tags["item"]
 		if s.Start.After(last[id].Start) {
 			why := "끝까지 저장되지 않아"
-			if truth[s.ID] != "" {
+			switch {
+			case truth[s.ID] != "" && !sound(all, truth, s, o.At):
+				why = "이어지는 변경 기록이 없어"
+			case truth[s.ID] != "":
 				why = "지금보다 뒤의 시각이 적혀 있어"
 			}
 			passed[id] = append(passed[id], fmt.Sprintf("더 새 사본(%s)은 %s 쓰지 않았습니다", core.Stamp(s.Start), why))
@@ -417,8 +440,8 @@ func pass(ctx context.Context, x engine.Session, all []engine.Snapshot, n int, o
 			r.OK, r.Text, r.again = false, "되살리지 못했습니다: "+err.Error(), errors.Is(err, engine.ErrCorrupt)
 			r.err = err
 		}
-		if errors.Is(lost[id], engine.ErrCorrupt) && (r.err == nil || errors.Is(r.err, engine.ErrCorrupt)) { // 원본 기록표를 못 읽는 것도 다친 것이다
-			r.again, r.loose = true, r.err == nil
+		if errors.Is(r.lost, engine.ErrCorrupt) && r.err == nil { // 원본 기록표를 못 읽는 것도 다친 것이다
+			r.again = true
 		}
 		for _, p := range passed[id] {
 			r.OK, r.Text = false, r.Text+". "+p
@@ -460,6 +483,9 @@ func one(ctx context.Context, x engine.Session, into, notes string, lost error, 
 		if t, lost = manifest.Read(filepath.Join(notes, r.Item, drill.ManifestName)); lost == nil && t.Head.Item != r.Item {
 			lost = errors.New("다른 항목의 기록표입니다")
 		}
+		if lost != nil {
+			lost = engine.Detail(engine.ErrCorrupt, lost.Error())
+		}
 	}
 	if lost == nil {
 		r.AsOf = t.Head.AsOf
@@ -470,7 +496,7 @@ func one(ctx context.Context, x engine.Session, into, notes string, lost error, 
 		return err
 	}
 	r.Fetch = time.Since(t0).Seconds()
-	if lost != nil { // 재해가 난 날에 기록표가 깨졌다고 자료까지 못 받으면 안 된다
+	if r.lost, r.loose = lost, lost != nil; lost != nil { // 재해가 난 날에 기록표가 깨졌다고 자료까지 못 받으면 안 된다
 		r.Text = "되살렸지만 원본 기록표를 읽지 못해 내용이 맞는지 확인하지 못했습니다: " + strings.SplitN(lost.Error(), "\n", 2)[0]
 		return nil
 	}
@@ -485,6 +511,7 @@ func one(ctx context.Context, x engine.Session, into, notes string, lost error, 
 	}
 	r.Compare = time.Since(t1).Seconds()
 	r.OK, r.Text = core.FilesText(r.Files, r.Missing, t.Head.Scope)
+	r.same = r.OK || r.Files.Mismatch == 0 && r.Files.Missing == 0 && len(r.Missing) == 0
 	return nil
 }
 
@@ -517,6 +544,9 @@ func db(ctx context.Context, x engine.Session, into string, all []engine.Snapsho
 	}
 	r.AsOf, r.Start = q.AsOf, q.HowToStart()
 	r.OK, r.Text = q.Said(o.At)
+	clean := q.DB.Mismatch == 0 && q.DB.SchemaEqual && q.DB.IndexCheck != "failed" && len(q.Missing) == 0
+	r.same = r.OK || clean && q.DB.Tables > q.DB.Skipped
+	r.loose = clean && !r.same
 	return nil
 }
 
