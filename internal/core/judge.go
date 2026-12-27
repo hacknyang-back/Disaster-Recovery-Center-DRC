@@ -105,6 +105,8 @@ type Verdict struct {
 const (
 	paperDays     = 92
 	lockFloorDays = 7
+	LockAtLeast   = 20              // 새로 올린 것에 저절로 붙는 잠금은 적어도 이만큼이어야 한다. 잠금 지기는 하루에 한 번 돈다
+	fitDays       = 60              // 달마다 하는 검사가 이만큼 안 되면 믿지 않는다
 	strikes       = 3               // 끊김과 닿지 않음은 연속 세 번이면 빨강
 	minAllowance  = 5 * time.Minute // 제때 돌았나를 볼 때의 가장 작은 여유
 	futureSlack   = 5 * time.Minute
@@ -119,7 +121,7 @@ func Judge(t Target, evs []Evidence, now time.Time) Verdict {
 		if s.Place == PlaceFar {
 			v.Locks[s.ID] = b.lock(s)
 			if b.tampered(s.ID).After(time.Time{}) {
-				v.Alarms = append(v.Alarms, Reason{Fail, "tampered", "누가 다른 장소의 사본을 숨기거나 덮으려 했습니다. 열쇠를 바꾸세요", nil})
+				v.Alarms = append(v.Alarms, Reason{Fail, "tampered", "누가 다른 장소의 사본을 숨기거나 덮거나 지우려 했습니다. 열쇠를 바꾸세요", nil})
 			}
 		}
 	}
@@ -976,7 +978,14 @@ func RTOAxis(g Goal, took time.Duration) Axis {
 }
 
 func (b *book) lock(s Store) Axis {
-	fit, floor := b.lastCheck("store_fit", s.ID), b.lastCheck("lock_floor", s.ID)
+	var fit, floor *Check // 자리가 다른 확인은 쓰지 않는다
+	for i := range b.checks {
+		if c := &b.checks[i]; c.Store == s.ID && c.Where == s.Where() && c.What == "store_fit" {
+			fit = c
+		} else if c.Store == s.ID && c.Where == s.Where() && c.What == "lock_floor" {
+			floor = c
+		}
+	}
 	switch {
 	case fit == nil && floor == nil:
 		return Axis{"unknown", "잠금을 확인하지 않았습니다", "보관하는 곳을 검사하세요"}
@@ -984,40 +993,62 @@ func (b *book) lock(s Store) Axis {
 		return Axis{"none", "잠기지 않은 저장소입니다. 저장소 열쇠를 빼앗기면 사본도 지워집니다", "잠금을 켠 저장소를 쓰세요"}
 	case fit == nil || (fit.Value.Lock != "direct" && fit.Value.Lock != "indirect"):
 		return Axis{"unknown", "지울 수 없는지 확인하지 못했습니다", "보관하는 곳을 다시 검사하세요"}
+	case fit.Value.Days < LockAtLeast:
+		return Axis{"bad", fmt.Sprintf("올릴 때 저절로 붙는 잠금이 %d일뿐입니다", fit.Value.Days), "저장소의 기본 잠금을 30일로 바꾸세요"}
+	case b.now.Sub(fit.At) > fitDays*24*time.Hour:
+		return Axis{"unknown", fmt.Sprintf("지울 수 없는지 확인한 지 %d일 됐습니다", int(b.now.Sub(fit.At).Hours()/24)), "보관하는 곳을 다시 검사하세요"}
 	}
-	how := "잠근 시험 파일을 지워 봤고 거절됐습니다"
+	how := Day(fit.At) + "에 잠근 시험 파일을 지워 봤고 거절됐습니다"
 	if fit.Value.Lock == "indirect" {
-		how = "간접 확인: 잠금 상태와 끝나는 날을 읽었습니다"
+		how = "간접 확인: " + Day(fit.At) + "에 잠금 상태와 끝나는 날을 읽었습니다"
 	}
-	var good *Check // 사흘 동안 성공하지 못하면 믿지 않는다
-	for i := len(b.checks) - 1; i >= 0; i-- {
-		if c := &b.checks[i]; c.What == "lock_floor" && c.Store == s.ID && c.Value.OK {
-			good = c
-			break
-		}
-	}
-	if good == nil || b.now.Sub(good.At) > 72*time.Hour {
+	// 확인이 돌지 못한 것은 사흘까지 봐준다. 돌았는데 안 좋았던 것은 바로 말한다
+	if floor == nil || b.now.Sub(floor.At) > 72*time.Hour {
 		return Axis{"bad", "잠금 늘리기가 사흘 넘게 되지 않았습니다. " + how, "보관하는 곳을 확인하세요"}
 	}
-	if good.Value.Unlocked > 0 {
-		return Axis{"bad", fmt.Sprintf("잠기지 않은 조각이 %d개 있습니다", good.Value.Unlocked), "잠금 늘리기를 다시 하세요"}
+	v := floor.Value
+	if v.Objects == 0 {
+		return Axis{"bad", "다른 장소에 조각이 하나도 없습니다", "보관하는 곳을 확인하세요"}
 	}
-	left := good.Value.Floor.Sub(b.now)
-	if good.Value.Floor.IsZero() || left <= lockFloorDays*24*time.Hour {
+	if v.Unlocked > 0 {
+		return Axis{"bad", fmt.Sprintf("잠기지 않은 조각이 %d개 있습니다", v.Unlocked), "잠금 늘리기를 다시 하세요"}
+	}
+	if v.Unextended > 0 || !v.OK {
+		return Axis{"bad", fmt.Sprintf("잠금을 늘리지 못한 조각이 %d개 있습니다", v.Unextended), "잠금 늘리기를 다시 하세요"}
+	}
+	left := v.Floor.Sub(b.now)
+	if v.Floor.IsZero() || left <= lockFloorDays*24*time.Hour {
 		return Axis{"bad", fmt.Sprintf("가장 먼저 풀리는 잠금이 %s 남았습니다", Span(max(left, 0))), "잠금 늘리기를 하세요"}
 	}
-	return Axis{"ok", fmt.Sprintf("가장 먼저 풀리는 잠금까지 %d일. %s", int(left.Hours()/24), how), ""}
+	return Axis{"ok", fmt.Sprintf("가장 먼저 풀리는 잠금까지 %d일. %s", int(min(left, time.Duration(fit.Value.Days)*24*time.Hour).Hours()/24), how), ""}
 }
 
-// tampered 는 누가 다른 장소의 조각을 숨기거나 덮은 것을 처음 안 시각이다. 사람이 확인해도 사실은 사라지지 않으므로, 그 뒤에 되살려 봐야 풀린다.
+// tampered 는 누가 다른 장소의 조각을 숨기거나 덮거나, 사본을 지우거나, 열리지 않게 한 것을 마지막으로 안 시각이다.
+// 사람이 확인해도 사실은 사라지지 않으므로, 그 뒤에 되살려 봐야 풀린다. 개수가 아니라 때를 본다. 같은 조각을 또 덮으면 개수는 그대로다.
 func (b *book) tampered(store string) (at time.Time) {
-	hidden, second := 0, 0
+	var touched time.Time
+	gone, shut := map[string]bool{}, false
 	for _, c := range b.checks {
-		if c.What == "lock_floor" && c.Store == store && (c.Value.Hidden > hidden || c.Value.Second > second) {
-			hidden, second, at = c.Value.Hidden, c.Value.Second, c.At
+		if c.What != "lock_floor" || c.Store != store {
+			continue
+		}
+		fresh := c.Value.Touched.After(touched) || c.Value.Shut != "" && !shut
+		for _, id := range c.Value.Gone {
+			fresh = fresh || !gone[id]
+			gone[id] = true
+		}
+		if shut = c.Value.Shut != ""; fresh {
+			touched, at = later(touched, c.Value.Touched), c.At
 		}
 	}
 	return
+}
+
+func later(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
 }
 
 func (b *book) paper() Axis {

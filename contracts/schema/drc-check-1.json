@@ -45,6 +45,9 @@
     "confirmed": {
      "type": "boolean"
     },
+    "days": {
+     "type": "integer"
+    },
     "engine_only": {
      "type": "boolean"
     },
@@ -139,8 +142,15 @@
     "second": {
      "type": "integer"
     },
+    "shut": {
+     "type": "string"
+    },
     "skew_sec": {
      "type": "integer"
+    },
+    "touched": {
+     "format": "date-time",
+     "type": "string"
     },
     "unextended": {
      "type": "integer"
@@ -170,6 +180,9 @@
     "present",
     "ledger"
    ],
+   "type": "string"
+  },
+  "where": {
    "type": "string"
   }
  },

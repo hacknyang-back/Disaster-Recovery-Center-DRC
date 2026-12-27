@@ -51,7 +51,7 @@ func Check(ctx context.Context, r engine.Repo, k Keys) (v core.CheckValue, err e
 		return
 	}
 	add("올리고 읽기", string(b) == first, "")
-	if v.SkewSec = int64(up.Skew.Seconds()); abs(v.SkewSec) > 300 {
+	if v.SkewSec = int64(up.Skew().Seconds()); abs(v.SkewSec) > 300 {
 		add("시계", false, fmt.Sprintf("저장소와 %d초 다릅니다", v.SkewSec))
 	} else {
 		add("시계", true, "")
@@ -73,6 +73,7 @@ func Check(ctx context.Context, r engine.Repo, k Keys) (v core.CheckValue, err e
 		return
 	}
 	add("지난 판을 남기기", g.Versioning, "")
+	v.Days = g.Days
 	lockOK := g.Lock && g.Mode == "COMPLIANCE" && g.Days > 0
 	switch {
 	case !g.Lock:
@@ -81,6 +82,8 @@ func Check(ctx context.Context, r engine.Repo, k Keys) (v core.CheckValue, err e
 		add("잠금", false, "관리자가 풀 수 있는 방식(거버넌스)입니다. 규정 준수(COMPLIANCE)로 바꾸세요")
 	case !lockOK:
 		add("잠금", false, "저절로 붙는 잠금 기간이 없습니다. 올린 것이 잠기지 않습니다")
+	case g.Days < core.LockAtLeast:
+		add("잠금", false, fmt.Sprintf("저절로 붙는 잠금이 %d일뿐입니다. 30일로 바꾸세요", g.Days))
 	default:
 		add("잠금", true, fmt.Sprintf("규정 준수, %d일", g.Days))
 	}
@@ -89,7 +92,7 @@ func Check(ctx context.Context, r engine.Repo, k Keys) (v core.CheckValue, err e
 		return v, nil
 	}
 
-	at0 := up.Skew // 잠금은 저장소의 시계로 돈다. 이 컴퓨터의 시계로 견주지 않는다
+	at0 := up.Skew() // 잠금은 저장소의 시계로 돈다. 이 컴퓨터의 시계로 견주지 않는다
 	store := func() time.Time { return time.Now().Add(at0) }
 
 	// 4. 올린 것에 잠금이 정말 붙었나
@@ -136,6 +139,26 @@ func Check(ctx context.Context, r engine.Repo, k Keys) (v core.CheckValue, err e
 			return v, nil
 		default:
 			unsure(x.name+"로 지울 수 없음", "확인하지 못함")
+		}
+	}
+	// 읽기 열쇠는 종이에 적힌다. 읽는 것 말고 할 수 있는 일이 있으면 안 된다. 숨기기(판을 적지 않은 지우기)도 매일 쓰는 열쇠로는 안 돼야 한다
+	for _, x := range []struct {
+		name string
+		do   func() error
+	}{
+		{"읽기 열쇠로 올릴 수 없음", func() error { return rd.Put(ctx, id+"c", strings.NewReader("noah")) }},
+		{"잠금 지기 열쇠로 올릴 수 없음", func() error { return lk.Put(ctx, id+"d", strings.NewReader("noah")) }},
+		{"올리는 열쇠로 숨길 수 없음", func() error { return up.Delete(ctx, id+"a", "") }},
+		{"읽기 열쇠로 숨길 수 없음", func() error { return rd.Delete(ctx, id+"a", "") }},
+		{"잠금 지기 열쇠로 숨길 수 없음", func() error { return lk.Delete(ctx, id+"a", "") }},
+	} {
+		switch e := x.do(); {
+		case errors.Is(e, ErrDenied):
+			add(x.name, true, "")
+		case e == nil:
+			add(x.name, false, "됐습니다. 이 열쇠의 권한을 줄이세요")
+		default:
+			unsure(x.name, "확인하지 못함")
 		}
 	}
 	switch e := lk.Extend(ctx, id+"a", ver, store().Add(24*time.Hour)); {

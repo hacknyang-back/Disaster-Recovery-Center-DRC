@@ -56,8 +56,14 @@ func scan(ctx context.Context, root *os.Root) (out []blob, err error) {
 				return err
 			}
 			name, ok := strings.CutSuffix(strings.ReplaceAll(p, "/", ""), suffix)
-			if d.IsDir() || !ok { // 쓰는 중인 임시 파일은 이름이 다르다
+			if d.IsDir() {
 				return nil
+			}
+			if !ok {
+				if strings.Contains(d.Name(), suffix+".tmp.") { // 엔진이 쓰는 중이다
+					return nil
+				}
+				return engine.Detail(engine.ErrSource, "모르는 파일: "+p) // 랜섬웨어는 이름을 바꾼다. 조각이 사라진 것을 모르고 "다 보냈다"고 하지 않는다
 			}
 			i, err := d.Info()
 			if errors.Is(err, fs.ErrNotExist) {
@@ -85,10 +91,13 @@ type stat struct {
 }
 
 // same 은 지난번에 본 조각이 그대로인지 본다. 랜섬웨어가 사무실 저장소를 망가뜨린 뒤 복사가 돌면 다른 장소까지 망가진다.
-// 파일이 없으면 처음이다. 읽을 수 없으면 처음인 척하지 않는다.
-func same(file string, now []blob) error {
+// first는 다른 장소에 아직 한 벌이 다 올라가지 않았다는 뜻이다. 그때만 목록이 없어도 된다. 목록을 지우면 막는 것이 풀려서는 안 된다.
+func same(file string, now []blob, first bool) error {
+	if file == "" {
+		return nil
+	}
 	b, err := os.ReadFile(file)
-	if errors.Is(err, fs.ErrNotExist) || file == "" {
+	if errors.Is(err, fs.ErrNotExist) && first {
 		return nil
 	}
 	old := map[string]stat{}
@@ -96,7 +105,7 @@ func same(file string, now []blob) error {
 		err = json.Unmarshal(b, &old)
 	}
 	if err != nil {
-		return fmt.Errorf("지난 복사 때 본 조각의 목록을 읽지 못했습니다: %w", err)
+		return fmt.Errorf("지난 복사 때 본 조각의 목록을 읽지 못했습니다. 저장소가 멀쩡하면 다른 장소를 다시 정하세요: %w", err)
 	}
 	var bad []string
 	for _, b := range now {
@@ -176,7 +185,15 @@ func (x *session) CopyTo(ctx context.Context, dst engine.Repo, sec engine.Secret
 	if err != nil {
 		return
 	}
-	if err = same(lim.Seen, all); err != nil {
+	_, full := there[heads[0]]
+	check := func() error { // 본 것은 올리기 전에 적어 둔다. 첫 복사가 며칠 걸려도 그사이에 바뀐 것을 안다
+		if err := same(lim.Seen, all, !full); err != nil {
+			return err
+		}
+		full = true
+		return remember(lim.Seen, all)
+	}
+	if err = check(); err != nil {
 		return
 	}
 	urgent := func() [][2]time.Time {
@@ -263,7 +280,7 @@ func (x *session) CopyTo(ctx context.Context, dst engine.Repo, sec engine.Secret
 		cut := false
 		if err == nil {
 			data, index = split(rest)
-			more := func() bool { return len(urgent()) > len(n) }
+			more := func() bool { l := urgent(); return len(l) > 0 && (len(n) == 0 || l[len(l)-1][0].After(n[len(n)-1][0])) } // 개수로 견주면 목록이 꽉 찬 뒤로는 새것을 모른다
 			if cut, err = send(data, more); err == nil && !cut {
 				cut, err = send(index, nil)
 			}
@@ -281,7 +298,7 @@ func (x *session) CopyTo(ctx context.Context, dst engine.Repo, sec engine.Secret
 		if all, err = scan(ctx, root); err != nil {
 			return
 		}
-		if err = same(lim.Seen, all); err != nil {
+		if err = check(); err != nil {
 			return
 		}
 	}
@@ -293,7 +310,7 @@ func (x *session) CopyTo(ctx context.Context, dst engine.Repo, sec engine.Secret
 			st.Blobs++
 		}
 	}
-	return st, remember(lim.Seen, all)
+	return st, nil
 }
 
 // pickFirst 는 정해 준 때 안에서 시작하고 끝난 엔진의 일을 골라낸다. 그때 함께 돌던 큰 백업은 앞뒤로 삐져나오므로 들어가지 않는다.

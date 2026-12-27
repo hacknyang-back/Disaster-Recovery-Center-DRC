@@ -19,7 +19,6 @@ import (
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/engine"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/manifest"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/paper"
-	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/s3"
 )
 
 type Options struct {
@@ -53,6 +52,10 @@ type Result struct {
 	Replay   float64          `json:"replay,omitempty"` // DB를 켜고 변경 기록을 다시 돌린 시간
 	Start    string           `json:"start,omitempty"`  // DB를 켜는 명령
 	Notes    []string         `json:"notes,omitempty"`
+
+	taken time.Time // 이 사본을 뜬 때
+	nth   string
+	again bool // 다른 때의 모습으로 열면 될 수도 있다
 }
 
 // Run 은 항목을 순위대로 하나씩 되살리고 견준다. 하나가 안 돼도 나머지를 계속한다.
@@ -65,24 +68,69 @@ func Run(ctx context.Context, o Options) (out []Result, err error) {
 		return nil, err
 	}
 	o.Say("종이에 적힌 곳을 엽니다")
-	opened, past := time.Time{}, ""
-	if repo := o.Paper.Store.Repo(); repo.S3() {
-		if opened, past, err = when(ctx, repo, o); err != nil {
-			return nil, err
-		}
-	}
-	x, err := o.Engine.Open(ctx, o.Paper.Store.Repo(), o.Paper.Secrets(), engine.OpenOpts{ReadOnly: true, At: opened})
-	if err != nil {
-		if past != "" {
-			err = fmt.Errorf("%w\n%s. --before로 다른 시각을 적어 보세요", err, past)
-		}
-		return nil, err
-	}
-	defer x.Close()
-	all, err := x.List(ctx)
+	p, err := plan(ctx, o)
 	if err != nil {
 		return nil, err
 	}
+	defer p.close()
+	at := map[string]int{}
+	for i, m := range p.moments { // 처음 고른 모습에서 안 된 것만 다음 모습에서 다시 해 본다
+		if i > 0 && !slices.ContainsFunc(out, func(r Result) bool { return r.again }) {
+			break
+		}
+		x, all, err := p.open(ctx, m.at)
+		var l []Result
+		if err == nil {
+			if i > 0 {
+				o.Say("되살리지 못한 것이 있어 " + core.Stamp(m.at) + "의 모습으로 다시 해 봅니다")
+			}
+			l, err = pass(ctx, x, all, i, o, into, func(id string) bool { k, ok := at[id]; return !ok || out[k].again })
+		}
+		if ctx.Err() != nil {
+			return out, ctx.Err()
+		}
+		if err != nil {
+			if last := i == len(p.moments)-1; last && len(out) == 0 {
+				if m.why != "" {
+					err = fmt.Errorf("%w\n%s. --before로 다른 시각을 적어 보세요", err, m.why)
+				}
+				return nil, err
+			}
+			continue
+		}
+		for _, r := range l {
+			if m.why != "" {
+				r.Notes = append(r.Notes, m.why)
+			}
+			k, ok := at[r.Item]
+			switch {
+			case !ok:
+				at[r.Item] = len(out)
+				out = append(out, r)
+			case !r.again || out[k].Path == "":
+				if out[k].Path != "" {
+					r.Notes = append(r.Notes, "먼저 해 본 모습에서는 되살아나지 않았습니다. 이 폴더는 지워도 됩니다: "+out[k].Path)
+				}
+				out[k] = r
+			}
+		}
+	}
+	for i := range out {
+		r := &out[i]
+		if p.blind != "" {
+			r.Notes = append(r.Notes, p.blind)
+		}
+		if w, ok := p.want[r.Item]; ok && r.OK && w.Snapshot != r.Snapshot && r.taken.Before(w.AsOf) { // 되살린 것끼리 같아도, 더 새 것이 있었으면 다 살린 것이 아니다
+			r.OK, r.Text = false, r.Text+fmt.Sprintf(". 그러나 더 새 사본(%s)이 다른 장소에 있었다고 적혀 있는데 찾지 못했습니다", core.Stamp(w.AsOf))
+		} else if w, ok := p.logs[r.Item]; ok && r.OK && r.AsOf.Before(w.AsOf.Add(-time.Second)) {
+			r.OK, r.Text = false, r.Text+fmt.Sprintf(". 그러나 %s까지의 변경 기록이 다른 장소에 있었다고 적혀 있는데 찾지 못했습니다", core.Stamp(w.AsOf))
+		}
+	}
+	return out, nil
+}
+
+// pass 는 저장소를 연 모습 하나에서 되살린다. n은 몇 번째 모습인가다.
+func pass(ctx context.Context, x engine.Session, all []engine.Snapshot, n int, o Options, into engine.EmptyDir, need func(id string) bool) (out []Result, err error) {
 	// 시계가 앞으로 갔을 때 뜬 사본은 언제나 가장 새 것처럼 보인다. 지금보다 뒤의 사본은 다른 것이 없을 때만 쓴다
 	limit := time.Now().Add(5 * time.Minute)
 	truth := drill.Truths(all)
@@ -126,7 +174,7 @@ func Run(ctx context.Context, o Options) (out []Result, err error) {
 	if len(last) == 0 {
 		return nil, errors.New("되살릴 사본이 없습니다")
 	}
-	notes := filepath.Join(into.Path(), "노아-기록")
+	notes := filepath.Join(into.Path(), "노아-기록"+nth(n))
 	if err := os.Mkdir(notes, 0o700); err != nil {
 		return nil, err
 	}
@@ -171,7 +219,10 @@ func Run(ctx context.Context, o Options) (out []Result, err error) {
 		return strings.Compare(a, b)
 	})
 	for _, id := range ids {
-		r := Result{Item: id, Name: id, Kind: "folder", Snapshot: last[id].ID, AsOf: last[id].Start}
+		if !need(id) {
+			continue
+		}
+		r := Result{Item: id, Name: id, Kind: "folder", Snapshot: last[id].ID, AsOf: last[id].Start, taken: last[id].Start, nth: nth(n)}
 		if it, ok := info[id]; ok {
 			r.Name = it.Label()
 		}
@@ -186,9 +237,7 @@ func Run(ctx context.Context, o Options) (out []Result, err error) {
 			}
 			r.OK, r.Text = false, "되살리지 못했습니다: "+err.Error()
 		}
-		if past != "" {
-			r.Notes = append(r.Notes, past)
-		}
+		r.again = !r.OK && (r.Kind == "folder" || o.Host.Plat != nil)
 		for _, p := range passed[id] {
 			r.OK, r.Text = false, r.Text+". "+p
 		}
@@ -200,36 +249,18 @@ func Run(ctx context.Context, o Options) (out []Result, err error) {
 		}
 	}
 	for _, it := range newest.Items { // 받은 것만 보여 주면 모두 살린 줄 안다
-		if _, ok := last[it.ID]; !ok && (o.Item == "" || o.Item == it.ID) {
-			out = append(out, Result{Item: it.ID, Name: it.Label(), Kind: it.Kind, Text: "사본이 없습니다. 되살리지 못했습니다"})
+		if _, ok := last[it.ID]; !ok && need(it.ID) && (o.Item == "" || o.Item == it.ID) {
+			out = append(out, Result{Item: it.ID, Name: it.Label(), Kind: it.Kind, Text: "사본이 없습니다. 되살리지 못했습니다", again: true})
 		}
 	}
 	return out, nil
 }
 
-// when 은 다른 장소를 어느 때의 모습으로 열지 정한다. 사람이 시각을 적었으면 그때이고, 누가 건드린 흔적이 있으면 그 바로 앞이다.
-func when(ctx context.Context, repo engine.Repo, o Options) (at time.Time, why string, err error) {
-	if !o.Before.IsZero() {
-		if o.Before.After(time.Now()) {
-			return at, "", nil
-		}
-		return o.Before, fmt.Sprintf("저장소를 %s의 모습으로 열었습니다", core.Stamp(o.Before)), nil
+func nth(n int) string {
+	if n == 0 {
+		return ""
 	}
-	d, err := s3.See(ctx, repo, o.Paper.Secrets())
-	switch {
-	case ctx.Err() != nil:
-		return at, "", ctx.Err()
-	case errors.Is(err, engine.ErrUnreachable), errors.Is(err, s3.ErrKey), errors.Is(err, s3.ErrClock):
-		return at, "", err
-	case err != nil: // 지난 판을 볼 수 없는 열쇠나 저장소일 수 있다. 지금 모습으로라도 연다
-		o.Say("누가 저장소를 건드렸는지는 보지 못했습니다: " + err.Error())
-		return at, "", nil
-	case d.Any():
-		why = fmt.Sprintf("누가 저장소를 건드렸습니다(숨긴 것 %d개, 덮은 것 %d개). 그 바로 앞인 %s의 모습으로 열었습니다", d.Hidden, d.Covered, core.Stamp(d.Before))
-		o.Say(why)
-		return d.Before, why, nil
-	}
-	return at, "", nil
+	return fmt.Sprintf(" (%d)", n+1)
 }
 
 const maxTarget = 16 << 20
@@ -248,7 +279,7 @@ func readTarget(p string) (t core.Target, err error) {
 }
 
 func one(ctx context.Context, x engine.Session, into, notes string, lost error, r *Result, say func(string)) error {
-	r.Path = filepath.Join(into, folderName(r.Name, r.Item))
+	r.Path = filepath.Join(into, folderName(r.Name, r.Item)+r.nth)
 	d, err := engine.NewEmptyDir(r.Path)
 	if err != nil {
 		return err
@@ -295,7 +326,7 @@ func db(ctx context.Context, x engine.Session, into string, all []engine.Snapsho
 	if err != nil {
 		return err
 	}
-	r.Path = filepath.Join(into, folderName(r.Name, r.Item))
+	r.Path = filepath.Join(into, folderName(r.Name, r.Item)+r.nth)
 	d, err := engine.NewEmptyDir(r.Path)
 	if err != nil {
 		return err

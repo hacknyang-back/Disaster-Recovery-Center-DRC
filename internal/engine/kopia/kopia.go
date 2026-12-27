@@ -591,6 +591,16 @@ func (x *session) VerifyPart(ctx context.Context, part, of int) (engine.VerifyRe
 	return r, nil
 }
 
+// Whole 은 사본마다 폴더 목록을 끝까지 따라가, 쓰는 조각이 저장소에 모두 있는지 본다. 자료를 읽지는 않으므로 빠르다.
+func (x *session) Whole(ctx context.Context, ids []string) error {
+	for l := range slices.Chunk(ids, 50) {
+		if _, err := x.run(ctx, append([]string{"snapshot", "verify", "--verify-files-percent=0"}, l...)...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Prune 은 보관 규칙에 맞지 않는 옛 사본을 지운다. 사무실 저장소에서만 하고, 항목마다 가장 새 사본은 언제나 남긴다.
 func (x *session) Prune(ctx context.Context, keep engine.KeepRule) (engine.PruneStats, error) {
 	var st engine.PruneStats

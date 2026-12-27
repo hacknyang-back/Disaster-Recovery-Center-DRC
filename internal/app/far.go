@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io/fs"
 	"net"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -96,9 +97,12 @@ func (a *App) Far() (s core.Store, ok bool) {
 
 // SetFar 는 다른 장소를 정한다. 실제로 올리고, 덮고, 지워 보는 검사가 끝나야 정해진다. 같은 자리를 다시 넣으면 열쇠만 바꾼다.
 func (a *App) SetFar(ctx context.Context, q FarSpec) (id string, v core.CheckValue, err error) {
+	ctx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute) // 느린 저장소에서는 화면이 기다리는 시간보다 오래 걸린다. 도중에 끊지 않는다
+	defer stop()
 	a.making.Lock()
 	defer a.making.Unlock()
-	if _, err = a.store(""); err != nil {
+	office, err := a.store("")
+	if err != nil {
 		return "", v, errors.New("먼저 가까운 곳에 보관할 폴더를 정하세요. 다른 장소에는 그 폴더를 그대로 복사합니다")
 	}
 	s, err := a.farStore(q)
@@ -139,10 +143,25 @@ func (a *App) SetFar(ctx context.Context, q FarSpec) (id string, v core.CheckVal
 	if had && old.ID != s.ID {
 		a.dropKeys(old.ID)
 	}
-	if err = a.record(core.Evidence{Check: &core.Check{Target: a.Target().ID, Store: s.ID, What: "store_fit", At: a.now(), Value: v}}); err == nil {
+	seen := a.seen(office, s)
+	if _, e := os.Stat(seen); errors.Is(e, fs.ErrNotExist) { // 사람이 다시 정했으니, 견줄 목록이 사라졌으면 여기서부터 새로 본다
+		if err = writeFile(seen, []byte("{}")); err != nil {
+			return
+		}
+	}
+	if err = a.farCheck(s, "store_fit", v); err == nil {
 		a.Copy(s.ID)
 	}
 	return s.ID, v, err
+}
+
+// seen 은 다른 장소로 보낸 조각을 처음 본 모습의 목록이다. 달라졌으면 보내지 않는다.
+func (a *App) seen(office, far core.Store) string {
+	return a.path("copied-" + office.ID + "-" + far.ID + ".json")
+}
+
+func (a *App) farCheck(s core.Store, what string, v core.CheckValue) error {
+	return a.record(core.Evidence{Check: &core.Check{Target: a.Target().ID, Store: s.ID, Where: s.Where(), What: what, At: a.now(), Value: v}})
 }
 
 func (a *App) dropKeys(store string) {
@@ -158,6 +177,15 @@ func (a *App) RemoveFar() error {
 	if !ok {
 		return errors.New("정해 둔 다른 장소가 없습니다")
 	}
+	a.making.Lock()
+	defer a.making.Unlock()
+	a.mu.Lock()
+	for _, j := range a.jobs { // 도는 복사도 멈춘다
+		if j.Store == s.ID && j.cancel != nil {
+			j.cancel()
+		}
+	}
+	a.mu.Unlock()
 	if err := a.change(func(t *core.Target) error {
 		t.Stores = slices.DeleteFunc(t.Stores, func(o core.Store) bool { return o.ID == s.ID })
 		t.PaperID = ""
@@ -241,8 +269,15 @@ func (a *App) copy(ctx context.Context, j *Job, s core.Store, r *core.Run) (base
 		return false, fromOffice(err)
 	}
 	r.Holds, base = a.holds(there, s.ID)
+	var ids []string
+	for _, h := range r.Holds {
+		ids = append(ids, h.Snapshot)
+	}
+	if err = x.Whole(ctx, ids); err != nil { // 조각이 빠진 사본을 "다른 장소에 있다"고 적지 않는다
+		return false, fromOffice(err)
+	}
 	a.step(j, "다른 장소로 보냅니다")
-	st, err := x.CopyTo(ctx, repoOf(s), up, engine.Limits{UploadBytesPerSec: s.UploadKBps << 10, Seen: a.path("copied-" + office.ID + "-" + s.ID + ".json"), Urgent: a.logTimes(office.ID)}, a.progress(j, 0))
+	st, err := x.CopyTo(ctx, repoOf(s), up, engine.Limits{UploadBytesPerSec: s.UploadKBps << 10, Seen: a.seen(office, s), Urgent: a.logTimes(office.ID)}, a.progress(j, 0))
 	r.Files, r.Bytes = st.Blobs, st.Bytes
 	if err != nil {
 		return
@@ -251,7 +286,7 @@ func (a *App) copy(ctx context.Context, j *Job, s core.Store, r *core.Run) (base
 		return base, nil
 	}
 	a.step(j, "다 올라갔다는 표시를 남깁니다")
-	if err = mark(ctx, repoOf(s), up, st.Heads, r.Holds, a.now()); err == nil {
+	if err = mark(ctx, repoOf(s), up, st.Heads, newest(there, r.Holds), a.now()); err == nil {
 		a.touch(s.ID, func(t *farTimes) { t.mark = a.now() })
 	}
 	return
@@ -313,11 +348,18 @@ func (a *App) holds(there []engine.Snapshot, far string) (out []core.SnapRef, ba
 	return
 }
 
-// Done 은 완료 표시다. 시각은 여기에 적은 것이 아니라 저장소가 이 파일에 붙인 것을 믿는다.
-type Done struct {
-	Format string         `json:"format"`
-	At     time.Time      `json:"at"`
-	Copies []core.SnapRef `json:"copies"`
+// newest 는 완료 표시에 적을 것이다. 항목마다 새 전체 사본 셋과 이번에 보낸 것. 되살리는 쪽은 이것으로 "더 새 사본이 있었다"는 것을 안다.
+func newest(there []engine.Snapshot, holds []core.SnapRef) []core.SnapRef {
+	out, n := slices.Clone(holds), map[string]int{}
+	l := whole(there, "")
+	slices.SortFunc(l, func(x, y engine.Snapshot) int { return y.Start.Compare(x.Start) })
+	for _, q := range l {
+		it := q.Tags["item"]
+		if n[it]++; n[it] <= 3 && !slices.ContainsFunc(holds, func(h core.SnapRef) bool { return h.Snapshot == q.ID }) {
+			out = append(out, core.SnapRef{Item: it, Snapshot: q.ID, AsOf: q.Start, Kind: q.Tags["kind"]})
+		}
+	}
+	return out
 }
 
 func mark(ctx context.Context, r engine.Repo, up engine.Secrets, heads map[string][]byte, holds []core.SnapRef, now time.Time) error {
@@ -333,7 +375,7 @@ func mark(ctx context.Context, r engine.Repo, up engine.Secrets, heads map[strin
 	r2.Prefix = s3.Beside(r.Prefix, "done")
 	d := s3.New(r2, up)
 	defer d.Close()
-	b, err := json.Marshal(Done{"drc.done/1", now.UTC(), holds})
+	b, err := json.Marshal(s3.Done{Format: "drc.done/1", At: now.UTC(), Copies: holds})
 	if err != nil {
 		return err
 	}
@@ -371,11 +413,76 @@ func (a *App) KeepLocks(store string) *Job {
 				v.Floor = h.Floor
 			}
 		}
-		if err = a.record(core.Evidence{Check: &core.Check{Target: a.Target().ID, Store: s.ID, What: "lock_floor", At: a.now(), Value: v}}); err == nil && !v.OK {
+		a.step(j, "사본이 그대로 있는지 엽니다")
+		if err = a.look(ctx, s, read, &v); err != nil {
+			return nil, err
+		}
+		if err = a.farCheck(s, "lock_floor", v); err == nil && !v.OK {
 			err = errors.New("잠금을 늘리지 못한 조각이 있습니다")
 		}
 		return v, err
 	}})
+}
+
+// look 은 다른 장소를 지금 모습으로 열어, 보낸 사본이 목록에 있는지 본다.
+// 자료 암호까지 빼앗은 사람은 엔진으로 사본을 지울 수 있다. 그것은 "지웠음"이라는 새 조각을 더하는 일이라, 덮거나 숨긴 것만 세면 모른다.
+func (a *App) look(ctx context.Context, s core.Store, read engine.Secrets, v *core.CheckValue) error {
+	office, err := a.store("")
+	if err != nil {
+		return err
+	}
+	near, err := a.secrets(office)
+	if err != nil {
+		return err
+	}
+	ids := func(r engine.Repo, k engine.Secrets) ([]engine.Snapshot, error) {
+		x, err := a.eng.Open(ctx, r, k, engine.OpenOpts{ReadOnly: true})
+		if err != nil {
+			return nil, err
+		}
+		defer x.Close()
+		return x.List(ctx)
+	}
+	had := slices.ContainsFunc(a.Evidence(), func(e core.Evidence) bool {
+		return e.Run != nil && e.Run.Job == "copy" && e.Run.Store == s.ID && e.Run.Result == core.ResOK
+	})
+	if !had { // 첫 복사가 끝나기 전에는 열리지 않는 것이 맞다
+		return nil
+	}
+	there, err := ids(repoOf(s), read)
+	switch {
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case errors.Is(err, engine.ErrUnreachable):
+		return err
+	case err != nil:
+		v.Shut = problemCode(err)
+		return nil
+	}
+	if err = a.present(s.ID, there); err != nil {
+		return err
+	}
+	here, err := ids(repoOf(office), near)
+	if err != nil {
+		return ctx.Err() // 사무실 것은 다른 검사가 본다
+	}
+	mine, far := map[string]bool{}, map[string]bool{}
+	for _, q := range here {
+		mine[q.ID] = true
+	}
+	for _, q := range there {
+		far[q.ID] = true
+	}
+	for _, e := range a.Evidence() {
+		if r := e.Run; r != nil && r.Job == "copy" && r.Store == s.ID && r.Result == core.ResOK {
+			for _, h := range r.Holds { // 사무실에서 정리한 것은 다른 장소에서도 빠진다
+				if mine[h.Snapshot] && !far[h.Snapshot] && !slices.Contains(v.Gone, h.Snapshot) && len(v.Gone) < 1000 {
+					v.Gone = append(v.Gone, h.Snapshot)
+				}
+			}
+		}
+	}
+	return nil
 }
 
 // FitAgain 은 달마다 하는 적합성 검사다. 정리 열쇠는 저장하지 않으므로 여기서는 간접 확인까지만 한다.
@@ -397,7 +504,7 @@ func (a *App) FitAgain(store string) *Job {
 		if err != nil {
 			return nil, err
 		}
-		return v, a.record(core.Evidence{Check: &core.Check{Target: a.Target().ID, Store: s.ID, What: "store_fit", At: a.now(), Value: v}})
+		return v, a.farCheck(s, "store_fit", v)
 	}})
 }
 

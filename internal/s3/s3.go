@@ -16,8 +16,10 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/engine"
@@ -53,20 +55,46 @@ type Client struct {
 	Repo   engine.Repo
 	Access string
 	Secret engine.Secret
-	Limit  int64 // 올리기 속도. 초당 바이트. 0이면 끝없이
-	Skew   time.Duration
+	Limit  int64        // 올리기 속도. 초당 바이트. 0이면 끝없이
+	skew   atomic.Int64 // 여러 갈래가 함께 쓴다
 	http   *http.Client
 }
 
 func New(r engine.Repo, s engine.Secrets) *Client {
 	return &Client{Repo: r, Access: s.AccessKey, Secret: s.SecretKey, http: &http.Client{
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }, // 서명한 요청을 다른 주소로 보내지 않는다
-		Transport: &http.Transport{DialContext: (&net.Dialer{Timeout: 15 * time.Second}).DialContext, TLSHandshakeTimeout: 15 * time.Second,
+		Transport: &http.Transport{DialContext: dial, TLSHandshakeTimeout: 15 * time.Second,
 			ResponseHeaderTimeout: 2 * time.Minute, IdleConnTimeout: 30 * time.Second, MaxIdleConnsPerHost: 8},
 	}}
 }
 
+// Skew 는 저장소의 시계가 이 컴퓨터보다 얼마나 앞서는지다. 마지막 답에서 읽었다.
+func (c *Client) Skew() time.Duration { return time.Duration(c.skew.Load()) }
+
 func (c *Client) Close() { c.http.CloseIdleConnections() }
+
+const idle = 2 * time.Minute
+
+// lively 는 이만큼 한 바이트도 오가지 않으면 끊는다. 멈춘 저장소를 끝없이 기다리면 뒤의 일이 모두 멈춘다.
+type lively struct{ net.Conn }
+
+func dial(ctx context.Context, network, addr string) (net.Conn, error) {
+	c, err := (&net.Dialer{Timeout: 15 * time.Second}).DialContext(ctx, network, addr)
+	if err != nil {
+		return nil, err
+	}
+	return lively{c}, nil
+}
+
+func (c lively) Read(p []byte) (int, error) {
+	_ = c.SetReadDeadline(time.Now().Add(idle))
+	return c.Conn.Read(p)
+}
+
+func (c lively) Write(p []byte) (int, error) {
+	_ = c.SetDeadline(time.Now().Add(idle)) // 보내는 동안에는 답을 기다리는 쪽의 시간도 함께 늘린다
+	return c.Conn.Write(p)
+}
 
 func hexsum(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
 
@@ -167,7 +195,7 @@ func (c *Client) do(ctx context.Context, r req) (*http.Response, error) {
 		return nil, fmt.Errorf("%w (%s: %v)", engine.ErrUnreachable, r.op, errors.Unwrap(err))
 	}
 	if d, err := http.ParseTime(res.Header.Get("Date")); err == nil {
-		c.Skew = d.Sub(now).Round(time.Second)
+		c.skew.Store(int64(d.Sub(now).Round(time.Second)))
 	}
 	if res.StatusCode/100 == 2 {
 		return res, nil
@@ -179,15 +207,17 @@ func (c *Client) do(ctx context.Context, r req) (*http.Response, error) {
 	return nil, &Error{res.StatusCode, x.Code, x.Message, r.op, kind(res.StatusCode, x.Code, x.Message)}
 }
 
+// 저장소마다 잠겨서 거절할 때 하는 말. "잠금 설정이 없다"거나 통의 이름에 worm이 든 것까지 잠금으로 세지 않는다.
+var lockedWords = regexp.MustCompile(`(?i)protected by (?:an )?object lock|object is locked|object is worm protected|locked by (?:an )?object lock`)
+
 // kind 는 거절된 까닭을 가린다. 잠겨서 거절했다는 말이 분명할 때만 잠금으로 센다. 모르면 "권한이 없음"이다.
 func kind(status int, code, msg string) error {
-	m := strings.ToLower(msg)
 	switch {
 	case code == "InvalidAccessKeyId" || code == "SignatureDoesNotMatch" || code == "InvalidToken" || code == "ExpiredToken":
 		return ErrKey
 	case code == "RequestTimeTooSkewed":
 		return ErrClock
-	case code == "ObjectLocked" || (code == "AccessDenied" || code == "InvalidRequest") && (strings.Contains(m, "object lock") || strings.Contains(m, "object is locked") || strings.Contains(m, "worm")):
+	case code == "ObjectLocked" || (code == "AccessDenied" || code == "InvalidRequest") && lockedWords.MatchString(msg):
 		return ErrLocked
 	case status == http.StatusPreconditionFailed || code == "PreconditionFailed":
 		return ErrExists
@@ -287,7 +317,8 @@ type Object struct {
 }
 
 type listed struct {
-	IsTruncated bool
+	IsTruncated  bool
+	EncodingType string
 	NextContinuationToken,
 	NextKeyMarker,
 	NextVersionIdMarker string
@@ -304,10 +335,12 @@ type entry struct {
 	ETag         string
 }
 
+const maxObjects = 5_000_000 // 이보다 많으면 메모리가 모자란다
+
 const maxPages = 100_000 // 끝나지 않는 목록에 붙잡히지 않는다. 한 장에 1000개
 
 func (c *Client) pages(ctx context.Context, op string, q map[string]string, next func(l *listed) map[string]string, each func(Object) error) error {
-	seen := ""
+	seen, n := "", 0
 	for range maxPages {
 		res, err := c.do(ctx, req{op: op, method: "GET", q: q})
 		if err != nil {
@@ -319,9 +352,22 @@ func (c *Client) pages(ctx context.Context, op string, q map[string]string, next
 		if err != nil {
 			return fmt.Errorf("%w (%s: 목록을 읽지 못함: %v)", engine.ErrUnknown, op, err)
 		}
+		if n += len(l.Contents) + len(l.Version) + len(l.DeleteMarker); n > maxObjects {
+			return fmt.Errorf("%w (%s: 조각이 %d개를 넘습니다. 누가 쓰레기를 올렸을 수 있습니다)", engine.ErrUnknown, op, maxObjects)
+		}
+		plain := func(s string) string { return s }
+		if l.EncodingType == "url" { // XML에 적을 수 없는 글자가 든 이름 하나로 목록 전체를 못 읽게 할 수 있다
+			plain = func(s string) string {
+				if p, err := url.QueryUnescape(s); err == nil {
+					return p
+				}
+				return s
+			}
+		}
+		l.NextKeyMarker = plain(l.NextKeyMarker)
 		for i, part := range [][]entry{l.Contents, l.Version, l.DeleteMarker} {
 			for _, e := range part {
-				name, ok := strings.CutPrefix(e.Key, c.Repo.Prefix)
+				name, ok := strings.CutPrefix(plain(e.Key), c.Repo.Prefix)
 				if !ok {
 					return fmt.Errorf("%w (%s: 묻지 않은 자리의 이름을 줌)", engine.ErrUnknown, op)
 				}
@@ -348,7 +394,7 @@ func (c *Client) pages(ctx context.Context, op string, q map[string]string, next
 
 // List 는 지금 보이는 것을 이름 순서로 준다.
 func (c *Client) List(ctx context.Context, prefix string, each func(Object) error) error {
-	return c.pages(ctx, "목록", map[string]string{"list-type": "2", "prefix": c.Repo.Prefix + prefix}, func(l *listed) map[string]string {
+	return c.pages(ctx, "목록", map[string]string{"list-type": "2", "encoding-type": "url", "prefix": c.Repo.Prefix + prefix}, func(l *listed) map[string]string {
 		if l.NextContinuationToken == "" {
 			return nil
 		}
@@ -358,7 +404,7 @@ func (c *Client) List(ctx context.Context, prefix string, each func(Object) erro
 
 // Versions 는 지난 판과 숨김 표시까지 모두 준다.
 func (c *Client) Versions(ctx context.Context, prefix string, each func(Object) error) error {
-	return c.pages(ctx, "지난 판 목록", map[string]string{"versions": "", "prefix": c.Repo.Prefix + prefix}, func(l *listed) map[string]string {
+	return c.pages(ctx, "지난 판 목록", map[string]string{"versions": "", "encoding-type": "url", "prefix": c.Repo.Prefix + prefix}, func(l *listed) map[string]string {
 		if l.NextKeyMarker == "" {
 			return nil
 		}

@@ -65,7 +65,7 @@ k repository connect {{if eq .P.Store.Kind "folder"}}filesystem{{else}}s3{{end}}
   ${1:+--point-in-time=$1} \
 {{end}}  &amp;&amp; k snapshot list --all; }
 see</pre>
-{{if ne .P.Store.Kind "folder"}}<div class="warn small"><b>"not initialized" 같은 오류가 나거나 목록이 비었으면</b> 사본이 없는 것이 아니라, 누가 저장소를 덮거나 숨긴 것일 수 있습니다. 지난 모습은 잠겨 있어 남아 있습니다. 이 종이를 만든 때의 모습부터 엽니다.
+{{if ne .P.Store.Kind "folder"}}<div class="warn small"><b>"not initialized" 같은 오류가 나거나, 목록이 비었거나, 가장 새 사본이 생각보다 옛것이면</b> 누가 저장소를 덮거나 숨기거나 사본을 지운 것일 수 있습니다. 잠근 저장소라면 지난 모습이 남아 있습니다. 이 종이를 만든 때의 모습부터 엽니다.
 <pre class="sh" id="back">see {{rfc .P.Made}}</pre>
 열리면 시각을 요즘 쪽으로 옮겨 가며 다시 칩니다. 한 달씩, 하루씩, 한 시간씩, 1분씩 좁혀서 <b>열리는 시각 가운데 가장 늦은 것</b>을 찾습니다. 앞에서 멈추면 그 뒤의 자료를 잃습니다. 찾은 시각으로 한 번 더 열고 ④로 갑니다.</div>
 {{end}}<p><b>④ 새 폴더에 풉니다.</b> 목록에서 아래 이름을 찾습니다. 한 이름 밑에서 <b>가장 아래 줄이 가장 새 사본</b>이고, 그 줄의 <code>k</code>로 시작하는 32글자쯤이 사본 번호입니다. <code>+ 1 identical</code>로 시작하는 줄은 바로 위의 사본과 내용이 같다는 뜻이니 위의 번호를 씁니다. <code>/drc-records</code>는 노아의 기록이니 두어도 됩니다.</p>
