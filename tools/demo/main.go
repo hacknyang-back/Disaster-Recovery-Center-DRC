@@ -137,7 +137,12 @@ func round(ctx context.Context, n int) (err error) {
 	}
 	step("주문 표를 지우고 DB 서버를 없앴습니다")
 	office := filepath.Join(root, "사무실 디스크")
-	if err := os.RemoveAll(filepath.Join(office, "노아")); err != nil {
+	wipe := os.RemoveAll(filepath.Join(office, "노아"))
+	for n := 0; wipe != nil && n < 50; n++ { // 지우는 사이에 일정표의 백업이 파일을 더 쓸 수 있다. 지우려는 사람은 없어질 때까지 지운다
+		time.Sleep(100 * time.Millisecond)
+		wipe = os.RemoveAll(filepath.Join(office, "노아"))
+	}
+	if err := wipe; err != nil {
 		return err
 	}
 	step("사무실의 사본을 모두 지웠습니다")
