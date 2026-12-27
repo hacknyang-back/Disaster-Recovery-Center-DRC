@@ -153,6 +153,9 @@ func Restore(ctx context.Context, x engine.Session, s Spec) (r Result, err error
 	if err != nil {
 		return r, err
 	}
+	if err := os.Mkdir(filepath.Join(root, myroom.TmpName), 0o700); err != nil {
+		return r, err
+	}
 	f, err := os.OpenFile(filepath.Join(root, "my.cnf"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600) // 칸 안에서 만들어 둔 링크를 따라가지 않는다
 	if err != nil {
 		return r, err

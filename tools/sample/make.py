@@ -2,7 +2,9 @@
 """그 버전이 만든 작은 사본 하나를 contracts/samples/<버전>/ 에 남긴다. 뒤 버전이 옛 사본을 여는지 볼 때 쓴다.
 쓰는 법: python3 -I tools/sample/make.py <drc가 있는 폴더> <버전> [PostgreSQL 폴더 [MariaDB 폴더 [MySQL 폴더 XtraBackup 폴더]]] (모두 bin)
 주면 작은 DB 하나씩의 사본도 <버전>/db/, mariadb/, mysql/ 에 남긴다.
-자료는 지어낸 것이고, 함께 두는 암호는 이 표본만 여는 시험용이다."""
+자료는 지어낸 것이고, 함께 두는 암호는 이 표본만 여는 시험용이다.
+표본은 공개된다. DB의 사본과 기록에는 컴퓨터의 이름과 프로그램 폴더의 경로가 들어가므로, 이름을 바꾼 자리에서 만든다:
+bwrap --dev-bind / / --tmpfs /opt --ro-bind <drc 폴더> /opt/noah --ro-bind <DB 폴더> /opt/… --unshare-user --unshare-uts --hostname sample env -i PATH=/usr/bin:/bin HOME=/tmp LANG=C.UTF-8 python3 -I tools/sample/make.py /opt/noah/bin …"""
 import hashlib, html, re, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 

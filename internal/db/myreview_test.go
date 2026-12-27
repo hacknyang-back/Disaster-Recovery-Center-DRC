@@ -189,7 +189,7 @@ func TestMyMarkGivesWay(t *testing.T) {
 			stop()
 			<-done
 			t.Logf("%s와 겹친 동안 읽기 한 건의 가장 긴 시간 %v", f, worst)
-			if worst > 2*time.Second {
+			if worst > 1200*time.Millisecond { // 고치기 전에는 1.4초와 1.9초였다
 				t.Errorf("%s: 읽기가 %v 멈췄다", f, worst)
 			}
 		}

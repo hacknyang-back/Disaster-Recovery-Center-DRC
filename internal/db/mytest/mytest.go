@@ -77,7 +77,8 @@ func (s *Server) Sock() string { return filepath.Join(s.Dir, "mysqld.sock") }
 
 func (s *Server) Start(more ...string) {
 	s.T.Helper()
-	args := []string{"--no-defaults", "--basedir=" + filepath.Dir(s.Bin), "--datadir=" + s.Data(), "--socket=" + s.Sock(), "--skip-networking", "--innodb-buffer-pool-size=128M",
+	args := []string{"--no-defaults", "--basedir=" + filepath.Dir(s.Bin), "--datadir=" + s.Data(), "--socket=" + s.Sock(), "--skip-networking", "--innodb-buffer-pool-size=128M", "--tmpdir=" + s.Dir, // /tmp를 함께 쓰면 나란히 켜는 서버가 서로의 임시 표를 지운다
+
 		"--log-bin=binlog", "--binlog-format=ROW", "--server-id=1", "--sync-binlog=1", "--log-error=" + filepath.Join(s.Dir, "err")}
 	name := "mariadbd"
 	if s.Kind == "mysql" {

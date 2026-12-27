@@ -538,9 +538,13 @@ func Conf(srv core.DBServer, server, data string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	// 임시 폴더를 적지 않으면 /tmp다. MariaDB는 켜질 때 임시 폴더에 있는 #sql-temptable을 모두 지운다. 옆에서 도는 운영 DB의 것까지 지워져 그쪽의 질의가 실패한다
 	return common + "basedir = " + filepath.Dir(filepath.Dir(server)) + "\ndatadir = " + data + "\nsocket = " + Socket(data) +
-		"\nlog-error = " + filepath.Join(filepath.Dir(data), "db.log") + "\npid-file = " + filepath.Join(filepath.Dir(data), "db.pid") + "\n", nil
+		"\nlog-error = " + filepath.Join(filepath.Dir(data), "db.log") + "\npid-file = " + filepath.Join(filepath.Dir(data), "db.pid") + "\ntmpdir = " + filepath.Join(filepath.Dir(data), TmpName) + "\n", nil
 }
+
+// TmpName 은 되살린 DB만 쓰는 임시 폴더다. 사본의 data 옆에 둔다.
+const TmpName = "tmp"
 
 // ConfName 은 전체 사본의 conf 폴더에 든, 켜는 데 꼭 필요한 설정이다. 노아 없이 종이만으로 켤 때 쓴다.
 const ConfName = "noah.cnf"

@@ -68,10 +68,25 @@ func (w *myWorld) log() core.Run {
 func (w *myWorld) ask(start, dir, q string) string {
 	w.t.Helper()
 	server, _, _ := strings.Cut(start, " &\n")
+	tmp, same := w.neighbor()
+	defer same()
 	x := exec.Command("bash", "-c", "exec "+server)
+	x.Env = append(os.Environ(), "TMPDIR="+tmp)
 	must(w.t, x.Start())
 	defer func() { _ = x.Process.Signal(os.Interrupt); _ = x.Process.Signal(os.Kill); _ = x.Wait() }()
 	return w.at(regexp.MustCompile(`--socket='([^']+)'`).FindStringSubmatch(start)[1], q)
+}
+
+// neighbor 는 옆에서 도는 다른 MariaDB의 임시 표가 든 임시 폴더다. MariaDB는 켜질 때 임시 폴더의 이런 파일을 지우므로, 되살린 DB를 켠 뒤에도 남아 있는지 본다.
+func (w *myWorld) neighbor() (dir string, same func()) {
+	dir = w.t.TempDir()
+	f := filepath.Join(dir, "#sql-temptable-1-1-1.MAI")
+	must(w.t, os.WriteFile(f, nil, 0o600))
+	return dir, func() {
+		if _, err := os.Stat(f); err != nil {
+			w.t.Errorf("되살린 DB가 옆 DB의 임시 표를 지웠다: %v", err)
+		}
+	}
 }
 
 func (w *myWorld) at(sock, q string) string {
@@ -195,8 +210,10 @@ func TestMyDropTableAndGoBack(t *testing.T) {
 				must(t, errors.Join(err, f.Close()))
 			}
 			sh := strings.Replace(html.UnescapeString(m[1]), "\nT=''\n", "\nT='"+T+"'\n", 1)
+			tmp, same := w.neighbor()
+			defer same()
 			c := exec.Command("bash", "-c", sh)
-			c.Env = []string{"HOME=" + home, "PATH=" + w.my.Bin + ":" + w.my.Tool + ":/usr/bin:/bin", "LANG=C.UTF-8"}
+			c.Env = []string{"HOME=" + home, "PATH=" + w.my.Bin + ":" + w.my.Tool + ":/usr/bin:/bin", "LANG=C.UTF-8", "TMPDIR=" + tmp}
 			out, err := c.CombinedOutput()
 			pid, _ := os.ReadFile(filepath.Join(home, "noah", "db", "pid"))
 			defer func() {
@@ -222,9 +239,9 @@ func TestMyDropTableAndGoBack(t *testing.T) {
 			}
 		})
 		byHand("", func(sock string) {
-			const q = "select count(*) from information_schema.tables where table_schema='shop'"
-			if got, now := w.at(sock, q), w.my.One(q); got != now {
-				t.Errorf("종이의 명령으로 끝까지: 표 %s개, 운영 %s개", got, now)
+			// 표 하나가 지워졌고, 지운 뒤에 온 손님까지 201명이다
+			if got := w.at(sock, "select concat((select count(*) from information_schema.tables where table_name='주문'),(select count(*) from shop.`손님`))"); got != "0201" {
+				t.Errorf("종이의 명령으로 끝까지: %s", got)
 			}
 		})
 	})
@@ -356,6 +373,18 @@ func TestMyWritesKeepFlowing(t *testing.T) {
 			at := func(p float64) time.Duration { return l[int(p*float64(len(l)-1))].Round(100 * time.Microsecond) }
 			t.Logf("%s: %.0f초 동안 %d건, 가운데 %v, 95%% %v, 99%% %v, 가장 느린 것 %v", name, to.Sub(from).Seconds(), len(l), at(.5), at(.95), at(.99), at(1))
 			return at(1)
+		}
+		for end := time.Now().Add(5 * time.Minute); ; time.Sleep(time.Second) { // 줄을 한꺼번에 넣은 뒤에는 서버가 한동안 디스크에 밀려 있다. 그것이 백업의 탓으로 보이지 않게 따라잡을 때까지 기다린다
+			mu.Lock()
+			n := len(hits)
+			calmed := n >= 400 && !slices.ContainsFunc(hits[n-400:], func(h hit) bool { return h.took > time.Second })
+			mu.Unlock()
+			if calmed {
+				break
+			}
+			if time.Now().After(end) {
+				t.Fatal("NOT RUN: 백업을 시작하기 전부터 이 컴퓨터가 쓰기를 따라가지 못한다")
+			}
 		}
 		t0 := time.Now()
 		time.Sleep(calm)

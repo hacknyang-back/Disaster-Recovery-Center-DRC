@@ -127,7 +127,7 @@ while pg_isready -h /tmp -p 5433; [ $? = 1 ]; do sleep 2; done )</pre>
 {{end}}
 {{if .My}}
 <section><h2>⑤ MariaDB나 MySQL을 켭니다</h2>
-<p class="small">2번 표에 적힌 것과 종류와 앞의 두 수가 같은 DB 프로그램을 깝니다. MariaDB면 <code>mariadb-backup</code>도, MySQL이면 <code>Percona XtraBackup 8.4</code>도 깝니다. 깔 때 저절로 켜진 빈 DB는 그대로 두어도 됩니다. 관리자(root)가 아닌 계정의 <b>bash 창</b>에서 합니다. 프로그램을 다른 폴더에 풀었으면 <code>PATH=그폴더/bin:$PATH</code>를 먼저 칩니다. DB가 여럿이면 하나를 끝낸 뒤 <code>~/noah/db</code>와 <code>~/noah/log</code>의 이름을 바꾸고 다음 것을 합니다. <b>누가 사본을 바꿔 놓은 것 같으면 버려도 되는 새 컴퓨터(VM)에서 하세요.</b> 이 명령은 사본에 적힌 변경을 그대로 다시 돌립니다. <b>틀려서 다시 할 때는 <code>~/noah/db</code>를 지우고 ④부터 다시 합니다.</b> 반쯤 돌린 것에 또 돌리면 안 됩니다. 되돌릴 시각이 있으면 ④에서 DB 전체는 그 시각보다 <b>앞에</b> 뜬 것 가운데 가장 새 것을 고릅니다.</p>
+<p class="small">2번 표에 적힌 것과 종류와 앞의 두 수가 같은 DB 프로그램을 깝니다. MariaDB면 <code>mariadb-backup</code>도, MySQL이면 <code>Percona XtraBackup 8.4</code>도 깝니다. 깔 때 저절로 켜진 빈 DB는 그대로 두어도 됩니다. 관리자(root)가 아닌 계정의 <b>bash 창</b>에서 합니다. 프로그램을 다른 폴더에 풀었으면 <code>PATH=그폴더/bin:$PATH</code>를 먼저 칩니다. DB가 여럿이면 하나를 끝내고 <b>끈 다음</b> <code>~/noah/db</code>와 <code>~/noah/log</code>의 이름을 바꾸고 다음 것을 합니다. <b>누가 사본을 바꿔 놓은 것 같으면 버려도 되는 새 컴퓨터(VM)에서 하세요.</b> 이 명령은 사본에 적힌 변경을 그대로 다시 돌립니다. <b>틀려서 다시 할 때는 <code>~/noah/db</code>를 지우고 ④부터 다시 합니다.</b> 반쯤 돌린 것에 또 돌리면 안 됩니다. 되돌릴 시각이 있으면 ④에서 DB 전체는 그 시각보다 <b>앞에</b> 뜬 것 가운데 가장 새 것을 고릅니다.</p>
 <pre class="sh" id="my"># 되돌릴 시각(한국 시각). 끝까지 되살리려면 비워 둡니다. 예: T='2026-12-25 02:59:00'
 T=''
 ( set -e -o pipefail; cd ~/noah; chmod 700 . db; D=$PWD; O=$D/db/conf/noah.cnf
@@ -143,7 +143,7 @@ S=$(command -v $S); R=$(cd "$(dirname "$S")/.."; pwd)
 # 0) 사본에서 온 설정은 아는 것만 골라 씁니다. 누가 사본을 바꿔 놓았을 수 있습니다
 if [ -n "$(find db log \( -type l -o -name '*.isl' \) -print)" ]; then
   echo '사본에 폴더 밖을 가리키는 것이 있습니다. 멈춥니다'; exit 1; fi
-mkdir -p tmp
+mkdir -p tmp db/t   # MariaDB는 켜질 때 임시 폴더를 비웁니다. 옆 DB의 것을 지우지 않게 따로 둡니다
 ( echo '[mysqld]'; printf '%s\n' skip-networking event-scheduler=OFF $X
   echo max_allowed_packet=1G; echo "secure_file_priv=$D/tmp"
   K='page_size|data_file_path|undo_tablespaces|default_row_format|strict_mode'
@@ -164,7 +164,7 @@ W=Aa1.$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
 GRANT ALL PRIVILEGES ON *.* TO noah_paper@localhost WITH GRANT OPTION;" > init.sql )
 export TZ=$(sed -n 's/^# zone=\([A-Za-z0-9_+/-]*\)$/\1/p' "$O")
 "$S" --defaults-file="$D/db/my.cnf" --basedir="$R" --datadir="$D/db/data" \
-  --socket="$D/db/s" --log-error="$D/db/db.log" \
+  --tmpdir="$D/db/t" --socket="$D/db/s" --log-error="$D/db/db.log" \
   --pid-file="$D/db/pid" --init-file="$D/init.sql" &gt;&gt; db/out 2&gt;&amp;1 &amp;
 P=$!; export MYSQL_PWD=$W
 sql() { $C --no-defaults -S "$D/db/s" -u noah_paper "$@"; }
