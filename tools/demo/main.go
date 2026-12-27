@@ -141,6 +141,14 @@ func round(ctx context.Context, n int) (err error) {
 		return err
 	}
 	step("사무실의 사본을 모두 지웠습니다")
+	// 노아는 디스크를 뺀 것과 사본이 지워진 것을 가리지 못해, 저절로는 "닿지 않음"(노랑)부터 말한다. 사고가 나면 누구나 하듯 사무실 사본부터 되살려 본다
+	if _, err := s.say(ctx, nil, filepath.Join(*noah, "bin", "drc"), "drill"); err == nil {
+		return errors.New("지운 사무실 사본이 되살아난다")
+	}
+	if err := s.officeIsRed(ctx); err != nil {
+		return err
+	}
+	step("사무실 사본을 되살려 봤지만 되지 않습니다. 빨강")
 	gone, refused, err := s.store.Erase(prefix)
 	if err != nil {
 		return err
