@@ -75,6 +75,7 @@ func newWorld(t *testing.T) *world {
 	var err error
 	w.item, err = w.a.AddFolder(w.src, "")
 	must(t, err)
+	w.away()
 	_, err = w.a.AddOffice(ctx, w.dst)
 	must(t, err)
 	return w

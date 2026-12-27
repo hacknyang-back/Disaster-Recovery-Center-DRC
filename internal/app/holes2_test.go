@@ -139,7 +139,7 @@ func (w *world) queued() (out []string) {
 }
 
 // settle 은 일정이 넣은 일이 다 끝날 때까지 기다린다.
-// away 는 날마다 하는 백업의 때를 지금에서 가장 먼 시각으로 옮긴다. 자정부터 새벽 2시 사이에 돌리면, 두 시간 뒤로 갈 때 정해 둔 백업이 끼어들어 시험이 떨어졌다.
+// away 는 날마다 하는 백업의 때를 지금에서 가장 먼 시각으로 옮긴다. 자정부터 새벽 2시 사이에 돌리면, 시계를 옮길 때 정해 둔 백업이 끼어들어 시험이 떨어졌다.
 func (w *world) away() {
 	w.t.Helper()
 	must(w.t, w.a.change(func(q *core.Target) error {
@@ -205,7 +205,6 @@ func TestBrokenRecordsHaveAWayOut(t *testing.T) {
 
 func TestClockWentAheadAndCameBack(t *testing.T) {
 	w := newWorld(t)
-	w.away()
 	was := w.now
 	w.now = was.Add(3 * 365 * 24 * time.Hour)
 	w.backup()
@@ -245,7 +244,6 @@ func TestMoveOffice(t *testing.T) {
 
 func TestDrillIsTriedAgain(t *testing.T) {
 	w := newWorld(t)
-	w.away()
 	w.backup()
 	bad := w.drill()
 	bad.ID, bad.Seq, bad.Result, bad.Start, bad.End = "", 0, core.ResMismatch, w.now, w.now

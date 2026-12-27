@@ -56,6 +56,7 @@ func newMy(t *testing.T, kind string, args ...string) *myWorld {
 		t.Fatalf("%v %+v", err, c)
 	}
 	w.item = id
+	w.away()
 	return &myWorld{w, s}
 }
 

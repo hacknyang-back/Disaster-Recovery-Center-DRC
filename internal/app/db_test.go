@@ -46,6 +46,7 @@ func newDBOn(t *testing.T, pg *pgtest.Server) *dbWorld {
 		t.Fatalf("%v %+v", err, c)
 	}
 	w.item = id
+	w.away()
 	return &dbWorld{w, pg}
 }
 
