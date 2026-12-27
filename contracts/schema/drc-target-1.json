@@ -46,6 +46,9 @@
        "port": {
         "type": "integer"
        },
+       "tool_dir": {
+        "type": "string"
+       },
        "user": {
         "type": "string"
        },
