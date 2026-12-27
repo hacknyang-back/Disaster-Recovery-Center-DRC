@@ -43,6 +43,9 @@ func (s Source) Base(ctx context.Context, in dbsrc.Info, into engine.EmptyDir, f
 	}
 	// 모든 표를 잠깐 잠그는 때가 있다(InnoDB가 아닌 표를 뜰 때). 오래 도는 물음이 있을 때 잠그면 뒤에 온 업무가 모두 기다리므로, 끝나기를 먼저 기다린다
 	args = append(args, "--backup", "--target-dir="+data, "--ftwrl-wait-timeout=300", "--ftwrl-wait-threshold=2", "--ftwrl-wait-query-type=ALL")
+	if s.Kind == "mariadb" { // 마지막에 끝내기(commit)를 막아 두고 이 간격만큼 기다린다. 기본값(1초)이면 운영의 쓰기가 1초쯤 멈춘다
+		args = append(args, "--log-copy-interval=50")
+	}
 	args = append(args, s.login()...)
 	env := s.env(p.Backup)
 	if s.Kind == "mysql" {
