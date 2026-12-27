@@ -102,6 +102,7 @@ type DBConn struct {
 	Host    string `json:"host"` // 소켓 폴더 또는 주소
 	Port    int    `json:"port"`
 	User    string `json:"user"`
+	ToolDir string `json:"tool_dir,omitempty"` // 백업 도구가 다른 폴더에 있으면 그 자리(MySQL의 xtrabackup)
 	Version string `json:"version,omitempty"`  // 주 버전. 되살릴 컴퓨터에 같은 것이 있어야 한다
 	DataDir string `json:"data_dir,omitempty"` // 이 컴퓨터에 있으면 그 자리. 되살린 것이 건드리지 못하게 막고, 빈자리를 본다
 }

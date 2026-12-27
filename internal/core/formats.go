@@ -92,7 +92,7 @@ type TableSum struct {
 	Rows int64  `json:"r"`
 	A    string `json:"a,omitempty"`
 	B    string `json:"b,omitempty"`
-	Why  string `json:"w,omitempty" enum:"unlogged,denied,unreadable,volatile,locked"` // 비교할 수 없는 까닭
+	Why  string `json:"w,omitempty" enum:"unlogged,denied,unreadable,volatile,locked,not_innodb"` // 비교할 수 없는 까닭
 }
 
 // LogHead 는 변경 기록 사본의 첫 장이다. 여기까지 되살아나야 다 되살아난 것이다.
@@ -107,6 +107,7 @@ type LogHead struct {
 	From     string            `json:"from"` // 가장 앞 조각의 이름
 	Settings map[string]string `json:"settings,omitempty"`
 	Spaces   []string          `json:"spaces,omitempty"`
+	Files    map[string]int64  `json:"files,omitempty"` // MariaDB, MySQL: 담은 조각마다의 크기. 가운데 조각이 짧으면 여기서 드러난다
 }
 
 // Largest 는 기준점들에서 DB마다 하나씩 고른 것이다.
