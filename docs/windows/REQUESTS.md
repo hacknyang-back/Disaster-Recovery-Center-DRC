@@ -41,7 +41,8 @@
 24. `Platform.DiskBytes`는 Windows에서도 채웠다
 25. 0.2를 합치며: Windows의 접수대는 이제 아는 부탁만 안으로 넘긴다(`through`, `noDB`). 공통의 `web.go`에 새 부탁이 생기면 Windows 시험 `TestDeskKnowsEveryRoute`가 떨어지고, 그때 Windows 자리가 보고 정한다. `/api/db`는 부탁한 사람이 적은 폴더의 프로그램을 켜므로, 시스템 권한으로 도는 서비스에서는 그대로 열면 안 된다
 26. `drc help`의 PostgreSQL 명령은 Windows에서 거절하고, 도움말 끝에 그렇다고 한 줄 붙인다. 리눅스에서 만든 DB 사본을 Windows에서 `rescue`하면 "PostgreSQL을 깔고 다시 하세요"라고 하는데, Windows의 PostgreSQL로는 켤 수 없다. "리눅스에서 하세요"라고 말해 주는 것을 부탁한다
-27. 좁은 폭(휴대폰)에서 되살리기 표가 옆으로 넘친다
+27. `CHANGELOG.md`에 0.3.0 칸: "Windows판이 나왔다. 폴더와 외장 디스크를 고르면 백업하고 날짜별로 되살린다. 설치 파일에는 서명이 없다. PostgreSQL은 아직 리눅스에서만"
+28. 좁은 폭(휴대폰)에서 되살리기 표가 옆으로 넘친다
 
 ## 3. 뜻이 부딪힌 것
 
