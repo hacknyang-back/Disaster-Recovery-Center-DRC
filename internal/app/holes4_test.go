@@ -309,3 +309,35 @@ func TestNewerFailureIsNotForgotten(t *testing.T) {
 		t.Error("더 새 사본의 실패를 잊었다")
 	}
 }
+
+// 받는 칸의 엔진이 저장소를 연 바로 뒤에 보관하는 폴더가 통째로 지워져도 시험은 곧 끝나고, 뒤의 일이 막히지 않는다. 시연을 이어서 돌리다가 찾았다.
+func TestStoreWipedWhileFetching(t *testing.T) {
+	w := newWorld(t)
+	w.ok(w.a.Backup(w.item))
+	j := w.a.Drill(w.item, w.office(), "")
+	for end := time.Now().Add(time.Minute); ; time.Sleep(time.Millisecond) {
+		if l, _ := filepath.Glob(filepath.Join(w.dir, "work", "room-*", "engine", "engine-*", "cache", "kopia.repository")); len(l) > 0 {
+			break
+		} else if time.Now().After(end) {
+			t.Fatal("받기가 시작되지 않는다")
+		}
+	}
+	s, err := w.a.store("")
+	must(t, err)
+	must(t, os.RemoveAll(s.Path)) // 이때 지우면 엔진은 실패하지 않고 목록 읽기만 되풀이한다
+	t0 := time.Now()
+	limit, stop := context.WithTimeout(ctx, 90*time.Second)
+	defer stop()
+	d, err := w.a.Wait(limit, j.ID)
+	must(t, err)
+	if limit.Err() != nil {
+		t.Fatal("90초가 지나도 끝나지 않는다")
+	}
+	t.Logf("%s 뒤에 끝남: %s", time.Since(t0).Round(time.Second), d.Error)
+	if d.Error == "" {
+		t.Fatal("지워진 저장소에서 되살렸다고 한다")
+	}
+	if w.cell().Color == "green" {
+		t.Fatal("지워졌는데 초록이다")
+	}
+}
