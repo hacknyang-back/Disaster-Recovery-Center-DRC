@@ -91,7 +91,13 @@ func TestFenceReadsShare(t *testing.T) {
 	}
 	ps := func(s string) {
 		t.Helper()
-		if b, err := exec.Command("powershell", "-NoProfile", "-Command", "$ErrorActionPreference='Stop'; "+s).CombinedOutput(); err != nil {
+		x := exec.Command("powershell", "-NoProfile", "-Command", "$ErrorActionPreference='Stop'; "+s)
+		for _, e := range os.Environ() { // pwsh 안에서 켜면 물려받은 모듈 자리 때문에 기본 명령을 찾지 못한다
+			if !strings.HasPrefix(strings.ToUpper(e), "PSMODULEPATH=") {
+				x.Env = append(x.Env, e)
+			}
+		}
+		if b, err := x.CombinedOutput(); err != nil {
 			t.Fatalf("%v %s", err, b)
 		}
 	}
