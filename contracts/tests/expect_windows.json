@@ -1,1 +1,1 @@
-{"unix_modes": false, "symlinks": false, "odd_names": false, "sandbox": false, "note": "Windows 자리가 고친다. 유닉스 권한은 Windows로 되살리면 남지 않는다"}
+{"unix_modes": false, "symlinks": false, "odd_names": false, "sandbox": true, "note": "유닉스 권한은 Windows로 되살리면 남지 않는다. 링크와 위험한 이름은 짝 시험(engine_windows_test.go, internal/app의 정답지 시험)에서 본다"}

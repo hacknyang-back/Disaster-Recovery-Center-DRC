@@ -52,23 +52,55 @@ func token() (string, string) {
 
 func digest(t string) string { h := sha256.Sum256([]byte(t)); return hex.EncodeToString(h[:]) }
 
+// porch 는 부탁을 받는 문 앞에 서서 누가 부탁했는지 확인하는 것이다. 노아의 힘이 부탁한 사람보다 센 컴퓨터(Windows의 서비스)에서 쓴다.
+// 리눅스에서는 비어 있다: 유닉스 소켓은 같은 계정만 열 수 있어서, 부탁한 사람과 노아의 힘이 같다.
+type porch struct {
+	conn   func(context.Context, net.Conn) context.Context // 통로에 연결될 때마다 한 번. 누구의 연결인지 적어 둔다
+	pipe   func(http.Handler) http.Handler                 // 통로의 문 바깥
+	web    func(http.Handler) http.Handler                 // 화면의 문 바깥. 열쇠를 보기 전이다
+	inside func(http.Handler) http.Handler                 // 두 문 모두, 안으로 들어가기 바로 앞. 화면의 문에서는 열쇠를 본 다음이다
+}
+
+// doors 는 통로와 화면의 문을 만든다. w가 nil이면 화면의 문은 없다.
+func (a *App) doors(d porch, w *webUI) (own, pages http.Handler) {
+	wrap := func(f func(http.Handler) http.Handler, h http.Handler) http.Handler {
+		if f == nil {
+			return h
+		}
+		return f(h)
+	}
+	in := wrap(d.inside, a.api())
+	own = wrap(d.pipe, in)
+	if w != nil {
+		pages = wrap(d.web, w.guard(in))
+	}
+	return
+}
+
 // Serve 는 유닉스 소켓과 화면의 문을 연다. ui가 거짓이면 소켓만 연다.
-func (a *App) Serve(ctx context.Context, ui bool) error {
-	api := a.api()
-	own := server(api)
+func (a *App) Serve(ctx context.Context, ui bool) error { return a.serve(ctx, ui, porch{}) }
+
+func (a *App) serve(ctx context.Context, ui bool, d porch) error {
+	var l net.Listener
+	var w *webUI
+	if ui {
+		var err error
+		if l, err = net.Listen("tcp", "127.0.0.1:0"); err != nil {
+			return err
+		}
+		w = &webUI{addr: l.Addr().String(), once: map[string]time.Time{}, in: map[string]time.Time{}}
+		a.mu.Lock()
+		a.web = w
+		a.mu.Unlock()
+	}
+	first, second := a.doors(d, w)
+	own := server(first)
+	own.ConnContext = d.conn
 	errs := make(chan error, 2)
 	go func() { errs <- own.Serve(a.lock) }()
 	servers := []*http.Server{own}
 	if ui {
-		l, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			return err
-		}
-		w := &webUI{addr: l.Addr().String(), once: map[string]time.Time{}, in: map[string]time.Time{}}
-		a.mu.Lock()
-		a.web = w
-		a.mu.Unlock()
-		pages := server(w.guard(api))
+		pages := server(second)
 		servers = append(servers, pages)
 		go func() { errs <- pages.Serve(l) }()
 	}
@@ -396,15 +428,18 @@ func (a *App) api() http.Handler {
 		}
 		return a.EstimateFar(m, p)
 	})
-	for path, f := range map[string]func(string) *Job{"copy": a.Copy, "locks": a.KeepLocks, "check": a.FitAgain} {
-		on("POST /api/far/"+path, func(*http.Request) (any, error) {
+	farJob := func(f func(string) *Job) func(*http.Request) (any, error) {
+		return func(*http.Request) (any, error) {
 			s, yes := a.Far()
 			if !yes {
 				return nil, errors.New("다른 장소를 아직 정하지 않았습니다")
 			}
 			return job(f(s.ID))
-		})
+		}
 	}
+	on("POST /api/far/copy", farJob(a.Copy)) // 이름을 이어 붙여 만들지 않는다. Windows의 시험이 이 글에서 부탁의 목록을 읽는다
+	on("POST /api/far/locks", farJob(a.KeepLocks))
+	on("POST /api/far/check", farJob(a.FitAgain))
 	on("POST /api/records/reset", func(*http.Request) (any, error) {
 		at, err := a.ResetRecords()
 		return map[string]string{"moved": at}, err

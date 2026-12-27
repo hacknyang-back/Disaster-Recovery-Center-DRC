@@ -1,0 +1,18 @@
+# Windows에서 돌리지 않는 공통 시험과, 같은 것을 묻는 Windows 짝. 짝이 통과하지 않으면 report가 전체를 실패로 센다.
+# 꾸러미 공통시험 = 짝 | 까닭
+app TestStorePathChangedByHand = TestWinStorePathChangedByHand | 시험이 설정(JSON) 속의 경로를 글자 그대로 찾는데 Windows의 \는 \\로 적힌다
+app TestUnreadableInsideFolder = TestWinUnreadableInsideFolder | chmod 0으로는 Windows에서 읽기를 막지 못한다
+app TestPartialHeals = TestWinPartialHeals | 위와 같다
+app TestPasswordIsNeverReplaced = TestWinPasswordIsNeverReplaced | 위와 같다. 비밀 파일이 평문이라고 본다
+app TestRulesMeanTheSameToBoth = TestWinRulesMeanTheSameToBoth | 끝이 빈칸인 폴더를 만든다. Windows의 보통 이름으로는 만들 수 없다
+app TestSourceBecomesALink = TestWinSourceBecomesAJunction | 심볼릭 링크 대신 Windows에서 흔한 정션으로 묻는다
+app TestLeftOutIsSaidEverywhere = TestWinLeftOutIsSaidEverywhere | /usr/share를 가리키는 링크는 Windows에서 전체 경로가 아니다
+app TestRescueSavesWhatItCan = TestWinPaperAloneIsEnough | 되살린 폴더의 권한 비트(0700)를 본다. Windows에서는 폴더 권한(ACL)으로 본다
+app TestReservedName = TestDeskRefuses | /drc라는 폴더를 고른다. Windows에서는 /로 시작하는 것을 모두 거절한다
+kopia TestNames = TestNamesWindows | 줄바꿈이나 끝의 점이 있는 이름이 멀쩡하다고 본다. Windows에서는 위험한 이름이다
+tests TestC1ExcludeOnlyWhatWasAsked = TestC1ExcludeOnlyWhatWasAskedWindows | data*라는 폴더를 만든다
+tests TestC2Unreadable = TestC2UnreadableWindows | chmod 0
+tests TestC3NamesThatEscape = TestC3NamesThatEscapeWindows | 리눅스 엔진에만 있는 설정(--no-use-keyring)으로 엔진을 켠다
+manifest TestSaysWhatIsNotInTheCopy = TestSaysWhatIsNotInTheCopyWindows | /usr을 가리키는 링크
+drc TestPaperAloneIsEnough = TestWinPaperAloneIsEnough | 실행 파일에 .exe가 없고 bash를 쓴다
+drc TestOldSamples = TestWinOldSamples | 실행 파일에 .exe가 없다

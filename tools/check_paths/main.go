@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path"
+	"slices"
 	"strings"
 )
 
@@ -30,7 +31,7 @@ func owner(p string) string {
 }
 
 // allowed 는 이 가지에서 이 파일을 고쳐도 되는지다. 공통과 리눅스는 같은 자리가 고친다. memory/LOG.md는 발행하는 자리가 자기 세 줄을 쓴다.
-func allowed(branch, p string) bool {
+func allowed(branch, p string, change change) bool {
 	side, _, ok := strings.Cut(branch, "/")
 	if !ok {
 		return true // main 같은 가지는 합치는 곳이라 보지 않는다
@@ -38,11 +39,66 @@ func allowed(branch, p string) bool {
 	who := owner(p)
 	switch side {
 	case "windows":
-		return who == "windows" || p == "memory/LOG.md"
+		return who == "windows" || p == "memory/LOG.md" || windowsMay(p, change)
 	case "common", "linux":
-		return who != "windows" || p == "docs/windows/STATUS.md" || p == "docs/windows/TO_VERIFY.md" || p == "contracts/tests/expect_windows.json" || strings.HasPrefix(p, "internal/platform/windows/") && side == "common"
+		return who != "windows" || p == "docs/windows/STATUS.md" || p == "docs/windows/TO_VERIFY.md" || p == "docs/windows/REQUESTS.md" || p == "contracts/tests/expect_windows.json" || strings.HasPrefix(p, "internal/platform/windows/") && side == "common"
 	}
 	return false
+}
+
+// change 는 가지에서 그 파일이 어떻게 달라졌는지다.
+type change struct {
+	added bool     // 기준에는 없던 파일이다
+	lines []string // 더하거나 뺀 줄(+나 -를 뗀 것)
+}
+
+// windowsMay 는 Windows 자리가 공통에서 손대도 되는 것이다(0.3에서 정했다. docs/windows/REQUESTS.md). 이 밖의 공통 파일은 부탁만 한다.
+//  1. 새로 만드는 *_windows.go와 *_windows_test.go, 그리고 그 때문에 바뀌는 *_other.go의 빌드 태그 줄
+//  2. third_party/engine.json
+//  3. internal/engine/kopia의 사본 속 이름 확인: 새 파일 names.go와, kopia.go에서 그것을 부르는 두 줄(nameLines). 그 밖의 줄이 바뀌면 막는다
+//  4. .github/workflows/windows.yml
+//  5. 이 규칙 자신(tools/check_paths/)과 ROADMAP.md의 0.3 칸
+func windowsMay(p string, c change) bool {
+	only := func(ok func(string) bool) bool {
+		return !c.added && len(c.lines) > 0 && !slices.ContainsFunc(c.lines, func(l string) bool { return !ok(l) })
+	}
+	switch base := path.Base(p); {
+	case strings.HasSuffix(base, "_windows.go") || strings.HasSuffix(base, "_windows_test.go"):
+		return c.added
+	case strings.HasSuffix(base, "_other.go") || strings.HasSuffix(base, "_other_test.go"):
+		return only(func(l string) bool { return strings.HasPrefix(l, "//go:build ") })
+	case p == "internal/engine/kopia/kopia.go":
+		return only(func(l string) bool { return slices.Contains(nameLines, strings.TrimSpace(l)) })
+	case p == "internal/engine/kopia/names.go" || p == "internal/engine/kopia/names_rule_test.go":
+		return c.added
+	case p == "ROADMAP.md":
+		return only(func(l string) bool { return strings.Contains(l, "0.3") || strings.TrimSpace(l) == "" })
+	}
+	return p == "third_party/engine.json" || p == ".github/workflows/windows.yml" || strings.HasPrefix(p, "tools/check_paths/")
+}
+
+// nameLines 는 kopia.go에서 바꿔도 되는 두 줄의 앞과 뒤다.
+var nameLines = []string{
+	`key := func(s string) (k [16]byte) { h := sha256.Sum256([]byte(s)); copy(k[:], h[:]); return }`,
+	`key := func(s string) (k [16]byte) { h := sha256.Sum256([]byte(foldHere(s))); copy(k[:], h[:]); return }`,
+	`if !ok || name == "" || path.Clean(name) != name || !filepath.IsLocal(filepath.FromSlash(name)) || twice || up != "." && !n.seen[key(up)] {`,
+	`if !ok || name == "" || path.Clean(name) != name || !filepath.IsLocal(filepath.FromSlash(name)) || twice || up != "." && !n.seen[key(up)] || badHere(name) {`,
+}
+
+// changeOf 는 기준과 견줘 그 파일의 바뀐 줄을 읽는다.
+func changeOf(base, p string) (c change, err error) {
+	if _, err := out("git", "cat-file", "-e", base+":"+p); err != nil {
+		c.added = true
+	}
+	d, err := out("git", "diff", "--unified=0", "--no-color", "--no-ext-diff", base+"...HEAD", "--", p)
+	for l := range strings.Lines(d) {
+		l = strings.TrimRight(l, "\r\n")
+		if strings.HasPrefix(l, "+++") || strings.HasPrefix(l, "---") || l == "" || l[0] != '+' && l[0] != '-' {
+			continue
+		}
+		c.lines = append(c.lines, l[1:])
+	}
+	return c, err
 }
 
 // banned 는 시험 프로그램이 가져다 쓰면 안 되는 것이다.
@@ -71,14 +127,18 @@ func main() {
 	if err != nil {
 		say("가지 이름을 읽지 못했습니다")
 	}
-	files, err := out("git", "diff", "--name-only", base+"...HEAD")
+	files, err := out("git", "-c", "core.quotepath=false", "diff", "--name-only", "--no-renames", base+"...HEAD")
 	if err != nil {
 		say("%s와 견주지 못했습니다", base)
 	}
 	n := 0
 	for _, f := range strings.Fields(files) {
 		n++
-		if !allowed(branch, path.Clean(f)) {
+		c, err := changeOf(base, f)
+		if err != nil {
+			say("%s가 어떻게 바뀌었는지 읽지 못했습니다", f)
+		}
+		if !allowed(branch, path.Clean(f), c) {
 			say("%s 가지에서 고칠 수 없는 파일입니다: %s (%s의 것)", branch, f, owner(f))
 		}
 	}

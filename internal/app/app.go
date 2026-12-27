@@ -18,6 +18,7 @@ import (
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/drill"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/engine"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/engine/kopia"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/manifest"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/paper"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/platform"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/platform/local"
@@ -66,7 +67,11 @@ type App struct {
 	making  sync.Mutex           // 보관할 곳을 만들거나 바꾸는 일은 한 번에 하나
 	tried   map[string]time.Time // 때가 돼서 스스로 백업한 마지막 때. 기록장에 못 적을 때만 본다
 	farAt   map[string]farTimes  // 다른 장소마다: 마지막으로 해 본 때
-	unsaid  bool                 // 결과를 기록장에 쓰지 못한 적이 있다. 쓸 수 있을 때까지 아무것도 초록이 아니다
+	// again 은 한 순간을 붙잡은 사본(from)에서 읽은 기록표를 원본(root)에 다시 묻는 일이다. 쓰던 파일의 끝이 아직 디스크에 안 내려갔으면 붙잡은 사본에는 0으로
+	// 들어 있다. 엔진도 기록표도 같은 0을 읽으므로, 다시 묻지 않으면 틀린 것이 "모두 같음"이 된다. 비어 있으면 붙잡지 않고 원래 자리를 읽는다.
+	// 리눅스에는 붙잡는 기능이 없어 비어 있다. Windows는 아직 제 순서(backup_windows.go)로 백업한다.
+	again  func(t *manifest.Table, from, root string) error
+	unsaid bool // 결과를 기록장에 쓰지 못한 적이 있다. 쓸 수 있을 때까지 아무것도 초록이 아니다
 }
 
 // Job 은 사람이 시켰거나 일정이 시킨 일 하나다. 한 줄에서 한 번에 하나씩만 돈다.

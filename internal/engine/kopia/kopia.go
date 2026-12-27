@@ -17,6 +17,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/engine"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/proc"
@@ -368,7 +370,13 @@ func (x *session) Backup(ctx context.Context, b engine.BackupSpec, p engine.Prog
 // ignorePattern 은 상대 경로 하나를 그 자리의 것만 가리키는 규칙으로 바꾼다. 특별한 뜻이 있는 글자는 글자 그대로 본다.
 func ignorePattern(rel string) string {
 	rel = strings.Trim(filepath.ToSlash(rel), "/")
-	return "/" + strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`, `]`, `\]`, `!`, `\!`, `#`, `\#`, ` `, `\ `).Replace(rel) // 끝의 빈칸은 그냥 두면 Kopia가 잘라 옆의 폴더가 빠진다
+	tail := ""
+	// 끝의 공백류(탭, 줄바꿈, 전각 빈칸)는 그냥 두면 Kopia가 잘라 옆의 파일이 빠지고 정작 이것은 안 빠진다. macOS의 "Icon\r"이 그런 이름이다.
+	// 앞에 \를 붙이면 유니코드 공백에서 규칙 전체가 틀렸다고 백업이 실패한다. 대괄호로 싸면 어느 것이나 된다
+	if r, n := utf8.DecodeLastRuneInString(rel); r != ' ' && unicode.IsSpace(r) {
+		rel, tail = rel[:len(rel)-n], "["+string(r)+"]"
+	}
+	return "/" + strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`, `]`, `\]`, `!`, `\!`, `#`, `\#`, ` `, `\ `).Replace(rel) + tail // 끝의 빈칸은 그냥 두면 Kopia가 잘라 옆의 폴더가 빠진다
 }
 
 func lastJSON(b []byte) []byte {
@@ -491,10 +499,10 @@ func (n *names) line() {
 	n.have = false
 	rel, ok := strings.CutPrefix(n.now, n.prefix)
 	name, dir := strings.CutSuffix(rel, "/")
-	key := func(s string) (k [16]byte) { h := sha256.Sum256([]byte(s)); copy(k[:], h[:]); return }
+	key := func(s string) (k [16]byte) { h := sha256.Sum256([]byte(foldHere(s))); copy(k[:], h[:]); return }
 	up := path.Dir(name)
 	_, twice := n.seen[key(name)]
-	if !ok || name == "" || path.Clean(name) != name || !filepath.IsLocal(filepath.FromSlash(name)) || twice || up != "." && !n.seen[key(up)] {
+	if !ok || name == "" || path.Clean(name) != name || !filepath.IsLocal(filepath.FromSlash(name)) || twice || up != "." && !n.seen[key(up)] || badHere(name) {
 		n.bad = n.now
 		return
 	}

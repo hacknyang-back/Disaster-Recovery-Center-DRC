@@ -244,7 +244,7 @@ func (a *App) drillDB(ctx context.Context, j *Job, it core.Item, room string, fr
 	if r.Problem != "" {
 		return named(r.Problem, r.Detail)
 	}
-	j.Detail = strings.Join(r.Notes, "\n")
+	a.note(j, strings.Join(r.Notes, "\n"))
 	return nil
 }
 

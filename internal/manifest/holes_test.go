@@ -185,3 +185,29 @@ func TestCandidateNamesAreLiteral(t *testing.T) {
 		t.Errorf("%q", got)
 	}
 }
+
+// 늘 바뀌는 파일은 견주지 않는다. 그래도 읽히지 않아 담기지 않은 것은 말한다. 말하지 않으면 엔진이 옛 내용을 이어 담고 초록이 된다.
+func TestVolatileButUnreadable(t *testing.T) {
+	src := t.TempDir()
+	put(t, src, map[string]string{"logs/a.log": "하나", "logs/b.log": "둘"})
+	p := filepath.Join(src, "logs/a.log")
+	if err := os.Chmod(p, 0); err != nil {
+		t.Fatal(err)
+	}
+	if f, err := os.Open(p); err == nil {
+		_ = f.Close()
+		t.Skip("NOT RUN: 이 계정은 무엇이든 읽는다")
+	}
+	tb, _ := build(t, src, core.Scope{Volatile: []string{"logs"}}, Options{})
+	if err := tb.Settle(context.Background(), src, nil); err != nil {
+		t.Fatal(err)
+	}
+	if u := tb.Unread(); len(u) != 1 || u[0] != "logs/a.log" {
+		t.Fatalf("못 읽은 것을 말하지 않는다: %v", u)
+	}
+	for _, e := range tb.Entries {
+		if e.Path == "logs/b.log" && (!e.Vol || e.Why != "") {
+			t.Errorf("%+v", e)
+		}
+	}
+}

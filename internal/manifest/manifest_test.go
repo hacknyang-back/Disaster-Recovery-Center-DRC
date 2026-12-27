@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -236,5 +237,25 @@ func TestDamagedManifest(t *testing.T) {
 	tb.Entries[0].Path = "../밖"
 	if _, _, _, err := tb.Compare(ctx, src); err == nil || !strings.Contains(err.Error(), "폴더 밖") {
 		t.Errorf("폴더 밖을 가리키는 기록표를 따랐다: %v", err)
+	}
+}
+
+// 폴더 밖을 가리키는 링크는 사본에 내용이 없다. 어느 운영체제에서 견주든 밖이라고 말해야 한다.
+func TestLinkOut(t *testing.T) {
+	want := map[string]bool{"a.txt": false, "sub/a.txt": false, "..": true, "../x": true, "/usr": true, "/": true}
+	if runtime.GOOS == "windows" {
+		for _, to := range []string{`\usr`, `C:\Windows`, `C:x`, `\\서버\공유\x`, `..\x`} {
+			want[to] = true
+		}
+	} else {
+		want[`\usr`] = false // 리눅스에서는 그런 이름의 파일이다
+	}
+	for to, out := range want {
+		if linkOut("링크", to) != out {
+			t.Errorf("%q: 밖인가 %v", to, !out)
+		}
+	}
+	if linkOut("sub/링크", "../a.txt") || !linkOut("sub/링크", "../../a.txt") {
+		t.Error("안쪽 폴더의 링크를 잘못 셌다")
 	}
 }

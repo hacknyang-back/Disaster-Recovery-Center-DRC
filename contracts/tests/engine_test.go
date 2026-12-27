@@ -225,6 +225,13 @@ func TestC1ExcludeOnlyWhatWasAsked(t *testing.T) {
 				there[f] = in
 			}
 			skip = append(skip, "뒤 ", " 앞", "두  칸 ")
+			for i, r := range "\t\n\v\f\r\u0085\u00a0\u2028\u3000" { // 끝의 다른 공백류도 마찬가지다. macOS의 "Icon\r"이 그런 이름이다
+				name := fmt.Sprintf("공%d", i)
+				write(t, filepath.Join(src, name+string(r), "a"), []byte("a"))
+				write(t, filepath.Join(src, name, "b"), []byte("b"))
+				skip = append(skip, name+string(r))
+				there[name+string(r)+"/a"], there[name+"/b"] = false, true
+			}
 		}
 		snap, err := s.Backup(ctx, engine.BackupSpec{ReadFrom: src, RecordAs: "/i_up", Exclude: skip}, nil)
 		if err != nil {

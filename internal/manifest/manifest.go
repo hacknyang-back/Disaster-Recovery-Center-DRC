@@ -20,6 +20,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -211,6 +212,11 @@ func hashFile(ctx context.Context, p string) (string, error) {
 	return "", ctx.Err()
 }
 
+// notNow 는 읽지 못한 것이 아니라 그사이 없어졌거나 다른 프로그램이 쥐고 있는 것이다. 엔진에게 빼라고 하지 않는다.
+func notNow(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.EAGAIN)
+}
+
 func hashText(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
 
 // Build 는 백업하기 바로 앞에서 원본을 직접 읽어 기록표를 만든다.
@@ -241,7 +247,8 @@ func Build(ctx context.Context, root string, head core.ManifestHead, o Options) 
 			prev[Name(e)] = e
 		}
 	}
-	var todo []int
+	var todo, peek []int
+	same := map[int]bool{}  // 늘 바뀌는 파일인데 크기와 시각이 지난번과 같은 것
 	was := map[int]string{} // 크기와 시각이 그대로인데 다시 읽는 파일의 지난 해시
 	err = walk(root, head.Scope, o.LiveDBs, func(rel, abs string, i fs.FileInfo, err error) {
 		if err != nil {
@@ -249,7 +256,11 @@ func Build(ctx context.Context, root string, head core.ManifestHead, o Options) 
 				t.Entries[n-1].Why = WhyUnreadable
 				return
 			}
-			t.Entries = append(t.Entries, Entry{Path: strings.ToValidUTF8(rel, "?"), Type: "f", Why: WhyUnreadable})
+			e := Entry{Path: strings.ToValidUTF8(rel, "?"), Type: "f", Why: WhyUnreadable}
+			if e.Path != rel {
+				e.Raw = []byte(rel) // "?"로만 적으면 그런 이름의 다른 파일을 가리키게 된다
+			}
+			t.Entries = append(t.Entries, e)
 			return
 		}
 		e := entryOf(rel, i)
@@ -272,7 +283,10 @@ func Build(ctx context.Context, root string, head core.ManifestHead, o Options) 
 		switch {
 		case e.Why != "":
 		case Match(head.Scope.Volatile, rel):
-			e.Vol = e.Type != "d"
+			if e.Vol = e.Type != "d"; e.Type == "f" {
+				peek = append(peek, len(t.Entries))
+				same[len(t.Entries)] = had
+			}
 		case e.Type == "l":
 			if to, err := os.Readlink(abs); err == nil {
 				e.Hash = hashText(to)
@@ -305,12 +319,33 @@ func Build(ctx context.Context, root string, head core.ManifestHead, o Options) 
 	err = each(ctx, todo, func(i int) {
 		e := &t.Entries[i]
 		h, err := hashFile(ctx, filepath.Join(root, filepath.FromSlash(Name(*e))))
+		if notNow(err) {
+			e.Why = WhyChanging
+			return
+		}
 		if err != nil {
 			e.Why = WhyUnreadable
 			return
 		}
 		e.Hash = h
 	})
+	if err == nil { // 늘 바뀌는 파일은 견주지 않지만, 담기지 않은 것은 말해야 한다. 열리는지만 본다
+		err = each(ctx, peek, func(i int) {
+			e := &t.Entries[i]
+			p := filepath.Join(root, filepath.FromSlash(Name(*e)))
+			var err error
+			if same[i] { // 크기와 시각이 지난번과 같으면 엔진은 열어 보지 않는다. 열리기만 하고 읽히지 않는 것(디스크 오류)을 우리가 알아내야 한다
+				_, err = hashFile(ctx, p)
+			} else if f, oerr := openPlain(p); oerr == nil {
+				_ = f.Close()
+			} else {
+				err = oerr
+			}
+			if err != nil && ctx.Err() == nil && !notNow(err) {
+				e.Vol, e.Why = false, WhyUnreadable
+			}
+		})
+	}
 	if err != nil {
 		return nil, n, err
 	}
@@ -522,7 +557,19 @@ func hasContent(home, p string) bool {
 
 // linkOut 은 링크가 폴더 밖을 가리키는지다. 전체 경로를 적은 링크는 되살린 뒤에 원래 자리를 가리키므로 밖이다.
 func linkOut(name, to string) bool {
-	return filepath.IsAbs(to) || !filepath.IsLocal(filepath.Join(filepath.Dir(filepath.FromSlash(name)), to))
+	// Windows에서는 "/usr"도 `\usr`도 드라이브가 없어 전체 경로가 아니라고 하지만, 둘 다 맨 위에서 시작하므로 밖이다
+	top := to != "" && os.IsPathSeparator(to[0]) || filepath.VolumeName(to) != ""
+	return top || filepath.IsAbs(to) || !filepath.IsLocal(filepath.Join(filepath.Dir(filepath.FromSlash(name)), to))
+}
+
+// Unread 는 읽지 못한 것의 이름이다. 백업하는 쪽이 엔진에게도 빼라고 한다.
+func (t *Table) Unread() (out []string) {
+	for _, e := range t.Entries {
+		if e.Why == WhyUnreadable {
+			out = append(out, Name(e))
+		}
+	}
+	return
 }
 
 // Under 는 기록표에서 폴더나 파일 하나에 해당하는 부분만 떼어 낸다. 파일 하나면 one이 참이다.
