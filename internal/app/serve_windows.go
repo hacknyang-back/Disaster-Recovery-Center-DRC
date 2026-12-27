@@ -283,7 +283,7 @@ func (d *desk) serve(r *http.Request) (*kept, error) {
 		if err := d.a.enter(at, who); err != nil {
 			return nil, err
 		}
-		if share := windows.ShareOf(at); q.Name == "" && strings.EqualFold(share, at) { // 맨 위에는 폴더 이름이 없어서 이름이 "\"가 된다
+		if share := windows.ShareOf(at); q.Name == "" && share != "" && strings.EqualFold(share, strings.TrimRight(at, `\`)) { // 맨 위에는 폴더 이름이 없어서 이름이 "\"가 된다
 			q.Name = filepath.Base(strings.TrimLeft(share, `\`))
 		}
 		q.Path = at

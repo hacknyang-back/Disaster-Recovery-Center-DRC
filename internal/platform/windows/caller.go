@@ -143,7 +143,10 @@ func ShareReadable(p string) (string, error) {
 		}
 		return nil
 	})
-	return strings.TrimRight(at, `\`), err
+	if share := ShareOf(at); err == nil && strings.EqualFold(strings.TrimRight(at, `\`), share) {
+		at = share + `\` // 맨 위는 두 가지로 적힌다. 링크를 푸는 쪽(filepath.EvalSymlinks)이 쓰는 모양으로 하나로 맞춘다
+	}
+	return at, err
 }
 
 func readable(p string, do func(func() error) error, allowed func(string) error) (at string, err error) {
