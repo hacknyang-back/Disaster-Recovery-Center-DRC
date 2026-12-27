@@ -525,6 +525,10 @@ func (a *App) joinShare(p string, what error) error {
 	if err := windows.JoinShare(share, k.User, k.Password); err != nil {
 		return because(what, err)
 	}
+	// 공유가 없어졌는데도 Windows는 이었다고 할 때가 있다(전의 연결이 남아 있으면). 맨 위가 정말 있는지 본다. 맨 위만 막고 안쪽을 열어 둔 공유도 있으므로 권한은 묻지 않는다
+	if _, err := os.Stat(share + `\`); err != nil && !errors.Is(err, fs.ErrPermission) {
+		return because(what, err)
+	}
 	return nil
 }
 
