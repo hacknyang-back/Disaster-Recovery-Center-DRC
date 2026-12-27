@@ -83,7 +83,7 @@ flowchart LR
 
 **완료:** 약속 시험 C1~C6, C10~C12를 Windows에서 통과한다. 일반 사용자가 서비스의 파일을 바꿀 수 없다. 프로그램을 지워도 사본이 남고, 복구 종이와 엔진만으로 **다른 PC에서** 열린다.
 
-**2026-12-27에 나왔다(v0.3.0).** 완료 기준은 GitHub의 일회용 Windows에서 채웠다. 외장 디스크는 가상 디스크로, 공유 폴더는 같은 컴퓨터의 것으로 대신했다. 진짜 외장 디스크와 USB, NAS, Windows 10, 백신이 켜진 PC는 **NOT RUN**([TO_VERIFY](docs/windows/TO_VERIFY.md)). 다음 할 것: 0.4의 약속 시험 C7~C9를 Windows에서 통과하기, 진짜 외장 디스크와 Windows 10에서 해 보기.
+**만들었고, 아직 발행하지 않았다(2026-12-27).** 발행 문의 전체 시험이 만든 PC에서 둘 떨어진다(링크를 만들 권한이 없다. [TO_VERIFY](docs/windows/TO_VERIFY.md)). 나머지 완료 기준은 GitHub의 일회용 Windows에서 채웠다. 외장 디스크는 가상 디스크로, 공유 폴더는 같은 컴퓨터의 것으로 대신했다. 진짜 외장 디스크와 USB, NAS, Windows 10, 백신이 켜진 PC는 **NOT RUN**([TO_VERIFY](docs/windows/TO_VERIFY.md)). 다음 할 것: 0.4의 약속 시험 C7~C9를 Windows에서 통과하기, 진짜 외장 디스크와 Windows 10에서 해 보기.
 
 ### 0.4 다른 장소 (공)
 
