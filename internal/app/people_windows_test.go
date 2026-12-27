@@ -273,6 +273,12 @@ func TestRulesDoNotLookThroughJunctions(t *testing.T) {
 	if got := o.a.Target().Items[0].Scope.Must; !slices.Equal(got, []string{"안/한글.txt"}) {
 		t.Errorf("폴더 안의 이름은 디스크의 모양으로 맞춰야 한다: %q", got)
 	}
+	for _, r := range []string{"**/*.log", "*/캐시", "안/기록?/x.log", "안/*.log"} { // 이름이 아니라 무늬다
+		must(t, o.web("POST", "/api/item", map[string]any{"id": it.ID, "name": it.Name, "scope": map[string]any{"volatile": []string{r}}, "goal": it.Goal, "schedule": it.Schedule}, &ok))
+		if got := o.a.Target().Items[0].Scope.Volatile; !slices.Equal(got, []string{r}) {
+			t.Errorf("무늬가 그대로 저장돼야 한다: %q", got)
+		}
+	}
 	must(t, save("없는 폴더/아직 없는 것.txt")) // 나중에 생길 것도 정할 수 있다
 	must(t, os.Rename(src, src+" 옮김")) // 더한 다음에 폴더를 남의 폴더로 가는 정션으로 바꿔도 따라가지 않는다
 	junction(t, src, other)

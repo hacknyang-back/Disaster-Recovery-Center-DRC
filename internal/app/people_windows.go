@@ -220,8 +220,14 @@ func (a *App) rulesStay(body []byte, who *windows.Caller) error {
 		return err
 	}
 	root, rules := it.Scope.Path, slices.Concat(q.Scope.Exclude, q.Scope.Volatile, q.Scope.Must)
+	if len(rules) == 0 {
+		return nil
+	}
 	if windows.ShareOf(root) != "" { // 부탁한 사람의 로그인이 아니라 맡긴 계정으로 본다. 맡긴 사람이 아니면 볼 수 없다
 		if err := a.lentBy(root, who.SID, who.Admin); err != nil {
+			return err
+		}
+		if err := a.joinShare(root); err != nil {
 			return err
 		}
 		return stay(root, rules)
@@ -264,6 +270,9 @@ func stay(root string, rules []string) error {
 			}
 			if err != nil {
 				return fmt.Errorf("열어 볼 수 없는 폴더 안의 것은 정할 수 없습니다: %s\n%w", rule, err)
+			}
+			if strings.ContainsAny(p, "*?") {
+				break // "늘 바뀌는 파일"의 무늬다(**/*.log). 이런 이름은 디스크에 없으므로 저장하는 쪽도 여기서 멈춘다
 			}
 			at = filepath.Join(at, onDisk(filepath.Join(root, at), p, seen))
 		}
