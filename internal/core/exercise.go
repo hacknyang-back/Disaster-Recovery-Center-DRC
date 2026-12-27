@@ -154,6 +154,8 @@ type Exercise struct {
 	Where    string    `json:"where,omitempty"`
 	PaperID  string    `json:"paper_id,omitempty"` // 무엇으로 열었나
 	Hints    []Hint    `json:"hints,omitempty"`
+	Best     time.Time `json:"best,omitzero"`   // 노아가 권한 때. 비었으면 지금 모습
+	Found    []Seen    `json:"found,omitempty"` // 항목마다 가장 새 자료가 보이는 때
 	Choice   Choice    `json:"choice"`
 	Plan     Plan      `json:"plan"`
 	Approved *Approval `json:"approved,omitempty"`
@@ -164,14 +166,33 @@ type Exercise struct {
 
 // Hint 는 되살릴 때를 고르는 데 도움이 되는 사실이다. 고르는 것은 사람이다.
 type Hint struct {
-	At  time.Time `json:"at"`
+	At  time.Time `json:"at,omitzero"` // 비었으면 지금 모습
 	Why string    `json:"why"`
+}
+
+// Seen 은 항목 하나의 가장 새 자료가 보이는 때다. 도둑이 항목마다 다른 때에 건드렸을 수 있다.
+type Seen struct {
+	Item string    `json:"item"`
+	At   time.Time `json:"at,omitzero"` // 비었으면 지금 모습
+}
+
+// Opens 는 항목 하나를 어느 때의 모습으로 여는가다. 노아가 권한 대로면 항목마다 다를 수 있다.
+func (e Exercise) Opens(item string) time.Time {
+	if e.Choice.Auto {
+		for _, s := range e.Found {
+			if s.Item == item {
+				return s.At
+			}
+		}
+	}
+	return e.Choice.At
 }
 
 // Choice 는 사람이 고르고 승인하는 것이다.
 type Choice struct {
 	At   time.Time `json:"at,omitzero"`    // 저장소를 이 시각의 모습으로 연다. 비우면 지금
 	DBAt time.Time `json:"db_at,omitzero"` // 진짜 재해: DB를 이 시각까지 되돌린다
+	Auto bool      `json:"auto,omitempty"` // 노아가 권한 때 그대로다. 항목마다 Found의 때로 열고, 진짜 재해에서는 되살아나지 않으면 앞선 모습도 찾는다
 	Into string    `json:"into,omitempty"` // 진짜 재해: 되살릴 새 폴더
 }
 
@@ -207,7 +228,7 @@ type ItemLog struct {
 
 // Hash 는 승인이 묶이는 값이다. 순서표, 고른 때, 저장소, 훈련인지 진짜인지 가운데 하나만 달라져도 달라진다.
 func (e Exercise) Hash() string {
-	b, _ := json.Marshal([]any{e.ID, e.Target, e.Real, e.Since, e.Store, e.Where, e.Choice, e.Plan})
+	b, _ := json.Marshal([]any{e.ID, e.Target, e.Real, e.Since, e.Store, e.Where, e.Best, e.Found, e.Choice, e.Plan})
 	h := sha256.Sum256(b)
 	return hex.EncodeToString(h[:])
 }

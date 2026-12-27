@@ -42,7 +42,8 @@ type DBResult struct {
 	Proof   platform.Proof `json:"proof"`
 	Problem string         `json:"problem,omitempty"`
 	Detail  string         `json:"detail,omitempty"`
-	AsOf    time.Time      `json:"as_of,omitzero"` // 어느 순간까지 되살렸나
+	BadBase bool           `json:"bad_base,omitempty"` // 전체 사본의 파일이 빠졌거나 바뀌었다
+	AsOf    time.Time      `json:"as_of,omitzero"`     // 어느 순간까지 되살렸나
 	Scope   core.Scope     `json:"scope"`
 	DB      core.DBCompare `json:"db"`
 	Rows    int64          `json:"rows"`
@@ -92,6 +93,7 @@ func DB(ctx context.Context, in io.Reader) (r DBResult) {
 	t0 := time.Now()
 	root := filepath.Join(j.Room, DataDir)
 	if err := pgroom.Verify(ctx, j.Bin, filepath.Join(root, "data")); err != nil {
+		r.BadBase = errors.Is(err, engine.ErrCorrupt)
 		return fail(err)
 	}
 	p := &pgroom.Room{Bin: j.Bin, Root: root, WAL: filepath.Join(j.Room, LogDir, WALDir), Fast: !j.Keep, Srv: m.Server, Log: l}

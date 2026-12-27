@@ -45,6 +45,9 @@
     "confirmed": {
      "type": "boolean"
     },
+    "days": {
+     "type": "integer"
+    },
     "digest": {
      "type": "string"
     },
@@ -142,7 +145,13 @@
     "second": {
      "type": "integer"
     },
+    "shut": {
+     "type": "string"
+    },
     "skew_sec": {
+     "type": "integer"
+    },
+    "strange": {
      "type": "integer"
     },
     "took": {
@@ -166,6 +175,10 @@
       "array",
       "null"
      ]
+    },
+    "touched": {
+     "format": "date-time",
+     "type": "string"
     },
     "unextended": {
      "type": "integer"
@@ -196,6 +209,9 @@
     "ledger",
     "exercise"
    ],
+   "type": "string"
+  },
+  "where": {
    "type": "string"
   }
  },

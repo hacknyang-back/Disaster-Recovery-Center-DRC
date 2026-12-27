@@ -23,6 +23,10 @@
    ],
    "type": "object"
   },
+  "best": {
+   "format": "date-time",
+   "type": "string"
+  },
   "by": {
    "type": "string"
   },
@@ -32,6 +36,9 @@
     "at": {
      "format": "date-time",
      "type": "string"
+    },
+    "auto": {
+     "type": "boolean"
     },
     "db_at": {
      "format": "date-time",
@@ -51,6 +58,28 @@
   "format": {
    "const": "drc-exercise/1"
   },
+  "found": {
+   "items": {
+    "additionalProperties": false,
+    "properties": {
+     "at": {
+      "format": "date-time",
+      "type": "string"
+     },
+     "item": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "item"
+    ],
+    "type": "object"
+   },
+   "type": [
+    "array",
+    "null"
+   ]
+  },
   "hints": {
    "items": {
     "additionalProperties": false,
@@ -64,7 +93,6 @@
      }
     },
     "required": [
-     "at",
      "why"
     ],
     "type": "object"
@@ -784,7 +812,6 @@
         }
        },
        "required": [
-        "at",
         "why"
        ],
        "type": "object"

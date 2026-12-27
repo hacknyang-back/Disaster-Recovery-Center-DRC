@@ -150,7 +150,11 @@ func showExercise(s app.State) {
 		}
 	}
 	for _, h := range e.Hints {
-		fmt.Fprintf(out1, "  · %s: %s\n", core.Stamp(h.At), h.Why)
+		at := "지금"
+		if !h.At.IsZero() {
+			at = core.Stamp(h.At)
+		}
+		fmt.Fprintf(out1, "  · %s: %s\n", at, h.Why)
 	}
 	if e.Store != "" {
 		at := "지금 모습"
@@ -158,6 +162,11 @@ func showExercise(s app.State) {
 			at = core.Stamp(e.Choice.At) + "의 모습"
 		}
 		fmt.Fprintf(out1, "  저장소: %s을 %s으로 엽니다\n", e.Where, at)
+		if e.Choice.Auto && e.Real {
+			fmt.Fprintln(out1, "  되살아나지 않으면 저장소의 앞선 모습도 찾아봅니다")
+		} else if e.Choice.Auto && slices.ContainsFunc(e.Found, func(s core.Seen) bool { return !s.At.Equal(e.Best) }) {
+			fmt.Fprintln(out1, "  항목마다 가장 새 자료가 보이는 때가 달라, 저마다 그때의 모습으로 엽니다")
+		}
 		if e.Choice.Into != "" {
 			fmt.Fprintln(out1, "  되살릴 자리:", e.Choice.Into)
 		}

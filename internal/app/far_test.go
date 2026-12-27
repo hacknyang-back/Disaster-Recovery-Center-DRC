@@ -132,7 +132,9 @@ func TestFarPlace(t *testing.T) {
 	if d := j.Result.(core.Drill); d.Result != core.ResOK || d.From.OpenedAt.IsZero() {
 		t.Fatalf("공격 전으로 열지 못했다: %+v", d)
 	}
-	t.Logf("공격 전으로 연 뒤: %+v", w.farCell())
+	if c := w.farCell(); c.State == core.Proven { // 지금 모습은 여전히 망가져 있다. 지난 모습이 되살아난 것으로 초록을 켜지 않는다
+		t.Fatalf("지난 모습으로 연 시험이 지금의 초록이 됐다: %+v", c)
+	}
 
 	// 노아 없이 종이의 명령만으로도 같은 일이 된다. 그냥 열면 안 열리고, 종이를 만든 때로 열면 사본이 보인다
 	home := t.TempDir()
@@ -204,4 +206,52 @@ func TestFarSpecIsChecked(t *testing.T) {
 			t.Errorf("%s: 받았다 %+v", name, s)
 		}
 	}
+}
+
+// 보관하는 곳을 옮기면 다른 장소에는 새 사본이 못 간다. 그것을 말하고, 옛 사본은 그대로 두고, 초록이라고 하지 않는다.
+func TestMoveTellsAboutTheFarPlace(t *testing.T) {
+	w := newWorld(t)
+	srv := s3test.New(t, 30, farPrefix)
+	w.ok(w.a.Backup(w.item))
+	id, _ := w.far(srv, true)
+	w.ok(w.a.Copy(id))
+	_, note, err := w.a.MoveOffice(ctx, filepath.Join(filepath.Dir(w.dst), "새 디스크"))
+	must(t, err)
+	if !strings.Contains(note, "앞이름") {
+		t.Errorf("말하지 않았다: %q", note)
+	}
+	w.ok(w.a.Backup(w.item))
+	if j := w.wait(w.a.Copy(id)); !strings.Contains(j.Error+j.Detail, "서로 다릅니다") {
+		t.Errorf("섞었거나 까닭을 모른다: %+v", j)
+	}
+	if c := w.farCell(); c.State == core.Proven {
+		t.Errorf("%+v", c)
+	}
+}
+
+// 복사가 도는 동안 새로 백업하고 보내 달라고 하면, 도는 것으로 대신하지 않는다.
+func TestCopyAskedWhileCopying(t *testing.T) {
+	w := newWorld(t)
+	srv := s3test.New(t, 30, farPrefix)
+	w.ok(w.a.Backup(w.item))
+	id, _ := w.far(srv, false)
+	first := w.a.Copy(id)
+	for range 2000 {
+		if first.running(w.a) {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	second := w.a.Copy(id)
+	if second.ID == first.ID || w.a.Copy(id).ID != second.ID {
+		t.Error("도는 일로 대신했거나, 기다리는 일을 두 번 넣었다")
+	}
+	w.ok(first)
+	w.ok(second)
+}
+
+func (j *Job) running(a *App) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return !j.Start.IsZero()
 }

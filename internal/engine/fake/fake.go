@@ -232,6 +232,8 @@ func (x *session) Restore(_ context.Context, id, sub string, into engine.EmptyDi
 	return st, nil
 }
 
+func (x *session) Whole(context.Context, []string) error { return nil }
+
 func (x *session) VerifyPart(_ context.Context, part, of int) (r engine.VerifyResult, err error) {
 	ents, err := os.ReadDir(filepath.Join(x.dir, "data"))
 	if err != nil {

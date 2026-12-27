@@ -155,6 +155,9 @@ func TestExerciseAfterAnAttack(t *testing.T) {
 	if len(e.Hints) != 1 || e.Choice.At.IsZero() || !strings.Contains(e.Hints[0].Why, "건드렸습니다") {
 		t.Fatalf("건드린 것을 말하지 않는다: %+v", e.Hints)
 	}
+	if !e.Choice.Auto || len(e.Found) != 1 || !e.Opens(w.item).Equal(e.Best) {
+		t.Fatalf("항목마다 어느 때로 열지 정하지 않았다: %+v", e.Found)
+	}
 	if err := w.a.ApproveExercise(e.Hash()); err == nil {
 		t.Fatal("되살릴 자리를 정하지 않았는데 승인된다")
 	}
@@ -173,7 +176,7 @@ func TestExerciseAfterAnAttack(t *testing.T) {
 	}
 	must(t, w.a.OpenExercise(ctx, id, pw, p.AccessKey, p.SecretKey))
 	got := w.restored()
-	if l := got.Items[0]; !l.OK || l.Path == "" || !strings.HasPrefix(l.Path, into) {
+	if l := got.Items[0]; !l.OK || l.Path == "" || !strings.HasPrefix(l.Path, into) || !l.Drill.From.OpenedAt.Equal(e.Best) {
 		t.Fatalf("%+v", l)
 	}
 	if n, _ := filepath.Glob(filepath.Join(got.Items[0].Path, "*")); len(n) == 0 {

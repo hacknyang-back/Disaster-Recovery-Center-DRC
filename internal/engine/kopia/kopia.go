@@ -177,7 +177,7 @@ func (e Engine) Open(ctx context.Context, r engine.Repo, s engine.Secrets, o eng
 			args = append(args, "--disable-tls")
 		}
 		if !o.At.IsZero() {
-			args = append(args, "--point-in-time="+o.At.UTC().Format(time.RFC3339))
+			args = append(args, "--point-in-time="+o.At.UTC().Format(time.RFC3339Nano)) // 초를 자르면 그 초에 올라온 마지막 조각이 빠진다
 		}
 	} else {
 		args = append(args, "filesystem", "--path="+r.Path)
@@ -261,7 +261,7 @@ var signs = []struct {
 	{regexp.MustCompile(`found existing data in storage|repository already initialized`), engine.ErrRepoExists},
 	{regexp.MustCompile(`no space left on device|disk quota exceeded|XMinioStorageFull|QuotaExceeded|EntityTooLarge`), engine.ErrFull},
 	{regexp.MustCompile(`unsupported (repository|format) version|incompatible.*version|requires.*newer`), engine.ErrTooNew},
-	{regexp.MustCompile(`(?i)message authentication failed|checksum|corrupt|invalid (data|content|blob)|unable to decrypt|decryption|BLOB not found|blob.*not found|truncated|unexpected EOF|malformed`), engine.ErrCorrupt},
+	{regexp.MustCompile(`(?i)message authentication failed|checksum|corrupt|invalid (data|content|blob)|(content|object|index)[^\n]*not found|unable to decrypt|decryption|BLOB not found|blob.*not found|truncated|unexpected EOF|malformed`), engine.ErrCorrupt},
 	{regexp.MustCompile(`(?i)access ?denied|InvalidAccessKeyId|SignatureDoesNotMatch|\b403\b|permission denied|read-only`), engine.ErrDenied},
 	{regexp.MustCompile(`(?i)connection refused|no such host|i/o timeout|deadline exceeded|network is unreachable|connection reset|TLS handshake|no route to host|cannot access storage path`), engine.ErrUnreachable},
 }
@@ -589,6 +589,16 @@ func (x *session) VerifyPart(ctx context.Context, part, of int) (engine.VerifyRe
 		return r, engine.ErrCorrupt
 	}
 	return r, nil
+}
+
+// Whole 은 사본마다 폴더 목록을 끝까지 따라가, 쓰는 조각이 저장소에 모두 있는지 본다. 자료를 읽지는 않으므로 빠르다.
+func (x *session) Whole(ctx context.Context, ids []string) error {
+	for l := range slices.Chunk(ids, 50) {
+		if _, err := x.run(ctx, append([]string{"snapshot", "verify", "--verify-files-percent=0"}, l...)...); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Prune 은 보관 규칙에 맞지 않는 옛 사본을 지운다. 사무실 저장소에서만 하고, 항목마다 가장 새 사본은 언제나 남긴다.

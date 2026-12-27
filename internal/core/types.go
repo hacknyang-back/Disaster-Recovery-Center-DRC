@@ -322,6 +322,7 @@ type Check struct {
 	ID     string     `json:"id"`
 	Target string     `json:"target"`
 	Store  string     `json:"store,omitempty"`
+	Where  string     `json:"where,omitempty"`                                                                                          // 다른 장소면 확인한 자리. 설정에서 자리를 바꾸면 옛 자리의 확인은 쓰지 않는다
 	What   string     `json:"what" enum:"read_part,store_fit,lock_floor,paper,clock,heartbeat,ack,notify,mark,present,ledger,exercise"` // 확인한 것의 이름
 	At     time.Time  `json:"at"`
 	Value  CheckValue `json:"value"`
@@ -335,13 +336,14 @@ type CheckValue struct {
 	Of   int `json:"of,omitempty"`
 	Bad  int `json:"bad,omitempty"`
 
-	Gone []string `json:"gone,omitempty"` // present: 있다고 알던 사본 가운데 저장소에 없는 것
+	Gone []string `json:"gone,omitempty"` // present: 있다고 알던 사본 가운데 저장소에 없는 것. lock_floor: 사무실에는 있는데 다른 장소에서 사라진 것
 	Back []string `json:"back,omitempty"` // present: 없다가 다시 보이는 것
 	New  []string `json:"new,omitempty"`  // present: 저장소에는 온전히 있는데 우리 기록에는 없는 것. 기록이 빠졌다는 뜻이다
 
 	Lock  string    `json:"lock,omitempty" enum:"direct,indirect,none,unknown"` // store_fit: direct, indirect, none, unknown
 	Fit   []FitLine `json:"fit,omitempty"`
 	Until time.Time `json:"until,omitzero"`
+	Days  int       `json:"days,omitempty"` // 올리면 저절로 붙는 잠금의 날수
 
 	Floor      time.Time `json:"floor,omitzero"` // lock_floor
 	Objects    int       `json:"objects,omitempty"`
@@ -349,6 +351,9 @@ type CheckValue struct {
 	Unlocked   int       `json:"unlocked,omitempty"`
 	Hidden     int       `json:"hidden,omitempty"`
 	Second     int       `json:"second,omitempty"`
+	Touched    time.Time `json:"touched,omitzero"`  // 남이 숨기거나 덮은 때 가운데 가장 늦은 것. 저장소의 시계
+	Strange    int       `json:"strange,omitempty"` // 우리가 올리지 않은 조각
+	Shut       string    `json:"shut,omitempty"`    // 지금의 모습이 열리지 않는 까닭
 	OK         bool      `json:"ok,omitempty"`
 
 	PaperID    string `json:"paper_id,omitempty"` // paper

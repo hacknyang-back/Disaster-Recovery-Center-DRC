@@ -20,7 +20,6 @@ import (
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/paper"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/report"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/rescue"
-	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/s3"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/third_party"
 )
 
@@ -213,6 +212,9 @@ func (a *App) seal(result string) error {
 	return a.record(core.Evidence{Check: &c})
 }
 
+// lookFor 는 지난 모습을 찾아보는 데 쓰는 시간이다. 사람이 화면 앞에서 기다린다.
+const lookFor = 5 * time.Minute
+
 // OpenExercise 는 사람이 종이를 보고 친 값만으로 저장소를 연다. 이 컴퓨터에 저장된 암호와 열쇠는 쓰지 않는다.
 func (a *App) OpenExercise(ctx context.Context, id, password, access, secret string) error {
 	a.exMu.Lock()
@@ -243,44 +245,42 @@ func (a *App) OpenExercise(ctx context.Context, id, password, access, secret str
 	for _, it := range t.Items {
 		p.Items = append(p.Items, paper.Item{ID: it.ID, Name: it.Label(), Kind: it.Kind, Rank: it.Rank})
 	}
-	e, hints, at := a.ex, []core.Hint{}, time.Time{}
+	was := a.ex.ID
+	a.exMu.Unlock() // 찾는 동안에도 화면은 움직인다
+	look, stop := context.WithTimeout(ctx, lookFor)
+	m, err := rescue.Look(look, rescue.Options{Paper: p, Engine: a.eng})
+	late := look.Err() != nil && ctx.Err() == nil
+	stop()
+	a.exMu.Lock()
+	e := a.ex
+	switch {
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case e == nil || e.ID != was:
+		return errNoExercise
+	case late:
+		return errors.New("저장소의 지난 모습이 너무 많아 다 보지 못했습니다. 새 컴퓨터에서 하듯 종이의 drc rescue로 되살리세요")
+	case err != nil:
+		return err
+	case len(m.Found) == 0:
+		return errors.New("열렸지만 되살릴 사본이 없습니다")
+	}
+	hints := m.Hints
+	if m.Touched {
+		a.exLock = a.KeepLocks(s.ID).ID // 알았으면 잠금부터 늘리고, 언제 알았는지 적는다. 저장된 열쇠를 쓰지만 되살리는 데는 쓰지 않는다
+	}
 	if s.Kind == "s3" {
-		d, err := s3.See(ctx, repoOf(s), p.Secrets())
-		switch {
-		case ctx.Err() != nil:
-			return ctx.Err()
-		case errors.Is(err, engine.ErrUnreachable), errors.Is(err, s3.ErrKey), errors.Is(err, s3.ErrClock):
-			return err
-		case err == nil && d.Any():
-			at = d.Before
-			hints = append(hints, core.Hint{At: at.UTC(), Why: fmt.Sprintf("누가 저장소를 건드렸습니다(숨긴 것 %d개, 덮은 것 %d개). 그 바로 앞입니다", d.Hidden, d.Covered)})
-			a.exLock = a.KeepLocks(s.ID).ID // 알았으면 잠금부터 늘리고, 언제 알았는지 적는다. 저장된 열쇠를 쓰지만 되살리는 데는 쓰지 않는다
-		}
 		for _, r := range a.sudden() { // 자료 쪽이 이상한 날. 되살려서 같아도 이미 망가진 자료일 수 있다
 			hints = append(hints, core.Hint{At: r.Start.UTC(), Why: fmt.Sprintf("%s의 백업이 갑자기 많이 바뀌었고 아무도 확인하지 않았습니다. 그 바로 앞입니다", core.Stamp(r.Start))})
 		}
-	}
-	x, err := a.eng.Open(ctx, repoOf(s), p.Secrets(), engine.OpenOpts{ReadOnly: true, At: at})
-	if err != nil {
-		return err
-	}
-	defer x.Close()
-	all, err := x.List(ctx)
-	if err != nil {
-		return err
-	}
-	if len(whole(all, "")) == 0 {
-		return errors.New("열렸지만 되살릴 사본이 없습니다")
 	}
 	i := slices.IndexFunc(e.Plan.Steps, func(s core.Step) bool { return s.Action == core.ActOpen })
 	l := &e.Steps[i]
 	if a.exPaper = &p; l.State != "doing" { // 노아가 꺼졌다 켜져서 다시 연 것이다
 		return a.advance()
 	}
-	e.Store, e.Place, e.Where, e.PaperID, e.Hints, e.Choice.At = s.ID, s.Place, s.Where(), t.PaperID, hints, at.UTC()
-	if e.Machine.Link = link(s); at.IsZero() {
-		e.Choice.At = time.Time{}
-	}
+	e.Store, e.Place, e.Where, e.PaperID, e.Hints, e.Choice.At = s.ID, s.Place, s.Where(), t.PaperID, hints, m.Best
+	e.Machine.Link, e.Best, e.Found, e.Choice.Auto = link(s), m.Best, m.Found, true
 	l.State, l.End, l.By = "done", a.now().UTC(), who()
 	c := core.Check{Target: t.ID, What: "paper", At: a.now(), Value: core.CheckValue{PaperID: t.PaperID, Opened: true, Confirmed: true}}
 	return errors.Join(a.advance(), a.record(core.Evidence{Check: &c}))
@@ -338,6 +338,7 @@ func (a *App) ChooseExercise(q core.Choice) (hash string, err error) {
 		}
 	}
 	q.At, q.DBAt = utc(q.At), utc(q.DBAt)
+	q.Auto = q.At.Equal(e.Best)
 	e.Choice, e.Approved = q, nil
 	i := slices.IndexFunc(e.Plan.Steps, func(s core.Step) bool { return s.Action == core.ActChoose })
 	e.Steps[i].State, e.Steps[i].End = "doing", time.Time{}
@@ -520,7 +521,7 @@ func (a *App) exerciseDrill(ctx context.Context, j *Job, it core.Item, e core.Ex
 	if err != nil {
 		return core.Drill{}, err
 	}
-	return a.drillOnce(ctx, j, it, s, "", e.Choice.At, "disaster", sec)
+	return a.drillOnce(ctx, j, it, s, "", e.Opens(it.ID), "disaster", sec)
 }
 
 // realRestore 는 진짜 재해다. drc rescue와 같은 길로, 새 폴더에 되살려 남긴다. 켜는 것은 사람이 한다.
@@ -536,6 +537,9 @@ func (a *App) realRestore(ctx context.Context, j *Job, e core.Exercise, p paper.
 			o.PG = it.DB.BinDir
 		}
 	}
+	if e.Choice.Auto { // drc rescue와 똑같이 새 자료부터 찾아 간다
+		o.Before = time.Time{}
+	}
 	run, done := a.spare(ctx, "")
 	rs, err := rescue.Run(run, o)
 	if err = done(err); err != nil {
@@ -546,7 +550,7 @@ func (a *App) realRestore(ctx context.Context, j *Job, e core.Exercise, p paper.
 		return l, errors.New("이 항목의 사본이 없습니다")
 	}
 	rs[i].Goal, rs[i].Name = it.Goal, it.Label()
-	return rs[i].Log(core.From{Store: e.Store, Place: e.Place, Where: e.Where, OpenedAt: e.Choice.At}, e.Machine), nil
+	return rs[i].Log(core.From{Store: e.Store, Place: e.Place, Where: e.Where}, e.Machine), nil
 }
 
 // PastExercise 는 목록에 보일 만큼만 담은 훈련 기록이다.

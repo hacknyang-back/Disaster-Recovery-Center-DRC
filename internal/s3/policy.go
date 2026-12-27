@@ -53,7 +53,18 @@ func statements(role, bucket, prefix string) []statement {
 
 // UserPolicy 는 사람(IAM 사용자)에게 붙이는 권한 문서다. AWS에서 쓴다.
 // 목록 보기는 통 전체에 걸린다. 자리마다 좁히는 조건은 회사마다 달라 넣지 않았다. 남의 자리의 이름은 보이지만 내용은 못 읽는다.
-func UserPolicy(role, bucket, prefix string) string { return doc(statements(role, bucket, prefix)) }
+// 잠금 지기 열쇠를 빼앗겨도 수십 년을 잠가 요금을 물리지 못하게, 한 번에 40일까지만 늘리게 한다. 통에 붙이는 문서에는 넣지 않았다. 이 조건을 모르는 저장소가 있다.
+func UserPolicy(role, bucket, prefix string) string {
+	l := statements(role, bucket, prefix)
+	if role == "lock" {
+		o := l[1]
+		l[1].Action = []string{"s3:GetObjectRetention"}
+		o.Sid, o.Action = role+"Extend", []string{"s3:PutObjectRetention"}
+		o.Condition = map[string]any{"NumericLessThanEquals": map[string]string{"s3:object-lock-remaining-retention-days": "40"}}
+		l = append(l, o)
+	}
+	return doc(l)
+}
 
 // Policy 는 통에 붙이는 권한 문서다. users는 열쇠의 이름마다 그 계정이다.
 func Policy(bucket, prefix string, users map[string]string) string {

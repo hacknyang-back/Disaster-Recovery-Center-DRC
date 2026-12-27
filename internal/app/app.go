@@ -86,6 +86,7 @@ type Job struct {
 	Result any       `json:"result,omitempty"`
 
 	far    bool // 다른 장소로 보내는 줄
+	anew   bool // 이미 시작한 같은 일로 대신하지 않는다
 	do     func(context.Context, *Job) (any, error)
 	cancel context.CancelFunc
 	fin    chan struct{}
@@ -642,6 +643,9 @@ func (a *App) office(ctx context.Context, path string, move bool) (id, note stri
 	}
 	if move { // 옛 곳의 사본은 그대로 남는다. 지금까지의 변경 기록도 짝이 있는 그곳에 마지막으로 담는다
 		note = a.farewell(ctx, t, 30*time.Second)
+		if _, ok := a.Far(); ok { // 새 저장소의 조각은 다른 장소에 있던 것과 섞일 수 없다. 섞으려 하면 복사가 멈춘다
+			note = strings.TrimSpace(note + "\n다른 장소에는 옛 저장소의 사본이 그대로 있습니다. 새 저장소를 보내려면 \"다른 장소 더하기\"나 drc far에서 앞이름(prefix)을 새것으로 바꿔 다시 정하세요. 그때까지 다른 장소에는 새 사본이 가지 않습니다. 옛 종이는 옛 사본을 여는 데 쓰이니 버리지 마세요")
+		}
 	}
 	return s.ID, note, a.change(func(t *core.Target) error {
 		for _, it := range t.Items { // 만드는 사이에 지킬 폴더가 더해졌을 수 있다

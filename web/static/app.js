@@ -274,7 +274,7 @@ function farPanel(s) {
     h('dl.drc-axes', h('dt', '잠금'), h('dd', lock ? [badge(AXIS[lock.state] || 'gray', { ok: '잠김', bad: '위험', none: '안 잠김' }[lock.state] || '모름'), ' ' + plain(lock.text)] : '-'), h('dt', '마지막 복사'), h('dd', good1 ? `${when(good1.end)}에 다 올렸음` : '아직 다 올린 적이 없습니다')),
     h('div.drc-row', button('지금 복사', () => run('/api/far/copy', '다른 장소로 보내기', r => `새 조각 ${num(r.files)}개, ${size(r.bytes || 0)}를 올렸습니다. 되살려 보기 전에는 "모름"입니다`)), button('잠금 늘리기', () => run('/api/far/locks', '잠금 늘리기', r => `조각 ${num(r.objects)}개를 봤습니다. 가장 먼저 풀리는 날은 ${when(r.floor)}입니다`)), button('다시 검사', () => run('/api/far/check', '다른 장소 검사', () => '끝났습니다. 아래 표를 보세요').then(() => show(at)))),
     fit ? h('details', { open: fit.value.lock === 'none' }, h('summary', `검사 결과 (${when(fit.at)})`), h('div.hn-table-wrap', h('table.hn-table', h('tbody', (fit.value.fit || []).map(f => h('tr', h('td', plain(f.name)), h('td', badge(...(FIT[f.result] || FIT.unknown))), h('td', plain(f.note || '')))))))) : null,
-    h('details', h('summary', '누가 저장소를 건드렸을 때'), h('div.drc-stack', h('p.drc-note', '열쇠를 훔친 사람이 사본을 덮거나 숨겨도, 잠긴 지난 모습은 남아 있습니다. 그 전 시각으로 열어 되살아나는지 봅니다. 그다음 저장소 회사에서 열쇠를 모두 바꾸고, 앞에 붙는 이름을 새로 정해 다시 복사하세요.'), h('div.drc-cols', field('무엇을', what), field('어느 때의 모습으로 (한국 시각)', past)), h('div.drc-row', button('그때 모습으로 되살려 보기', () => { if (!past.value) { past.focus(); throw new Error('시각을 골라 주세요'); } return drillNow(itemOf(what.value), s.id, '', new Date(past.value + ':00+09:00').toISOString()); })))),
+    h('details', h('summary', '누가 저장소를 건드렸을 때'), h('div.drc-stack', h('p.drc-note', '열쇠를 훔친 사람이 사본을 덮거나 숨기거나 지워도, 잠근 저장소라면 지난 모습이 남아 있습니다. 그 전 시각으로 열어 되살아나는지 봅니다. 그다음 저장소 회사에서 열쇠를 모두 바꾸고, 앞에 붙는 이름을 새로 정해 다시 복사하세요. 새 곳의 첫 복사를 되살려 볼 때까지 옛 종이를 버리지 마세요.'), h('div.drc-cols', field('무엇을', what), field('어느 때의 모습으로 (한국 시각)', past)), h('div.drc-row', button('그때 모습으로 되살려 보기', () => { if (!past.value) { past.focus(); throw new Error('시각을 골라 주세요'); } return drillNow(itemOf(what.value), s.id, '', new Date(past.value + ':00+09:00').toISOString()); })))),
     h('details', h('summary', '열쇠나 자리 바꾸기, 그만두기'), h('div.drc-stack', farForm(s), h('p.drc-note', '그만두면 이 컴퓨터에 저장한 저장소 열쇠를 지웁니다. 이미 올린 사본은 그대로 남고, 요금도 그대로 나옵니다.'), h('div.drc-row', button('다른 장소 그만두기', () => confirm('다른 장소로 보내기를 그만둘까요? 올린 사본은 지우지 않습니다.') ? post('/api/far/remove').then(refresh).then(() => { show(at); good('다른 장소', '그만뒀습니다. 복구 종이를 새로 만드세요'); }) : null)))));
 }
 
@@ -337,18 +337,18 @@ function openForm(e) {
     h('div.drc-row', button('열기', () => post('/api/exercise/open', { id: id.value, password: pw.map(x => x.value).join(' '), access: acc.value, secret: sec.value }).then(again), '.primary')));
 }
 function chooseForm(e) {
-  const at = timeInput(), dbAt = timeInput(), into = input(e.choice.into || state.home, { class: 'drc-path' }), far = e.place === 'far', ok = h('div'); let first = '';
+  const at = timeInput(), dbAt = timeInput(), into = input(e.choice.into || state.home, { class: 'drc-path' }), far = e.place === 'far', ok = h('div'); // 화면은 분까지만 보이므로, 권한 때를 그대로 두었으면 초까지 그대로 보낸다
+  const exactAt = v => [e.choice.at, e.best, ...(e.hints || []).map(x => x.at)].find(x => x && toInput(x) === v) || fromInput(at);
   if (e.choice.at) at.value = toInput(e.choice.at);
   if (e.choice.db_at) dbAt.value = toInput(e.choice.db_at);
   for (const x of [at, dbAt, into]) x.addEventListener('input', () => ok.replaceChildren()); // 보인 것과 다른 것을 승인하지 못하게 한다
-  first = e.choice.at ? at.value : '';
   const look = button('이대로 하면 어떻게 되나 보기', async () => {
-    const c = { ...(at.value ? { at: at.value === first && e.choice.at ? e.choice.at : fromInput(at) } : {}), ...(e.real ? { into: into.value.trim(), ...(dbAt.value ? { dbat: fromInput(dbAt) } : {}) } : {}) };
+    const c = { ...(at.value ? { at: exactAt(at.value) } : {}), ...(e.real ? { into: into.value.trim(), ...(dbAt.value ? { dbat: fromInput(dbAt) } : {}) } : {}) };
     const r = await post('/api/exercise/choose', c); await refresh(false); const n = state.exercise;
-    ok.replaceChildren(h('div.drc-stack', h('h3', '승인할 내용'), h('ul', h('li', `${plain(n.where)}: ${n.choice.at ? exact(n.choice.at) + '의 모습으로' : '지금 모습으로'} 엽니다`), n.choice.db_at ? h('li', `DB는 ${exact(n.choice.db_at)}까지 되돌립니다`) : null, h('li', n.real ? `${plain(n.choice.into)} 안의 새 폴더에 되살려 남깁니다. 있던 것은 덮지 않습니다` : '시험 칸에 되살려 견준 다음 지웁니다'), n.plan.steps.filter(s => s.action === 'restore').map(s => h('li', plain(s.title)))),
+    ok.replaceChildren(h('div.drc-stack', h('h3', '승인할 내용'), h('ul', h('li', `${plain(n.where)}: ${n.choice.at ? exact(n.choice.at) + '의 모습으로' : '지금 모습으로'} 엽니다`), n.choice.auto && n.real ? h('li', '되살아나지 않으면 저장소의 앞선 모습도 찾아봅니다') : n.choice.auto && (n.found || []).some(s => s.at !== n.best) ? h('li', '항목마다 가장 새 자료가 보이는 때가 달라, 저마다 그때의 모습으로 엽니다') : null, n.choice.db_at ? h('li', `DB는 ${exact(n.choice.db_at)}까지 되돌립니다`) : null, h('li', n.real ? `${plain(n.choice.into)} 안의 새 폴더에 되살려 남깁니다. 있던 것은 덮지 않습니다` : '시험 칸에 되살려 견준 다음 지웁니다'), n.plan.steps.filter(s => s.action === 'restore').map(s => h('li', plain(s.title)))),
       h('p.drc-note', `승인은 이 내용에만 통합니다. 하나라도 바뀌면 다시 승인해야 합니다. (${r.hash.slice(0, 12)})`), h('div.drc-row', button('승인하고 되살리기', () => post('/api/exercise/approve', { hash: r.hash }).then(again), '.primary'))));
   });
-  return panel('어느 때의 모습으로 되살릴까요?', (e.hints || []).map(x => h('div.drc-row', h('p.grow', `${exact(x.at)}: ${plain(x.why)}`), far ? button('이때로', () => { at.value = toInput(x.at); ok.replaceChildren(); }) : null)),
+  return panel('어느 때의 모습으로 되살릴까요?', (e.hints || []).map(x => h('div.drc-row', h('p.grow', `${x.at ? exact(x.at) : '지금'}: ${plain(x.why)}`), far ? button('이때로', () => { at.value = x.at ? toInput(x.at) : ''; ok.replaceChildren(); }) : null)),
     far ? field('저장소를 여는 때 (한국 시각)', at, '비우면 지금 모습입니다. 누가 저장소를 건드렸으면 그 앞의 때를 노아가 넣어 둡니다.') : null, e.real ? [field('되살릴 곳 (이 안에 새 폴더를 만듭니다)', into), field('DB를 되돌릴 때 (한국 시각)', dbAt, '비우면 받아 둔 끝까지입니다.')] : null, h('div.drc-row', look), ok);
 }
 async function drawPlan(el) {

@@ -30,6 +30,9 @@ func (w *world) drill(d Drill) *Drill {
 }
 func (w *world) check(c Check) *Check {
 	c.Format, c.Target, c.Seq = FormatCheck, w.t.ID, int64(len(w.ev)+1)
+	if c.Store == "s_far" && c.Where == "" {
+		c.Where = w.t.Stores[1].Where()
+	}
 	w.ev = append(w.ev, Evidence{Check: &c})
 	return &c
 }
@@ -49,7 +52,7 @@ func green() *world {
 	w.run(Run{ID: "r1", Item: "i_db", Job: "backup", Store: "s_nas", Start: at.Add(-time.Minute), End: at, AsOf: at.Add(-time.Minute), Snapshot: "db1", Result: ResOK, Scope: &db})
 	w.run(Run{ID: "r2", Item: "i_up", Job: "backup", Store: "s_nas", Start: at.Add(-time.Minute), End: at, AsOf: at.Add(-time.Minute), Snapshot: "up1", Result: ResOK, Scope: &folder})
 	w.run(Run{ID: "r3", Job: "copy", Store: "s_far", Start: at, End: at.Add(time.Minute), Result: ResOK, Holds: []SnapRef{{"i_db", "db1", at.Add(-time.Minute), "base"}, {"i_up", "up1", at.Add(-time.Minute), "folder"}}})
-	w.check(Check{ID: "c1", Store: "s_far", What: "store_fit", At: at, Value: CheckValue{Lock: "direct"}})
+	w.check(Check{ID: "c1", Store: "s_far", What: "store_fit", At: at, Value: CheckValue{Lock: "direct", Days: 30}})
 	w.check(Check{ID: "c2", Store: "s_far", What: "lock_floor", At: at, Value: CheckValue{OK: true, Floor: t0.Add(25 * 24 * time.Hour), Objects: 10}})
 	w.check(Check{ID: "c3", What: "paper", At: at, Value: CheckValue{PaperID: "p_1", Opened: true, Confirmed: true}})
 	for i, s := range []string{"s_nas", "s_far"} {
@@ -183,7 +186,7 @@ var breakers = []struct {
 		w.check(Check{ID: "ck", What: "clock", At: t0, Value: CheckValue{SkewSec: -90000}})
 	}},
 	{"누가 숨긴 뒤 되살려 보지 않음", Unknown, "i_up", func(w *world) {
-		w.check(Check{ID: "tp", Store: "s_far", What: "lock_floor", At: t0, Value: CheckValue{OK: true, Hidden: 9, Floor: t0.Add(25 * 24 * time.Hour)}})
+		w.check(Check{ID: "tp", Store: "s_far", What: "lock_floor", At: t0, Value: CheckValue{OK: true, Objects: 10, Hidden: 9, Touched: t0.Add(-time.Hour), Floor: t0.Add(25 * 24 * time.Hour)}})
 	}},
 	{"예정한 백업이 안 돎", Due, "i_db", func(w *world) { w.now = t0.Add(time.Hour) }},
 	{"목표 RTO 넘김", "", "", func(w *world) { w.find("d_db_s_far").Drill.Seconds.Total = 67 * 60 }},
@@ -197,7 +200,25 @@ var breakers = []struct {
 	{"잠금을 확인 못 함", "", "", func(w *world) { w.find("c1").Check.Value.Lock = "unknown" }},
 	{"잠금 검사가 없음", "", "", func(w *world) { w.drop("c1") }},
 	{"잠금이 곧 풀림", "", "", func(w *world) { w.find("c2").Check.Value.Floor = t0.Add(6 * 24 * time.Hour) }},
-	{"잠기지 않은 조각", "", "", func(w *world) { w.find("c2").Check.Value.Unlocked = 1 }},
+	{"잠기지 않은 조각", "", "", func(w *world) {
+		w.find("c2").Check.Value.Unlocked, w.find("c2").Check.Value.OK = 1, false
+	}},
+	{"어제는 좋았고 오늘은 안 잠긴 조각이 있음", "", "", func(w *world) {
+		w.check(Check{ID: "c9", Store: "s_far", What: "lock_floor", At: t0, Value: CheckValue{Objects: 10, Unlocked: 5, Unextended: 5, Floor: t0.Add(25 * 24 * time.Hour)}})
+	}},
+	{"어제는 좋았고 오늘은 텅 비었음", "", "", func(w *world) {
+		w.check(Check{ID: "c9", Store: "s_far", What: "lock_floor", At: t0})
+	}},
+	{"저절로 붙는 잠금이 하루뿐", "", "", func(w *world) { w.find("c1").Check.Value.Days = 1 }},
+	{"잠금을 확인한 지 오래됨", "", "", func(w *world) { w.find("c1").Check.At = t0.AddDate(0, 0, -61) }},
+	{"다른 통에서 확인한 잠금", "", "", func(w *world) { w.find("c1").Check.Where = "s3:옛 통" }},
+	{"다른 통에서 늘린 잠금", "", "", func(w *world) { w.find("c2").Check.Where = "s3:옛 통" }},
+	{"다른 장소에서 사본이 사라짐", Unknown, "i_up", func(w *world) {
+		w.check(Check{ID: "c9", Store: "s_far", What: "lock_floor", At: t0, Value: CheckValue{OK: true, Objects: 10, Gone: []string{"up9"}, Floor: t0.Add(25 * 24 * time.Hour)}})
+	}},
+	{"다른 장소가 열리지 않음", Unknown, "i_up", func(w *world) {
+		w.check(Check{ID: "c9", Store: "s_far", What: "lock_floor", At: t0, Value: CheckValue{OK: true, Objects: 10, Shut: "corrupt", Floor: t0.Add(25 * 24 * time.Hour)}})
+	}},
 	{"잠금 늘리기가 멈춤", "", "", func(w *world) { w.find("c2").Check.At = t0.Add(-73 * time.Hour) }},
 	{"잠금 늘리기 실패뿐", "", "", func(w *world) { w.find("c2").Check.Value.OK = false }},
 	{"다른 장소가 없음", "", "", func(w *world) { w.t.Stores = w.t.Stores[:1] }},
@@ -413,10 +434,32 @@ func TestOnTimeAllowance(t *testing.T) {
 	}
 }
 
+// 한 번 당하고 되살려 봐서 초록이 된 뒤에, 같은 조각을 또 덮으면 개수는 그대로다. 그래도 초록이 꺼져야 한다.
+func TestSecondAttackIsSeen(t *testing.T) {
+	w := green()
+	hit := func(id string, touched, at time.Time) {
+		w.check(Check{ID: id, Store: "s_far", What: "lock_floor", At: at, Value: CheckValue{OK: true, Objects: 10, Second: 9, Touched: touched, Floor: t0.Add(25 * 24 * time.Hour)}})
+	}
+	hit("a1", t0.Add(-100*time.Second), t0.Add(-90*time.Second))
+	for _, id := range []string{"d_db_s_far", "d_up_s_far"} {
+		d := *w.find(id).Drill
+		d.ID, d.Start, d.End = id+"2", t0.Add(-80*time.Second), t0.Add(-50*time.Second)
+		w.drill(d)
+	}
+	hit("a2", t0.Add(-100*time.Second), t0.Add(-40*time.Second))
+	if c := w.judge().Answer.Color; c != "green" {
+		t.Fatalf("그 뒤로 아무 일도 없었는데 %s", c)
+	}
+	hit("a3", t0.Add(-30*time.Second), t0.Add(-20*time.Second))
+	if c := w.judge().Answer.Color; c == "green" {
+		t.Fatal("또 덮었는데 초록이다")
+	}
+}
+
 func TestAttackThenDrillIsGreenWithAlarm(t *testing.T) {
 	w := green()
 	at := t0.Add(-90 * time.Second)
-	w.check(Check{ID: "tp", Store: "s_far", What: "lock_floor", At: at, Value: CheckValue{OK: true, Hidden: 9, Floor: t0.Add(25 * 24 * time.Hour)}})
+	w.check(Check{ID: "tp", Store: "s_far", What: "lock_floor", At: at, Value: CheckValue{OK: true, Objects: 10, Hidden: 9, Touched: t0.Add(-time.Hour), Floor: t0.Add(25 * 24 * time.Hour)}})
 	if w.judge().Answer.Color != "gray" {
 		t.Fatalf("공격 뒤에도 전의 시험으로 답한다: %+v", w.judge().Answer)
 	}

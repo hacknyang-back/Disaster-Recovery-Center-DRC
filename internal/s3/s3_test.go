@@ -130,7 +130,7 @@ func TestLockKeeper(t *testing.T) {
 	keep := func(days int) (floor int, v any, h, sec int) {
 		t.Helper()
 		now := time.Now().AddDate(0, 0, days) // 시계를 돌려 며칠 뒤를 흉내 낸다. 저장소의 시계는 그대로다
-		c, err := s3.Keep(ctx, r, s.Read.Secrets(""), s.Lock.Secrets(""), 30, 20, now, nil)
+		c, err := s3.Keep(ctx, r, s.Read.Secrets(""), s.Lock.Secrets(""), 30, 20, now, nil, nil)
 		if err != nil || !c.OK || c.Objects != 4 {
 			t.Fatalf("%d일 뒤: %v %+v", days, err, c)
 		}
