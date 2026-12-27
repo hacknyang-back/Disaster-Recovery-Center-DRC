@@ -42,6 +42,7 @@ type past struct {
 	cut      func(at time.Time) error       // 열 때 내는 오류
 	opens    int
 	doubt    string
+	rotten   error // 못 쓰는 것을 받을 때 나는 오류. 비었으면 깨졌다고 한다
 	ctx      context.Context
 }
 
@@ -104,6 +105,9 @@ func (s *session) Restore(ctx context.Context, id, _ string, d engine.EmptyDir, 
 		if err = os.WriteFile(filepath.Join(d.Path(), "자료"), []byte(what), 0o600); err != nil {
 			return
 		}
+	}
+	if s.rot[id] && s.p.rotten != nil {
+		return st, s.p.rotten
 	}
 	if s.harm[id] || s.rot[id] {
 		return st, engine.ErrCorrupt
@@ -783,7 +787,7 @@ func TestRandomDamage(t *testing.T) {
 		isDB, days := r.IntN(2) == 1, 5+r.IntN(25)
 		item := a
 		var ids, bases []string
-		back := r.IntN(2) // 새 변경 기록이 앞의 전체 사본에도 이어지는가
+		back := []int{0, 1, 9}[r.IntN(3)] // 새 변경 기록이 앞의 전체 사본 몇 개에도 이어지는가
 		if isDB {
 			item = b
 			ids, bases = p.hourly(days, back)
@@ -794,13 +798,14 @@ func TestRandomDamage(t *testing.T) {
 			bases = ids
 		}
 		end := float64(days) + 1
-		what := r.IntN(7)
+		what := r.IntN(8)
 		when := day(1 + r.Float64()*(end-1))
 		switch what {
 		case 1: // 가짜 색인
 			p.events = append(p.events, event{at: when, harm: slices.Clone(bases)})
 		case 2: // 덮기. 흔적이 남는다
 			p.events = append(p.events, event{at: when, rot: slices.Clone(bases)})
+			p.rotten = []error{nil, engine.ErrUnknown, engine.ErrDenied}[r.IntN(3)] // 제 열쇠로 잠가 덮으면 깨졌다고 하지 않는다
 			p.d.Covered, p.d.Times = 9, []time.Time{when.Add(-time.Millisecond)}
 			if r.IntN(2) == 1 { // 일찍 덮어 둔 쓸모없는 이름
 				p.d.Times = append(p.d.Times, day(0.5+r.Float64()*0.4))
@@ -812,6 +817,8 @@ func TestRandomDamage(t *testing.T) {
 			p.d.Before = p.d.Times[r.IntN(len(p.d.Times))]
 		case 3: // 엔진으로 뒤의 것을 지움
 			p.events = append(p.events, event{at: day(end), del: slices.Clone(ids[r.IntN(len(ids)):])})
+		case 7: // 맨 뒤 전체 사본 몇 개는 못 쓰고, 뒤의 것은 지웠다
+			p.events = append(p.events, event{at: began, rot: slices.Clone(bases[len(bases)-min(len(bases)-1, 1+r.IntN(3)):])}, event{at: day(end), del: slices.Clone(ids[r.IntN(len(ids)):])})
 		case 6: // 맨 뒤 전체 사본만 처음부터 못 쓴다
 			p.events = append(p.events, event{at: began, rot: slices.Clone(bases[len(bases)-1:])})
 		case 4: // 뒤의 몇 개는 처음부터 못 쓴다
@@ -924,9 +931,18 @@ func TestCoveredWithTheThiefsKey(t *testing.T) {
 
 // 오래전에 덮였고 그 뒤의 사본이 모두 거기에 기대고 있어도, 덮기 앞의 것까지 간다.
 func TestLongRottenTail(t *testing.T) {
+	for _, e := range []error{engine.ErrCorrupt, engine.ErrUnknown, engine.ErrDenied} {
+		longTail(t, e)
+	}
+}
+
+func longTail(t *testing.T, e error) {
 	for _, n := range []int{20, 30, 60, 90} {
 		for _, left := range []int{1, 2, 3, 5, n / 3} {
-			for _, covers := range []int{0, 1, 3, 40} {
+			for _, covers := range []int{0, 1, 3, 10, 40} {
+				if covers == 0 && e != engine.ErrCorrupt { // 흔적이 없으면 이 컴퓨터를 의심하고 일찍 멈춘다
+					continue
+				}
 				p := &past{T: t}
 				bad := map[string]bool{}
 				for k := 1; k <= n; k++ {
@@ -942,7 +958,7 @@ func TestLongRottenTail(t *testing.T) {
 				}
 				p.fail = func(_ *past, id string) error {
 					if bad[id] {
-						return engine.ErrCorrupt
+						return e
 					}
 					return nil
 				}
@@ -1030,9 +1046,10 @@ func (p *past) hourly(days, back int) (logs, bases []string) {
 	return
 }
 
-// 켜지지 않는 변경 기록이 이어져도 몇 시간 앞의 멀쩡한 것까지 간다. 어디서도 안 켜지면 몇 번만 해 보고 다음에 할 일을 말한다.
+// 켜지지 않는 변경 기록이 이어져도, 마지막 전체 사본에 이어지는 것이 모두 그래도(여기서는 엿새) 그 앞의 멀쩡한 것까지 간다.
+// 그보다 앞까지 다 안 켜지면 몇 번만 해 보고(큰 자료를 다섯 번까지) 다음에 할 일을 말한다.
 func TestLogsThatDoNotStart(t *testing.T) {
-	for _, bad := range []int{1, 2, 4, 10, 40, 1000} {
+	for _, bad := range []int{1, 2, 4, 10, 40, 72, 130, 143, 1000} {
 		p := &past{T: t}
 		logs, _ := p.hourly(20, 1)
 		first := max(len(logs)-bad, 0)
@@ -1041,7 +1058,7 @@ func TestLogsThatDoNotStart(t *testing.T) {
 		if bad < len(logs) && (!r.same || r.OK || !r.taken.Before(day(20))) {
 			t.Errorf("뒤의 %d개가 안 켜짐: %s %v %v", bad, r.Text, r.Notes, p.restores)
 		}
-		if bad >= len(logs) && (r.same || len(p.restores) > 8 || !strings.Contains(strings.Join(r.Notes, " "), "--before")) {
+		if bad >= len(logs) && (r.same || len(p.restores) > 10 || !strings.Contains(strings.Join(r.Notes, " "), "--before")) {
 			t.Errorf("모두 안 켜짐: %s %v %v", r.Text, r.Notes, p.restores)
 		}
 	}
