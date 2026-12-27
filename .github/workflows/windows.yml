@@ -89,7 +89,15 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: { go-version: "1.27.5", cache: false }
       - run: ./packaging/windows/engine.ps1 -Into "$env:RUNNER_TEMP\k"
+      - name: 공유 폴더와 exFAT
+        env: { DRC_TEST_ADMIN: "1" }
+        run: |
+          go test -count=1 -timeout 30m -v -run "FenceReadsShare" ./internal/proc
+          $a = $LASTEXITCODE
+          go test -count=1 -timeout 30m -v -run "ExfatAgain" ./internal/app
+          if ($a -or $LASTEXITCODE) { exit 1 }
       - name: VSS를 자세히
+        if: always()
         env: { DRC_TEST_ADMIN: "1", DRC_TEST_SLOW: "1" }
         run: go test -count=1 -timeout 35m -v -run "Shadow" ./internal/engine/kopia
 

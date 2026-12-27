@@ -3,6 +3,7 @@ package proc
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -81,4 +82,45 @@ func tryOut(in, out string) {
 	}
 	os.Stdout.WriteString("모두 막힘")
 	os.Exit(0)
+}
+
+// 울타리 안의 엔진도 공유 폴더에 있는 저장소를 읽을 수 있어야 한다. 막히면 NAS에 보관한 것을 되살릴 수 없다.
+func TestFenceReadsShare(t *testing.T) {
+	if os.Getenv("DRC_TEST_ADMIN") != "1" {
+		t.Skip("NOT RUN: 공유 폴더는 일회용 Windows에서만 만든다(DRC_TEST_ADMIN=1)")
+	}
+	ps := func(s string) {
+		t.Helper()
+		if b, err := exec.Command("powershell", "-NoProfile", "-Command", "$ErrorActionPreference='Stop'; "+s).CombinedOutput(); err != nil {
+			t.Fatalf("%v %s", err, b)
+		}
+	}
+	d := t.TempDir()
+	if err := os.WriteFile(filepath.Join(d, "a.txt"), []byte("읽힘"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const pass = "Fence-Test-93!x"
+	ps(`$p = ConvertTo-SecureString '` + pass + `' -AsPlainText -Force; New-LocalUser noah-fence -Password $p | Out-Null; icacls '` + d + `' /grant 'noah-fence:(OI)(CI)(F)' | Out-Null; New-SmbShare -Name fence -Path '` + d + `' -FullAccess noah-fence | Out-Null`)
+	t.Cleanup(func() {
+		_ = exec.Command("net", "use", `\\127.0.0.1\fence`, "/delete", "/y").Run()
+		ps(`Remove-SmbShare fence -Force; Remove-LocalUser noah-fence`)
+	})
+	if b, err := exec.Command("net", "use", `\\127.0.0.1\fence`, "/user:noah-fence", pass).CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, b)
+	}
+	in := t.TempDir()
+	cmd := Cmd{Path: `C:\Windows\System32\cmd.exe`, Args: []string{"/c", "type", `\\127.0.0.1\fence\a.txt`}, Dir: in}
+	r, err := Run(context.Background(), cmd)
+	if err != nil || string(r.Stdout) != "읽힘" {
+		t.Fatalf("울타리가 없어도 읽지 못한다. 시험이 틀렸다: %v %q %s", err, r.Stdout, r.Stderr)
+	}
+	for _, only := range []string{"낮은 무결성", "쓰기 제한", ""} {
+		skipForTest = map[string]string{"낮은 무결성": "restrict", "쓰기 제한": "low"}[only]
+		cmd.Write = []string{in}
+		r, err := Run(context.Background(), cmd)
+		t.Logf("울타리 %q: %v %q %s", only, err, r.Stdout, r.Stderr)
+		if only == "" && (err != nil || string(r.Stdout) != "읽힘") {
+			t.Errorf("울타리 안에서 공유 폴더를 읽지 못한다: %v %s", err, r.Stderr)
+		}
+	}
 }

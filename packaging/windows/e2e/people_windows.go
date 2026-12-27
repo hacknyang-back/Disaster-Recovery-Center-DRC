@@ -149,6 +149,9 @@ func (p *person) wait(id string) (r app.Job) {
 	for end := time.Now().Add(12 * time.Minute); time.Now().Before(end); {
 		need(p.web("GET", "/api/wait?job="+url.QueryEscape(id), nil, &r), "기다리기")
 		if !r.End.IsZero() {
+			if r.Error != "" {
+				fmt.Printf("  (%s: %s | %.700s)\n", r.Kind, r.Error, r.Detail)
+			}
 			return
 		}
 	}

@@ -125,6 +125,8 @@ func allow(p string, sid *windows.SID) error {
 	return windows.SetNamedSecurityInfo(p, windows.SE_FILE_OBJECT, windows.LABEL_SECURITY_INFORMATION, nil, nil, nil, label)
 }
 
+var skipForTest string // 어느 겹이 막는지 시험이 하나씩 빼 본다
+
 // narrow 는 우리 토큰에서 쓰기를 sid로 묶고, 특권을 버린 새 토큰을 만든다. 남기는 특권은 폴더를 지나가는 것과 링크를 만드는 것뿐이다.
 func narrow(sid *windows.SID) (windows.Token, error) {
 	var me windows.Token
@@ -149,14 +151,18 @@ func narrow(sid *windows.SID) (windows.Token, error) {
 		first = unsafe.Pointer(&drop[0])
 	}
 	only := windows.SIDAndAttributes{Sid: sid}
+	how, count := uintptr(writeRestricted), uintptr(1)
+	if skipForTest == "restrict" {
+		how, count = 0, 0
+	}
 	var out windows.Token
-	r, _, e := createRestricted.Call(uintptr(me), writeRestricted, 0, 0, uintptr(len(drop)), uintptr(first), 1, uintptr(unsafe.Pointer(&only)), uintptr(unsafe.Pointer(&out)))
+	r, _, e := createRestricted.Call(uintptr(me), how, 0, 0, uintptr(len(drop)), uintptr(first), count, uintptr(unsafe.Pointer(&only)), uintptr(unsafe.Pointer(&out)))
 	runtime.KeepAlive(sid)
 	if r == 0 {
 		return 0, e
 	}
 	low, err := windows.CreateWellKnownSid(windows.WinLowLabelSid)
-	if err == nil {
+	if err == nil && skipForTest != "low" {
 		l := windows.Tokenmandatorylabel{Label: windows.SIDAndAttributes{Sid: low, Attributes: windows.SE_GROUP_INTEGRITY}}
 		err = windows.SetTokenInformation(out, windows.TokenIntegrityLevel, (*byte)(unsafe.Pointer(&l)), l.Size())
 	}
