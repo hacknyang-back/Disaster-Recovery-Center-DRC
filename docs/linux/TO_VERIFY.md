@@ -20,3 +20,8 @@
 | 다른 컴퓨터의 PostgreSQL에 암호화해서 붙기 | 받은 시험용 PostgreSQL에 TLS가 없다. 암호화하지 않는 서버를 거절하는 것까지만 봤다 | TLS를 켠 서버에 `drc add-db`. 비밀번호 방식은 scram-sha-256이어야 한다 |
 | 도커 안의 PostgreSQL | 도커를 쓰지 않았다 | `127.0.0.1`로 붙여 백업하고, 되살려 볼 때 색인을 확인하는지 본다 |
 | PostGIS, pgvector 같은 확장이 든 DB | 확장이 없다 | 되살릴 컴퓨터에도 같은 확장이 있어야 켜진다 |
+| 배포판이 깐 MariaDB와 MySQL(AppArmor가 걸린 `/usr/sbin/mysqld`) | 관리자 권한이 필요하다. 공식 묶음을 푼 것으로 했다 | `drc add-db`로 더하고 되살려 본다. 못 켜면 "모름"이 나와야 한다. 종이의 명령도 쳐 본다 |
+| MariaDB 10.11, 11.4 | 11.8.10만 받아서 시험했다 | 서버와 같은 판의 프로그램을 `DRC_TEST_MARIADB`에 적어 `go test ./internal/db/... ./internal/app -run My` |
+| 진짜로 이어진 MariaDB와 MySQL의 복제본 | 서버 한 대에 복제 설정만 넣어 보았다 | 복제본에 `drc add-db`. 받지 않는다고 말해야 한다 |
+| 줄이 500만이 넘는 표에서의 쓰기 응답 | 디스크와 시간이 모자란다. 50만 줄까지 쟀다 | `DRC_LONG=1 go test -run TestMyWritesKeepFlowing ./internal/app`의 줄 수를 늘린다 |
+| 도커 안의 MariaDB와 MySQL | 도커를 쓰지 않았다 | 데이터 폴더가 이 컴퓨터에서 보이지 않으면 시작하지 않아야 한다 |

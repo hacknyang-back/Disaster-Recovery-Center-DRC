@@ -11,6 +11,7 @@ MariaDB와 MySQL 8.4도 지킵니다. PostgreSQL에서 되던 것이 그대로 �
 - `drc add-db … --kind mariadb|mysql`, `drc db-account`, `drc rescue --mariadb --mysql --xtrabackup`. `--pg`는 그대로 된다
 - 다시 돌린 결과를 믿을 수 없는 기록(명령으로 적힌 것, `DEFAULT (uuid())`로 채운 것), InnoDB가 아닌 표, 언제 끝났는지 모르는 작업이 있으면 초록이 아니다
 - 뜨는 도구와 서버의 판이 다르면 시작하지 않는다
+- 배포 묶음의 `licenses` 폴더에 함께 쓴 것들의 라이선스 글
 - **고침:** 일꾼이 꺼져 있을 때 `drc exercise`가 "일꾼을 먼저 켜세요"라고 말한다. 전에는 명령이 스스로 잠깐 켠 일꾼을 켜져 있는 것으로 알고 훈련을 시작했고, 명령이 끝나면 종이의 값을 잊었다
 
 ## 0.5.0 · 2026-12-27
