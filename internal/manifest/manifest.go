@@ -241,7 +241,7 @@ func Build(ctx context.Context, root string, head core.ManifestHead, o Options) 
 			prev[Name(e)] = e
 		}
 	}
-	var todo []int
+	var todo, peek []int
 	was := map[int]string{} // 크기와 시각이 그대로인데 다시 읽는 파일의 지난 해시
 	err = walk(root, head.Scope, o.LiveDBs, func(rel, abs string, i fs.FileInfo, err error) {
 		if err != nil {
@@ -249,7 +249,11 @@ func Build(ctx context.Context, root string, head core.ManifestHead, o Options) 
 				t.Entries[n-1].Why = WhyUnreadable
 				return
 			}
-			t.Entries = append(t.Entries, Entry{Path: strings.ToValidUTF8(rel, "?"), Type: "f", Why: WhyUnreadable})
+			e := Entry{Path: strings.ToValidUTF8(rel, "?"), Type: "f", Why: WhyUnreadable}
+			if e.Path != rel {
+				e.Raw = []byte(rel) // "?"로만 적으면 그런 이름의 다른 파일을 가리키게 된다
+			}
+			t.Entries = append(t.Entries, e)
 			return
 		}
 		e := entryOf(rel, i)
@@ -272,7 +276,9 @@ func Build(ctx context.Context, root string, head core.ManifestHead, o Options) 
 		switch {
 		case e.Why != "":
 		case Match(head.Scope.Volatile, rel):
-			e.Vol = e.Type != "d"
+			if e.Vol = e.Type != "d"; e.Type == "f" {
+				peek = append(peek, len(t.Entries))
+			}
 		case e.Type == "l":
 			if to, err := os.Readlink(abs); err == nil {
 				e.Hash = hashText(to)
@@ -305,12 +311,27 @@ func Build(ctx context.Context, root string, head core.ManifestHead, o Options) 
 	err = each(ctx, todo, func(i int) {
 		e := &t.Entries[i]
 		h, err := hashFile(ctx, filepath.Join(root, filepath.FromSlash(Name(*e))))
+		if errors.Is(err, fs.ErrNotExist) { // 읽지 못한 것이 아니라 그사이 없어졌다. 다시 생기면 엔진이 담는다
+			e.Why = WhyChanging
+			return
+		}
 		if err != nil {
 			e.Why = WhyUnreadable
 			return
 		}
 		e.Hash = h
 	})
+	if err == nil { // 늘 바뀌는 파일은 견주지 않지만, 담기지 않은 것은 말해야 한다. 열리는지만 본다
+		err = each(ctx, peek, func(i int) {
+			e := &t.Entries[i]
+			f, err := openPlain(filepath.Join(root, filepath.FromSlash(Name(*e))))
+			if err == nil {
+				_ = f.Close()
+			} else if !errors.Is(err, fs.ErrNotExist) {
+				e.Vol, e.Why = false, WhyUnreadable
+			}
+		})
+	}
 	if err != nil {
 		return nil, n, err
 	}

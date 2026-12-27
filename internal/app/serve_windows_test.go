@@ -38,9 +38,11 @@ import (
 func TestCopiedFromCommon(t *testing.T) {
 	want := map[string]string{
 		"backup.go Backup":                "598f5d8b2d43c373",
-		"backup.go backupFolder":          "7bdbf9c6f77dce46",
+		"backup.go backupFolder":          "116c0ec3ef68d16f",
 		"../engine/kopia/kopia.go Backup": "38661cd48baa516f",
+		"backup.go tidyUp":                "f08e86de74acab9e",
 		"jobs.go Run":                     "56b2ae5fec8127a3",
+		"jobs.go lane":                    "914532dae63a9247",
 	}
 	for k, w := range want {
 		file, name, _ := strings.Cut(k, " ")
@@ -82,7 +84,7 @@ func TestDeskKnowsEveryRoute(t *testing.T) {
 	}
 	o := newOffice(t)
 	evil := filepath.Join(t.TempDir(), "bin")
-	for _, r := range []string{"POST /api/db", "POST /api/db/check", "POST /api/db/change", "POST /api/새것"} {
+	for _, r := range []string{"POST /api/db", "POST /api/db/check", "POST /api/db/change", "POST /api/far", "POST /api/far/copy", "GET /api/far/policy", "POST /api/새것"} {
 		m, p, _ := strings.Cut(r, " ")
 		for _, by := range []func(string, string, any, any) error{o.web, func(m, p string, in, out any) error { return o.ask(o.pipe, "http://drc", m, p, in, out) }} {
 			err := by(m, p, map[string]any{"host": "127.0.0.1", "port": 1, "user": "x", "bin": evil}, nil)

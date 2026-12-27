@@ -422,15 +422,18 @@ func (a *App) api() http.Handler {
 		}
 		return a.EstimateFar(m, p)
 	})
-	for path, f := range map[string]func(string) *Job{"copy": a.Copy, "locks": a.KeepLocks, "check": a.FitAgain} {
-		on("POST /api/far/"+path, func(*http.Request) (any, error) {
+	farJob := func(f func(string) *Job) func(*http.Request) (any, error) {
+		return func(*http.Request) (any, error) {
 			s, yes := a.Far()
 			if !yes {
 				return nil, errors.New("다른 장소를 아직 정하지 않았습니다")
 			}
 			return job(f(s.ID))
-		})
+		}
 	}
+	on("POST /api/far/copy", farJob(a.Copy)) // 이름을 이어 붙여 만들지 않는다. Windows의 시험이 이 글에서 부탁의 목록을 읽는다
+	on("POST /api/far/locks", farJob(a.KeepLocks))
+	on("POST /api/far/check", farJob(a.FitAgain))
 	on("POST /api/records/reset", func(*http.Request) (any, error) {
 		at, err := a.ResetRecords()
 		return map[string]string{"moved": at}, err

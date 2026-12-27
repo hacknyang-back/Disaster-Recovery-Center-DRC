@@ -177,6 +177,7 @@ func (d *desk) fromWeb(in http.Handler) http.Handler {
 // words 는 공통의 글 가운데 Windows에서는 거짓 안내가 되는 것이다. 공통이 바뀌어 없어지면 TestWindowsWords가 떨어진다.
 var words = [][2]string{
 	{`dbPanel(), panel('폴더 더하기'`, `panel('폴더 더하기'`}, // PostgreSQL은 아직이다. 안 되는 단추를 보이지 않는다
+	{`가까운 사본도 함께 사라집니다.'), farForm()`, `가까운 사본도 함께 사라집니다. 인터넷 너머의 저장소로 보내는 일은 Windows에서 아직 하지 않습니다. 외장 디스크를 하나 더 써서 다른 곳에 두세요.')`}, // 열쇠를 다 받은 뒤에 거절하지 않는다
 	{`예: /home/me/문서`, `예: C:\\회사\\문서`},
 	{`예: /srv/shop/uploads`, `예: D:\\거래처`},
 	{`예: /media/me/외장디스크/노아`, `예: E:\\노아`},
@@ -350,10 +351,13 @@ func (d *desk) serve(r *http.Request) (*kept, error) {
 	case slices.Contains(noDB, route):
 		return nil, errNoDB
 	case slices.Contains(noFar, route):
-		return nil, errors.New("다른 장소로 보내는 일은 Windows에서 아직 하지 않습니다. 가까운 외장 디스크나 공유 폴더를 쓰세요")
+		return nil, ErrNoFar
 	}
 	return nil, errors.New("Windows의 노아가 모르는 부탁입니다")
 }
+
+// ErrNoFar 는 다른 장소로 보내는 부탁에 하는 답이다.
+var ErrNoFar = errors.New("다른 장소로 보내는 일은 Windows에서 아직 하지 않습니다. 가까운 외장 디스크나 공유 폴더를 쓰세요")
 
 var errNoDB = errors.New("PostgreSQL을 지키는 일은 Windows에서 아직 하지 않습니다. 리눅스의 노아를 쓰세요")
 

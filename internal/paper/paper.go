@@ -124,6 +124,14 @@ type Place struct {
 	Insecure bool   `json:"insecure,omitempty"`
 }
 
+// Under 는 사람이 친 앞이름의 끝에 /를 붙인다. 빼고 치면 옆의 검사용 파일까지 우리 것으로 보거나, 있는 저장소를 없다고 한다.
+func Under(prefix string) string {
+	if prefix == "" || strings.HasSuffix(prefix, "/") {
+		return prefix
+	}
+	return prefix + "/"
+}
+
 type Engine struct {
 	Name    string `json:"name"`
 	Version string `json:"version"`

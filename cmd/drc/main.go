@@ -805,9 +805,7 @@ func readPaper(file string) (p paper.Paper, err error) {
 			}
 			*q.to = strings.Join(strings.Fields(v), "")
 		}
-		if x := &p.Store.Prefix; *x != "" && !strings.HasSuffix(*x, "/") { // 끝의 /를 빼고 치면 옆의 검사용 파일까지 우리 것으로 본다
-			*x += "/"
-		}
+		p.Store.Prefix = paper.Under(p.Store.Prefix)
 	}
 	var lines []string
 	for n := 1; n <= 2; n++ {

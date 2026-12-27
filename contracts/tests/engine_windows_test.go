@@ -18,12 +18,12 @@ func TestC1ExcludeOnlyWhatWasAskedWindows(t *testing.T) {
 	engines(t, func(t *testing.T, e engine.Engine, _ string) {
 		src := t.TempDir()
 		there := map[string]bool{"cache/a": false, "sub/cache/b": true, "dataX/d": true, "keep": true, "[1]/c": false, "1/d": true, "#메모/e": false, "!중요/f": false, "중요/g": true,
-			" 앞/g": false, "앞/h": true, "두  칸 끝/i": false, "두  칸/j": true, "큰 글자/ABC.txt": false, "큰 글자/ABCD.txt": true}
+			" 앞/g": false, "앞/h": true, "두  칸 끝/i": false, "두  칸/j": true, "큰 글자/ABC.txt": false, "큰 글자/ABCD.txt": true, "전각\u3000/a": false, "전각/b": true, "줄지않는\u00a0/a": false, "줄지않는/b": true}
 		for f := range there {
 			write(t, filepath.Join(src, filepath.FromSlash(f)), []byte(f))
 		}
 		_, s := openNew(t, e)
-		snap, err := s.Backup(ctx, engine.BackupSpec{ReadFrom: src, RecordAs: "/i_up", Exclude: []string{"cache", "[1]", "#메모", "!중요", " 앞", "두  칸 끝", "큰 글자/ABC.txt"}}, nil)
+		snap, err := s.Backup(ctx, engine.BackupSpec{ReadFrom: src, RecordAs: "/i_up", Exclude: []string{"cache", "[1]", "#메모", "!중요", " 앞", "두  칸 끝", "큰 글자/ABC.txt", "전각\u3000", "줄지않는\u00a0"}}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

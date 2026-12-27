@@ -19,6 +19,7 @@ import (
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/core"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/engine"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/engine/kopia"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/manifest"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/platform"
 )
 
@@ -128,6 +129,11 @@ func TestTooManyUnreadable(t *testing.T) {
 	if len(few) != 1 || all {
 		t.Fatal(few, all)
 	}
+	for _, broken := range []string{"a\xffb", "a\ufffdb"} { // 엔진은 깨진 글자를 모두 같은 글자로 읽는다. 넘기면 멀쩡한 다른 것이 빠진다
+		if few, all = leaveOut([]string{"좋은 이름", broken}); few != nil || !all {
+			t.Errorf("%q: %v %v", broken, few, all)
+		}
+	}
 	many := make([]string, 3000)
 	for i := range many {
 		many[i] = strings.Repeat("긴", 40)
@@ -163,32 +169,48 @@ func TestBackupRightAfterMove(t *testing.T) {
 
 type heldPlat struct {
 	platform.Platform
-	at    string
-	exact bool
-	freed int
+	at          string
+	held, freed int
 }
 
 func (p *heldPlat) Freeze(context.Context, string) (platform.Frozen, error) {
-	return platform.Frozen{Path: p.at, Exact: p.exact, Release: func() error { p.freed++; return nil }}, nil
+	p.held++
+	return platform.Frozen{Path: p.at, Exact: true, Release: func() error { p.freed++; return nil }}, nil
 }
 
 // 1. 공통의 백업은 붙잡은 자리에서 읽고, 끝나면 놓는다.
-// 18. 리눅스는 붙잡지 않으므로 사본끼리 견줄 일이 없다. 붙잡은 것을 주는 날에는 원본에 다시 묻는 일을 먼저 만들어야 한다. 그때까지는 백업하지 않는다.
+// 18. 붙잡은 사본끼리만 견주면 덜 쓰인 끝을 놓친다. 원본에 다시 묻는 일이 없으면 붙잡지 않는다. 리눅스가 그렇다.
 func TestBackupReadsWhatIsHeld(t *testing.T) {
 	w := newWorld(t)
-	if f, err := w.a.plat.Freeze(ctx, w.src); err != nil || f.Exact || f.Path != w.src {
-		t.Fatalf("%+v %v", f, err)
+	if f, err := w.a.plat.Freeze(ctx, w.src); err != nil || f.Exact || f.Path != w.src || w.a.again != nil {
+		t.Fatalf("리눅스가 붙잡는다고 한다: %+v %v", f, err)
 	}
 	held := filepath.Join(t.TempDir(), "held")
-	put(t, held, map[string]string{"붙잡은 것.txt": "하나"})
+	put(t, held, map[string]string{"붙잡은 것.txt": "하나", "쓰던 것.txt": "\x00\x00"})
 	p := &heldPlat{Platform: w.a.plat, at: held}
 	w.a.plat = p
-	if r := w.backup(); r.Result != core.ResOK || r.Files != 1 || p.freed != 1 {
-		t.Fatalf("%+v, 놓은 수 %d", r, p.freed)
+	if r := w.backup(); r.Result != core.ResOK || r.Files != 5 || p.held != 0 {
+		t.Fatalf("다시 물을 수 없는데 붙잡은 것을 읽었다: %+v", r)
 	}
-	p.exact = true
+	var fault error
+	w.a.again = func(tb *manifest.Table, from, root string) error {
+		if from != held || root != w.src {
+			t.Errorf("%s, %s", from, root)
+		}
+		for i := range tb.Entries {
+			if tb.Entries[i].Path == "쓰던 것.txt" {
+				tb.Entries[i].Hash, tb.Entries[i].Why = "", manifest.WhyChanging
+			}
+		}
+		return fault
+	}
+	r := w.backup()
+	if r.Result != core.ResPartial || r.Files != 2 || len(r.Problems) != 1 || r.Problems[0].Code != core.ProbChanging || p.held != 1 || p.freed != 1 {
+		t.Fatalf("%+v, 붙잡은 수 %d, 놓은 수 %d", r, p.held, p.freed)
+	}
+	fault = errors.New("원본에 묻지 못했다")
 	if r := w.backup(); r.Result != core.ResFailed || r.Snapshot != "" || p.freed != 2 {
-		t.Fatalf("붙잡은 사본끼리만 견주고 됐다고 했다: %+v", r)
+		t.Fatalf("다시 묻지 못했는데 됐다고 했다: %+v", r)
 	}
 }
 

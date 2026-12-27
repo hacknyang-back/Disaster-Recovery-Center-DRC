@@ -49,13 +49,15 @@ func init() {
 	switch args[0] {
 	case "help", "-h", "--help":
 		fmt.Fprintf(out1, help, app.Version, app.DefaultDir())
-		fmt.Fprintln(out1, "\nWindows에서는 PostgreSQL을 아직 지키지 않습니다(add-db, db-password, restore --at).")
+		fmt.Fprintln(out1, "\nWindows에서는 PostgreSQL을 아직 지키지 않습니다(add-db, db-password, restore --at). 다른 장소로 보내는 일(far)도 아직 하지 않습니다.")
 		done(nil)
 	case "version", "--version":
 		off()
 		return
 	case "add-db", "db-password":
 		done(errors.New("PostgreSQL을 지키는 일은 Windows에서 아직 하지 않습니다. 리눅스의 노아를 쓰세요"))
+	case "far":
+		done(app.ErrNoFar)
 	case "agent":
 		if sys {
 			done(errors.New("설치한 노아는 서비스가 일합니다. 저절로 켜집니다"))
@@ -249,6 +251,7 @@ func askPaper() error {
 			}
 			*q.to = strings.Join(strings.Fields(v), "")
 		}
+		p.Store.Prefix = paper.Under(p.Store.Prefix)
 	}
 	var lines []string
 	for n := 1; n <= 2; n++ {

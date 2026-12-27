@@ -467,7 +467,7 @@ func (a *App) backupDB(ctx context.Context, j *Job, it core.Item, s core.Store, 
 		return nil, err
 	}
 	if err := pgsrc.Trim(a.wal(it.ID), st.Bases[0].From); err != nil {
-		j.Detail = "받아 둔 옛 변경 기록을 치우지 못했습니다"
+		a.note(j, "받아 둔 옛 변경 기록을 치우지 못했습니다")
 	}
 
 	r.Snapshot, r.AsOf, r.Bytes = snap.ID, h.At, snap.Bytes

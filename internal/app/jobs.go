@@ -38,6 +38,13 @@ func (a *App) step(j *Job, s string) {
 	j.Step, j.Done, j.Total = s, 0, 0
 }
 
+// note 는 일에 덧붙이는 말이다. 화면이 함께 읽으므로 잠그고 쓴다.
+func (a *App) note(j *Job, s string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	j.Detail = s
+}
+
 func (a *App) progress(j *Job, total int64) engine.Progress {
 	return func(done, t int64) {
 		a.mu.Lock()
