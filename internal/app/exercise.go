@@ -141,6 +141,18 @@ func (a *App) StartExercise(realOne bool, since time.Time) (core.Exercise, error
 			e.Steps[i] = core.StepLog{ID: s.ID, State: "done", Start: since.UTC(), End: now.UTC(), By: e.By}
 		}
 	}
+	for _, planned := range []bool{true, false} { // 지키는 것은 모두 적어 둔다. 순서표에 없거나 되살리지 못한 것이 보고서에서 빠지면, 모두 된 것으로 읽힌다
+		for _, s := range p.Steps {
+			if i := slices.IndexFunc(t.Items, func(it core.Item) bool { return it.ID == s.Item }); planned && s.Action == core.ActRestore && i >= 0 {
+				e.Items = append(e.Items, core.ItemLog{Item: s.Item, Name: t.Items[i].Label(), Goal: t.Items[i].Goal, Text: core.NotYet})
+			}
+		}
+		for _, it := range t.Items {
+			if !planned && !slices.ContainsFunc(e.Items, func(l core.ItemLog) bool { return l.Item == it.ID }) {
+				e.Items = append(e.Items, core.ItemLog{Item: it.ID, Name: it.Label(), Goal: it.Goal, Text: core.NotInPlan})
+			}
+		}
+	}
 	a.ex, a.exPaper = e, nil
 	return *e, a.advance()
 }
@@ -196,6 +208,18 @@ func (a *App) advance() error {
 func (a *App) seal(result string) error {
 	e := a.ex
 	e.End = a.now().UTC()
+	for i, s := range e.Plan.Steps {
+		k := slices.IndexFunc(e.Items, func(l core.ItemLog) bool { return l.Item == s.Item && l.Text == core.NotYet })
+		if s.Action != core.ActRestore || k < 0 {
+			continue
+		}
+		if e.Items[k].Text = "되살리지 않았습니다"; e.Steps[i].State == "failed" {
+			e.Items[k].Text = "되살리지 못했습니다"
+		}
+		if n := e.Steps[i].Note; n != "" {
+			e.Items[k].Text += ": " + n
+		}
+	}
 	if e.Result = result; result == "" {
 		e.Result = e.Summary()
 	}
@@ -440,6 +464,9 @@ func (a *App) StepExercise(id, do, note string) error {
 		if a.exPaper == nil {
 			return errors.New("노아가 다시 켜졌습니다. 종이의 값을 다시 넣은 다음 하세요")
 		}
+		if len(l.Stuck) < 50 { // 다시 해서 되더라도, 앞에서 안 된 것은 보고서에 남는다
+			l.Stuck = append(l.Stuck, core.Hint{At: l.End, Why: "앞에서 안 됐습니다: " + l.Note})
+		}
 		l.State = "waiting"
 	default:
 		return errors.New("모르는 부탁입니다")
@@ -507,8 +534,13 @@ func (a *App) restoreStep(e core.Exercise, p paper.Paper, s core.Step) *Job {
 		if first != "" { // 건드려진 것을 적은 뒤에 되살려야 근거가 된다. 다른 큰 복사가 돌고 있으면 오래 기다리지 않는다
 			a.step(j, "저장소의 잠금부터 늘립니다")
 			w, stop := context.WithTimeout(ctx, 2*time.Minute)
-			_, _ = a.Wait(w, first)
+			got, err := a.Wait(w, first)
 			stop()
+			if !e.Real && err == nil && !got.Start.IsZero() && got.End.IsZero() { // 늘리고 있으면 끝을 기다린다. 먼저 시작하면 되살려도 근거가 되지 않는다. 진짜 재해에서는 되살리기가 먼저다
+				w, stop := context.WithTimeout(ctx, 30*time.Minute)
+				_, _ = a.Wait(w, first)
+				stop()
+			}
 		}
 		it, err := a.item(s.Item)
 		l := core.ItemLog{Item: s.Item, Name: s.Item}
@@ -534,7 +566,11 @@ func (a *App) restoreStep(e core.Exercise, p paper.Paper, s core.Step) *Job {
 		if a.ex == nil || a.ex.ID != e.ID { // 그사이 그만두었다
 			return l, err
 		}
-		a.ex.Items = append(slices.DeleteFunc(a.ex.Items, func(x core.ItemLog) bool { return x.Item == l.Item }), l)
+		if k := slices.IndexFunc(a.ex.Items, func(x core.ItemLog) bool { return x.Item == l.Item }); k >= 0 {
+			a.ex.Items[k] = l
+		} else {
+			a.ex.Items = append(a.ex.Items, l)
+		}
 		i := slices.IndexFunc(a.ex.Steps, func(x core.StepLog) bool { return x.ID == s.ID })
 		x := &a.ex.Steps[i]
 		x.End, x.State, x.Note = a.now().UTC(), "done", l.Text

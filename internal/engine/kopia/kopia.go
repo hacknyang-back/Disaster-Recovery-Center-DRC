@@ -283,7 +283,7 @@ func whileThere(ctx context.Context, r engine.Repo, every time.Duration) (_ cont
 	}()
 	return ctx, func() { cancel(nil) }, func() bool {
 		_, err := os.Lstat(mark)
-		return err != nil
+		return err != nil || context.Cause(ctx) == errVanished // 끝내는 사이에 돌아왔어도, 끝낸 까닭은 사라졌던 것이다
 	}
 }
 

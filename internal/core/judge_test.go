@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/rand"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -581,5 +582,120 @@ func TestWreckAfterProof(t *testing.T) {
 		if v, c := f(); c.State == Proven || v.Answer.Color == "green" {
 			t.Errorf("%s: 초록이다", name)
 		}
+	}
+}
+
+// after 는 건드려진 것을 안 저장소에, 시험을 차례로 하나씩 더하고 판정한다. 시험은 항목마다 똑같이 넣는다.
+func afterTamper(tune func(w *world), drills ...func(*Drill)) (Verdict, Cell) {
+	w := green()
+	w.check(Check{ID: "tp", Store: "s_far", What: "lock_floor", At: t0.Add(10 * time.Second), Value: CheckValue{OK: true, Objects: 10, Hidden: 9, Touched: t0.Add(5 * time.Second), Floor: t0.Add(25 * 24 * time.Hour)}})
+	for _, n := range []string{"d_db_s_far", "d_up_s_far"} {
+		for i, f := range drills {
+			d := *w.find(n).Drill
+			d.ID, d.By, d.From.OpenedAt = fmt.Sprintf("%s_%d", n, i), "disaster", t0.Add(-time.Minute)
+			d.Start, d.End = t0.Add(time.Duration(20+i*10)*time.Second), t0.Add(time.Duration(25+i*10)*time.Second)
+			if f != nil {
+				f(&d)
+			}
+			w.drill(d)
+		}
+	}
+	w.now = t0.Add(5 * time.Minute)
+	if tune != nil {
+		tune(w)
+	}
+	v := Judge(w.t, w.ev, w.now)
+	for _, c := range v.Cells {
+		if c.Place == PlaceFar {
+			return v, c
+		}
+	}
+	return v, Cell{}
+}
+
+func wreck(d *Drill) {
+	*d = Drill{ID: d.ID, Item: d.Item, Kind: d.Kind, Scope: "full", By: "schedule", Start: d.Start, End: d.End, Result: ResFailed, From: From{Store: d.From.Store, Place: d.From.Place, Where: d.From.Where}, Problems: []Problem{{Code: "no_repo"}}}
+}
+func today(d *Drill)  { d.By, d.From.OpenedAt = "schedule", time.Time{} }
+func broken(d *Drill) { d.Result = ResInterrupted }
+
+// 저장소를 고쳐 지금 모습이 다시 열린 뒤에 난 실패는 새 사실이다. 앞의 훈련이 덮어 주면 거짓 초록이다.
+func TestNewFailureAfterRepair(t *testing.T) {
+	if v, c := afterTamper(nil, nil, wreck); c.State != Proven || v.Answer.Color != "green" {
+		t.Fatalf("훈련으로 증명한 뒤의 아는 실패다: %+v %+v", c, v.Answer)
+	}
+	if v, c := afterTamper(nil, nil, today, wreck); c.State != Fail || v.Answer.Color != "red" {
+		t.Errorf("고친 뒤에 새로 난 실패를 넘긴다: %+v", c)
+	}
+	if v, c := afterTamper(nil, nil, broken, wreck); c.State != Proven || v.Answer.Color != "green" {
+		t.Errorf("끊긴 훈련 하나로 증명한 것이 사라진다: %+v", c)
+	}
+}
+
+// 잠금을 더는 모르게 된 것이 새로 안 사실의 전부면, 답은 "아니요"가 아니라 노랑이다.
+func TestLockLostAfterProof(t *testing.T) {
+	v, c := afterTamper(func(w *world) { w.now = t0.Add(4 * 24 * time.Hour) }, nil, wreck)
+	if c.State == Proven || c.State == Fail || v.Answer.Color == "green" {
+		t.Errorf("%+v %+v", c, v.Answer)
+	}
+}
+
+// 시계가 앞서 있던 때의 시험은, 그 시각이 지나도 나중에 안 공격을 덮지 못한다.
+func TestFastClockDoesNotOutrunTampering(t *testing.T) {
+	w := green()
+	for _, n := range []string{"d_db_s_far", "d_up_s_far"} {
+		d := *w.find(n).Drill
+		d.ID, d.Start, d.End = n+"_fast", t0.Add(2*time.Hour), t0.Add(2*time.Hour+time.Minute)
+		w.drill(d)
+	}
+	w.check(Check{ID: "tp", Store: "s_far", What: "lock_floor", At: t0.Add(10 * time.Second), Value: CheckValue{OK: true, Objects: 10, Hidden: 9, Touched: t0.Add(5 * time.Second), Floor: t0.Add(25 * 24 * time.Hour)}})
+	w.now = t0.Add(3 * time.Hour)
+	v := Judge(w.t, w.ev, w.now)
+	for _, c := range v.Cells {
+		if c.Place == PlaceFar && c.State == Proven {
+			t.Errorf("건드려지기 전에 한 시험으로 초록이다: %+v", c)
+		}
+	}
+}
+
+// 건드려진 뒤 더 앞의 사본으로 훈련에 성공했으면 그것이 근거다. 잃는 시간도 되살려 본 그 사본으로 센다.
+func TestOlderCopyAfterTampering(t *testing.T) {
+	old := func(d *Drill) { d.From.Snapshot, d.From.AsOf = "k_old", t0.Add(-10*time.Hour) }
+	_, c := afterTamper(func(w *world) {
+		for i := range w.t.Items {
+			w.t.Items[i].Goal.RPOMin = 180
+		}
+	}, old, wreck)
+	if slices.ContainsFunc(c.Reasons, func(r Reason) bool { return r.Code == "tampered" }) {
+		t.Errorf("훈련을 했는데 안 했다고 한다: %+v", c.Reasons)
+	}
+	if c.RPO.State == "met" || !strings.Contains(c.RPO.Text, "10시간") {
+		t.Errorf("되살려 보지 않은 사본으로 목표를 지켰다고 한다: %+v", c.RPO)
+	}
+}
+
+// 걸린 시간을 재지 못한 훈련이, 그 앞 훈련의 "목표 넘김"을 지우지 않는다.
+func TestUnmeasuredExerciseKeepsTheOver(t *testing.T) {
+	w := green()
+	it := w.t.Items[0]
+	w.t.Items[0].Goal.RTOMin = 600
+	add := func(sec float64) {
+		w.check(Check{ID: fmt.Sprint("x", sec), Store: "s_far", What: "exercise", At: w.now, Value: CheckValue{Run: "e_1", Took: []Taken{{Item: it.ID, Seconds: sec}}}})
+	}
+	rto := func() string {
+		for _, c := range Judge(w.t, w.ev, w.now).Cells {
+			if c.Place == PlaceFar && c.Item == it.ID {
+				return c.RTO.State
+			}
+		}
+		return ""
+	}
+	if rto() != "met" {
+		t.Fatal(rto())
+	}
+	add(100000)
+	add(-5)
+	if rto() != "over" {
+		t.Error("재지 못한 훈련으로 목표를 지켰다고 한다")
 	}
 }

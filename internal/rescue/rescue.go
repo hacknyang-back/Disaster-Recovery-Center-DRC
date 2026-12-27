@@ -82,15 +82,13 @@ func (r Result) Log(from core.From, m core.Machine) core.ItemLog {
 	d := core.Drill{Format: core.FormatDrill, Item: r.Item, Kind: "folder", Scope: "full", From: from, Start: r.Done.Add(-time.Duration(r.Total * float64(time.Second))), End: r.Done, By: "disaster", Goal: r.Goal, Machine: m,
 		Isolation: core.Isolation{Network: "open", ProdWrite: "unknown"}, Data: core.DataSize{Files: r.Files.Total, Bytes: r.Bytes, Rows: r.Rows}, Missing: r.Missing,
 		Seconds: core.Seconds{Fetch: r.Fetch, Replay: r.Replay, Compare: r.Compare, Total: r.Total}, Result: core.ResPartial}
-	bad := len(r.Missing) > 0
 	if r.DB != nil {
 		d.Kind, d.DB, d.Data.Files = "db", r.DB, 0
-		bad = bad || r.DB.Mismatch > 0
 	} else {
 		d.Files = &r.Files
-		bad = bad || r.Files.Mismatch+r.Files.Missing > 0
 	}
-	if bad {
+	// 훈련과 같은 잣대로 본다. 표의 구조가 다르거나, 부탁한 지점에 닿지 못했거나, 색인이 깨진 것도 "일부만"이 아니라 다른 것이다
+	if slices.ContainsFunc(core.Truth(d), func(x core.Reason) bool { return x.State == core.Fail }) {
 		d.Result = core.ResMismatch
 	} else if r.OK {
 		d.Result = core.ResOK

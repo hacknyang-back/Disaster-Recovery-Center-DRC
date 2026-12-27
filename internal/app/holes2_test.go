@@ -253,8 +253,10 @@ func TestDrillIsTriedAgain(t *testing.T) {
 		From: bad.From, Machine: bad.Machine, Result: core.ResNotRun, Problems: []core.Problem{{Code: core.ProbNoSpace}}, Isolation: core.Isolation{Network: "open", ProdWrite: "unknown"}}}))
 	w.is(core.Unknown, "")
 	w.now = w.now.Add(7 * time.Hour)
-	w.a.plan()
-	w.settle()
+	for range 2 { // 저녁에 돌리면 그사이 하루 한 번의 백업 때가 된다. 그 바퀴에는 백업만 하고, 되살려 보기는 다음 바퀴(몇 초 뒤)에 한다
+		w.a.plan()
+		w.settle()
+	}
 	if c := w.cell(); c.State == core.Unknown {
 		t.Fatalf("시작하지 못한 시험을 다시 해 보지 않는다: %+v", c.Reasons)
 	}

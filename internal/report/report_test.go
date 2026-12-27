@@ -87,3 +87,40 @@ func TestTrickyLetters(t *testing.T) {
 		t.Error("멀쩡한 칸이 바뀐다")
 	}
 }
+
+// 견주지 못한 것, 미리 정해 둔 것, 순서표에 없던 것, 사람이 확인한 시간이 모두 보인다.
+func TestReportHidesNothing(t *testing.T) {
+	e := sample()
+	d := core.Drill{Kind: "folder", Result: core.ResOK, Start: e.Start, End: e.End, From: core.From{Store: "s", Snapshot: "k1", AsOf: e.Start.Add(-time.Minute)}, Isolation: core.Isolation{Proved: true, Network: "none", ProdWrite: "denied"},
+		Files: &core.FileCompare{Total: 100, HashEqual: 3, Volatile: 97}}
+	e.End = e.Start.Add(3 * time.Hour)
+	l := core.ItemLog{Item: "i_db", Name: "업로드", OK: true, Goal: core.Goal{RTOMin: 60}, Ready: e.Start.Add(time.Minute), Drill: &d}
+	page := func(ls ...core.ItemLog) string {
+		t.Helper()
+		e.Items = ls
+		h, err := HTML(e, "0.5.0", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+	h := page(l, core.ItemLog{Item: "i_new", Name: "새 폴더", Text: core.NotInPlan})
+	for _, want := range []string{"미리 정해 둔 것 말고는 없음", "새 폴더: 순서표에 없어서", "3시간", "가장 짧은 목표 1시간보다 깁니다"} {
+		if !strings.Contains(h, want) {
+			t.Errorf("%q가 없다", want)
+		}
+	}
+	if c := CSV(e, ""); !strings.Contains(c, "새 폴더") {
+		t.Error("표에 순서표에 없던 항목이 없다")
+	}
+	x := *d.Files
+	x.HashEqual, x.Unreadable, x.Names = 1, 2, []string{"못읽음.txt"}
+	d.Files, d.Isolation, l.OK = &x, core.Isolation{Network: "open", ProdWrite: "unknown"}, false
+	if h = page(l); !strings.Contains(h, "못읽음.txt") || !strings.Contains(h, "떨어져 있었는지") {
+		t.Error("견주지 못한 것이 보고서에 없다")
+	}
+	e.Real = true // 진짜 복구는 시험 칸에서 하지 않는다
+	if h = page(l); !strings.Contains(h, "못읽음.txt") || strings.Contains(h, "떨어져 있었는지") {
+		t.Error("진짜 복구에 시험 칸의 말을 한다")
+	}
+}

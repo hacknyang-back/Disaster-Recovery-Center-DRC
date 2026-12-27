@@ -260,7 +260,15 @@ func (e Exercise) began() time.Time {
 	return e.Start
 }
 
-// Took 은 재해부터 이 항목을 다시 쓸 수 있을 때까지다. 사람이 한 단계의 시간도 들어 있다.
+// Until 은 재해부터 모든 단계가 끝날 때까지다. 되살린 뒤에 사람이 확인한 시간까지다.
+func (e Exercise) Until() time.Duration {
+	if e.End.IsZero() {
+		return 0
+	}
+	return e.End.Sub(e.began())
+}
+
+// Took 은 재해부터 이 항목의 자료가 되살아날 때까지다. 그때까지 사람이 한 단계의 시간도 들어 있다. 그 뒤에 사람이 확인하는 시간은 Until에 있다.
 func (e Exercise) Took(l ItemLog) time.Duration {
 	if l.Ready.IsZero() {
 		return 0
@@ -284,7 +292,10 @@ func (e Exercise) RPO(l ItemLog) Axis {
 	if e.Since.IsZero() {
 		return Axis{"unknown", "재해가 난 때를 적지 않아 잃은 시간을 모릅니다", ""}
 	}
-	lost := max(0, e.Since.Sub(l.Drill.From.AsOf))
+	lost := e.Since.Sub(l.Drill.From.AsOf)
+	if lost < 0 {
+		return Axis{"unknown", "재해가 난 때보다 뒤에 뜬 사본이라 잃은 시간을 셀 수 없습니다. 진짜 재해였다면 이미 망가진 자료일 수 있습니다", ""}
+	}
 	text := Span(lost)
 	if lost < time.Second {
 		text = "1초도 안 됨"
@@ -299,19 +310,29 @@ func (e Exercise) RPO(l ItemLog) Axis {
 	return Axis{"met", fmt.Sprintf("목표 %s 안: 잃은 시간 %s", Span(goal), text), ""}
 }
 
+// NotYet 은 아직 되살리지 않은 항목의 말이다. 훈련을 시작할 때 지키는 것을 모두 이렇게 적어 두어, 되살리지 않은 것이 보고서에서 빠지지 않게 한다.
+const NotYet = "아직 되살리지 않았습니다"
+
+// NotInPlan 은 순서표에 없어서 되살리지 않는 항목의 말이다.
+const NotInPlan = "순서표에 없어서 되살리지 않았습니다"
+
+// untried 는 순서표에는 있는데 결과가 아예 없는 항목이다.
+func (e Exercise) untried() (out []Step) {
+	for _, s := range e.Plan.Steps {
+		if s.Action == ActRestore && !slices.ContainsFunc(e.Items, func(l ItemLog) bool { return l.Item == s.Item }) {
+			out = append(out, s)
+		}
+	}
+	return
+}
+
 // Summary 는 끝난 뒤의 한 낱말이다. 하나라도 되살리지 않았거나 견주지 못했으면 "됨"이 아니다.
 func (e Exercise) Summary() string {
-	back, good, all := 0, 0, 0
-	for _, s := range e.Plan.Steps {
-		if s.Action != ActRestore {
-			continue
-		}
-		all++
-		for _, l := range e.Items {
-			if l.Item == s.Item && !l.Ready.IsZero() {
-				if back++; l.OK {
-					good++
-				}
+	back, good, all := 0, 0, len(e.Items)+len(e.untried())
+	for _, l := range e.Items {
+		if !l.Ready.IsZero() {
+			if back++; l.OK {
+				good++
 			}
 		}
 	}
@@ -338,11 +359,14 @@ func (e Exercise) Headline() string {
 		}
 		took = max(took, e.Took(l))
 	}
+	for _, s := range e.untried() {
+		bad = append(bad, s.Title)
+	}
 	day := e.Start.In(KST).Format("2006년 1월 2일")
 	if len(good) == 0 {
 		return fmt.Sprintf("%s, %s 사본으로 되살려 원본과 같다고 확인한 것이 없습니다.", day, from)
 	}
-	s := fmt.Sprintf("%s, %s %s 사본만으로 되살렸고 원본 기록과 같았습니다(%s). %s 걸렸습니다.", day, from, Stamp(as), strings.Join(good, ", "), Span(took))
+	s := fmt.Sprintf("%s, %s %s 사본만으로 되살렸고 원본 기록과 같았습니다(%s). 자료가 되살아나기까지 %s 걸렸습니다.", day, from, Stamp(as), strings.Join(good, ", "), Span(took))
 	if len(bad) > 0 {
 		s += fmt.Sprintf(" 되살리지 못했거나 같은지 확인하지 못한 것: %s.", strings.Join(bad, ", "))
 	}

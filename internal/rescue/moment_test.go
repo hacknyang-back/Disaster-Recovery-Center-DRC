@@ -1119,3 +1119,45 @@ func TestUnnamedFaultStopsSoon(t *testing.T) {
 		}
 	}
 }
+
+// 줄이 끊겨 같은 사본을 다시 받은 시간도 걸린 시간이다.
+func TestTimeOfRetriesCounts(t *testing.T) {
+	defer func(d time.Duration) { pause = d }(pause)
+	pause = time.Millisecond
+	p := &past{T: t}
+	p.backup(a, 1)
+	n := 0
+	p.fail = func(*past, string) error {
+		if time.Sleep(200 * time.Millisecond); n < 2 {
+			n++
+			return engine.ErrUnreachable
+		}
+		return nil
+	}
+	if r := p.run(); len(r) != 1 || r[0].Snapshot != a+"@1" || n != 2 || r[0].Total < 0.6 {
+		t.Fatalf("%d %+v", n, r)
+	}
+}
+
+// 진짜 재해의 결과도 훈련과 같은 잣대로 본다. 틀린 DB를 "일부만"이라 하고 목표 안에 되살아났다고 하면 안 된다.
+func TestLogIsAsStrictAsADrill(t *testing.T) {
+	good := core.DBCompare{Mark: "exact", Tables: 2, ContentEqual: 2, SchemaEqual: true, Reached: true, IndexCheck: "ok", MarksTried: 1, MarksGot: 1}
+	log := func(m core.DBCompare) core.ItemLog {
+		return Result{Item: "i_1", Name: "DB", Kind: "db", Snapshot: "k1", AsOf: day(1), OK: true, DB: &m, Fetch: 1, Total: 2, Done: day(2)}.Log(core.From{Store: "s"}, core.Machine{})
+	}
+	if l := log(good); l.Drill.Result != core.ResOK || l.Ready.IsZero() {
+		t.Fatalf("%+v %+v", l, l.Drill)
+	}
+	for name, spoil := range map[string]func(m *core.DBCompare){
+		"표의 구조가 다름":    func(m *core.DBCompare) { m.SchemaEqual = false },
+		"부탁한 지점에 못 닿음": func(m *core.DBCompare) { m.Reached = false },
+		"색인이 깨짐":       func(m *core.DBCompare) { m.IndexCheck = "failed" },
+		"내용이 다름":       func(m *core.DBCompare) { m.ContentEqual, m.Mismatch = 1, 1 },
+	} {
+		m := good
+		spoil(&m)
+		if l := log(m); l.Drill.Result != core.ResMismatch || !l.Ready.IsZero() {
+			t.Errorf("%s: %s %v", name, l.Drill.Result, l.Ready)
+		}
+	}
+}

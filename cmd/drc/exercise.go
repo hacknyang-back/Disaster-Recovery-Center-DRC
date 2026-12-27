@@ -174,6 +174,11 @@ func showExercise(s app.State) {
 			fmt.Fprintln(out1, "  DB를 되돌릴 때:", core.Stamp(e.Choice.DBAt))
 		}
 	}
+	for _, l := range e.Items {
+		if l.Text == core.NotInPlan {
+			fmt.Fprintf(out1, "  %s: 순서표에 없어서 되살리지 않습니다\n", l.Name)
+		}
+	}
 	if e.Store != "" && !s.Opened {
 		fmt.Fprintln(out1, "  노아가 다시 켜졌습니다. drc exercise open으로 종이의 값을 다시 넣으세요")
 	}
@@ -188,7 +193,7 @@ func (c *client) pastExercises(ctx context.Context) error {
 		fmt.Fprintln(out1, "아직 훈련한 적이 없습니다. drc exercise start로 시작하세요")
 	}
 	for _, e := range l[:min(len(l), 5)] {
-		fmt.Fprintf(out1, "%s  %s\n  %s\n", e.ID, core.Stamp(e.Start), e.Headline)
+		fmt.Fprintf(out1, "%s  %s  %s\n  %s\n", e.ID, core.Stamp(e.Start), report.Word(e.Result), e.Headline)
 		if !e.Sealed {
 			fmt.Fprintln(out1, "  주의: 기록장에 적힌 것과 다릅니다. 뒤에 바뀐 기록입니다")
 		}
@@ -254,6 +259,11 @@ func rescueReport(name string, o rescue.Options, rs []rescue.Result, start, sinc
 	for _, r := range rs {
 		e.Items = append(e.Items, r.Log(core.From{Place: e.Place, Where: e.Where}, e.Machine))
 		e.Plan.Steps = append(e.Plan.Steps, core.Step{Action: core.ActRestore, Item: r.Item})
+	}
+	for _, it := range o.Paper.Items { // 종이에 있는데 결과가 없는 것도 적는다. 빠지면 모두 된 것으로 읽힌다
+		if !slices.ContainsFunc(rs, func(r rescue.Result) bool { return r.Item == it.ID }) {
+			e.Items = append(e.Items, core.ItemLog{Item: it.ID, Name: it.Name, Text: "이번에 되살리지 않았습니다"})
+		}
 	}
 	e.Result = e.Summary()
 	e.Plan.Steps = nil

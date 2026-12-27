@@ -113,12 +113,15 @@ func TestExerciseSummary(t *testing.T) {
 // 승인은 그때 보인 내용에 묶인다.
 func TestApprovalIsBound(t *testing.T) {
 	for name, change := range map[string]func(e *Exercise){
-		"고른 때":  func(e *Exercise) { e.Choice.At = e.Start },
-		"자리":    func(e *Exercise) { e.Choice.Into = "/tmp/x" },
-		"진짜인지":  func(e *Exercise) { e.Real = true },
-		"저장소":   func(e *Exercise) { e.Where = "s3:x/y/z" },
-		"단계 이름": func(e *Exercise) { e.Plan.Steps[5].Title = "아무것도 안 함" },
-		"단계 빼기": func(e *Exercise) { e.Plan.Steps = e.Plan.Steps[:6] },
+		"고른 때":    func(e *Exercise) { e.Choice.At = e.Start },
+		"자리":      func(e *Exercise) { e.Choice.Into = "/tmp/x" },
+		"진짜인지":    func(e *Exercise) { e.Real = true },
+		"재해가 난 때": func(e *Exercise) { e.Since = e.Since.Add(-time.Hour) },
+		"권한 때":    func(e *Exercise) { e.Best = e.Start },
+		"항목마다의 때": func(e *Exercise) { e.Found = []Seen{{Item: "i_db", At: e.Start}} },
+		"저장소":     func(e *Exercise) { e.Where = "s3:x/y/z" },
+		"단계 이름":   func(e *Exercise) { e.Plan.Steps[5].Title = "아무것도 안 함" },
+		"단계 빼기":   func(e *Exercise) { e.Plan.Steps = e.Plan.Steps[:6] },
 	} {
 		e := done(t)
 		if e.Allowed() {
@@ -172,5 +175,28 @@ func TestWholeExercise(t *testing.T) {
 		if spoil(&e); e.Whole() {
 			t.Errorf("%s: 상한 기록을 잇는다", name)
 		}
+	}
+}
+
+// 재해가 난 뒤에 뜬 사본은 잃은 시간이 0인 것이 아니다. 망가진 뒤의 백업이 바로 이 모양이다.
+func TestCopyAfterTheDisaster(t *testing.T) {
+	e := done(t)
+	e.Items[0].Drill.From.AsOf = e.Since.Add(time.Hour)
+	if a := e.RPO(e.Items[0]); a.State != "unknown" || !strings.Contains(a.Text, "망가진 자료") {
+		t.Errorf("%+v", a)
+	}
+}
+
+// 되살리지 않은 것은 순서표에 없던 것도, 결과가 아예 없는 것도 한 줄 요약에 나온다.
+func TestHeadlineNamesWhatIsLeft(t *testing.T) {
+	e := done(t)
+	e.Items = append(e.Items, ItemLog{Item: "i_new", Name: "새 폴더", Text: NotInPlan})
+	if e.Summary() != ResPartial || !strings.Contains(e.Headline(), "새 폴더") {
+		t.Errorf("%s %s", e.Summary(), e.Headline())
+	}
+	e = done(t)
+	e.Items = e.Items[:1]
+	if !strings.Contains(e.Headline(), e.Plan.Steps[4].Title) {
+		t.Error(e.Headline())
 	}
 }

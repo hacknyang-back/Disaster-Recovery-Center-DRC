@@ -120,7 +120,7 @@ func Judge(t Target, evs []Evidence, now time.Time) Verdict {
 	for _, s := range t.Stores {
 		if s.Place == PlaceFar {
 			v.Locks[s.ID] = b.lock(s)
-			if b.tampered(s.ID).After(time.Time{}) {
+			if t, _ := b.tampered(s.ID); !t.IsZero() {
 				v.Alarms = append(v.Alarms, Reason{Fail, "tampered", "누가 다른 장소의 저장소를 건드렸습니다(덮기, 숨기기, 지우기, 낯선 조각 올리기 가운데 하나). 열쇠를 바꾸세요", nil})
 			}
 		}
@@ -379,7 +379,11 @@ func (b *book) cell(it Item, s Store) Cell {
 	if c.OnTime.State == "late" {
 		add(Reason{Due, "late", c.OnTime.Text, nil})
 	}
-	c.RPO = b.rpo(it, s, backups, c.Newest)
+	base, past := c.Newest, false
+	if p := c.Proven; p != nil && slices.ContainsFunc(full, func(d Drill) bool { return d.ID == p.Drill && !d.From.OpenedAt.IsZero() }) { // 지난 모습으로 증명했으면, 되살아난다고 아는 것은 그 사본뿐이다
+		base, past = &SnapRef{Item: it.ID, Snapshot: p.Snapshot, AsOf: p.AsOf}, true
+	}
+	c.RPO = b.rpo(it, s, backups, base, past)
 	c.RTO = b.rto(it, s, full)
 
 	for i := range c.Reasons { // 같은 내용은 한 번만 저장하므로, 깨진 저장소에 다시 백업해도 깨진 조각을 그대로 쓴다
@@ -537,19 +541,34 @@ func (b *book) drillsOf(item, store string) (full []Drill, others []Drill) {
 	return
 }
 
-// fromPast 는 누가 건드린 것을 안 뒤에, 재해 때와 같은 길(종이의 값만, 그 앞의 모습)로 되살려 본 것이고 그 모습이 아직 잠겨 있는지다.
+// knowing 은 누가 건드린 것을 안 뒤에 시작한 시험인지다. 시계가 앞서 있던 때의 시험은 시각만 뒤이므로, 적힌 차례도 뒤여야 한다.
+func (b *book) knowing(s Store, d Drill) bool {
+	t, seq := b.tampered(s.ID)
+	return !t.IsZero() && d.Start.After(t) && d.Seq > seq
+}
+
+// asInDisaster 는 누가 건드린 것을 안 뒤에, 재해 때와 같은 길(종이의 값만, 그 앞의 모습)로 되살려 본 것인지다.
+func (b *book) asInDisaster(s Store, d Drill) bool {
+	return d.By == "disaster" && !d.From.OpenedAt.IsZero() && b.knowing(s, d)
+}
+
+// fromPast 는 그 모습이 아직 잠겨 있기까지 한지다. 그래야 "살릴 수 있나"의 답이 된다.
 func (b *book) fromPast(s Store, d Drill) bool {
-	t := b.tampered(s.ID)
-	return d.By == "disaster" && !d.From.OpenedAt.IsZero() && t.After(time.Time{}) && d.Start.After(t) && b.lock(s).State == "ok"
+	return b.asInDisaster(s, d) && b.lock(s).State == "ok"
 }
 
 // pastWreck 은 건드려진 저장소의 앞 모습을 되살려 증명한 뒤에, 지금 모습이 아예 열리지 않은 시험을 뺀다. 일정표가 저절로 하는 시험이다.
+// 그 뒤에 지금 모습이 한 번이라도 열렸으면(고쳤으면) 다시 안 열리는 것은 새 사실이다.
 // 열리지 않았으니 어느 사본도 시험하지 못했고, 망가진 것은 이미 알고 경보로 보인다. 열쇠가 거절됐거나, 닿지 않거나, 열려서 내용이 다른 것은 새 사실이므로 그대로 센다.
 func (b *book) pastWreck(s Store, full []Drill) (out []Drill) {
 	proved := false
 	for _, d := range full {
-		if b.fromPast(s, d) {
+		switch {
+		case d.Result == ResInterrupted || d.Result == ResNotRun: // 아무것도 알게 된 것이 없다
+		case b.asInDisaster(s, d):
 			proved = len(Truth(d)) == 0 && d.From.Where == s.Where()
+		case d.From.OpenedAt.IsZero() && d.From.Snapshot != "":
+			proved = false
 		}
 		if proved && d.From.OpenedAt.IsZero() && d.From.Snapshot == "" && len(d.Problems) > 0 && slices.Contains([]string{"no_repo", "corrupt"}, d.Problems[0].Code) {
 			continue
@@ -607,7 +626,8 @@ func (b *book) judgeDrills(it Item, s Store, full, others []Drill, c *Cell) (out
 			bad = slices.DeleteFunc(bad, func(x Drill) bool { return !b.newer(it.ID, x.From, e.From) })
 		}
 		// 옛 사본을 나중에 되살려 봤어도, 근거로는 더 새 사본의 시험을 쓴다
-		if len(truth) == 0 && len(t) == 0 && latest[e.From.Snapshot] == e.ID && e.Seq > b.gap && !b.gone[s.ID][e.From.Snapshot] && e.From.AsOf.After(best.From.AsOf) {
+		if len(truth) == 0 && len(t) == 0 && latest[e.From.Snapshot] == e.ID && e.Seq > b.gap && !b.gone[s.ID][e.From.Snapshot] && e.From.AsOf.After(best.From.AsOf) &&
+			(e.From.Where == s.Where() || best.From.Where != s.Where()) && (!b.knowing(s, best) || b.knowing(s, e)) { // 옮기기 전이나 건드려지기 전의 시험이, 그 뒤에 한 시험을 밀어내지 않는다
 			best = e
 		}
 	}
@@ -671,7 +691,7 @@ func (b *book) judgeDrills(it Item, s Store, full, others []Drill, c *Cell) (out
 	if age := b.now.Sub(seen); days <= 0 || age > time.Duration(days)*24*time.Hour {
 		out = append(out, Reason{Due, "test_old", fmt.Sprintf("되살려 본 사본이 %d일 전 것입니다", int(age.Hours()/24)), nil})
 	}
-	if t := b.tampered(s.ID); t.After(time.Time{}) && !d.Start.After(t) {
+	if t, _ := b.tampered(s.ID); !t.IsZero() && !b.knowing(s, d) {
 		out = append(out, Reason{Unknown, "tampered", "저장소가 건드려진 뒤로는 되살려 보지 않았습니다", nil})
 	}
 	return
@@ -954,12 +974,15 @@ func (b *book) took(backups []Run, s Store) time.Duration {
 	return d
 }
 
-func (b *book) rpo(it Item, s Store, backups []Run, newest *SnapRef) Axis {
+func (b *book) rpo(it Item, s Store, backups []Run, newest *SnapRef, past bool) Axis {
 	now := "아직 사본이 없습니다"
 	var age time.Duration
 	if newest != nil {
 		age = b.now.Sub(newest.AsOf)
 		now = fmt.Sprintf("지금 사고가 나면 약 %s 치를 잃습니다", Span(age))
+		if past {
+			now += "(건드려진 뒤에 되살려 본 사본으로 셈)"
+		}
 	}
 	if it.Goal.RPOMin <= 0 {
 		return Axis{"unset", "목표 미설정. " + now, "자료를 몇 시간 치까지 잃어도 되는지 정해 주세요"}
@@ -974,8 +997,12 @@ func (b *book) rpo(it Item, s Store, backups []Run, newest *SnapRef) Axis {
 			return Axis{"cannot", fmt.Sprintf("이 설정으로는 목표를 지킬 수 없음: 목표는 %s인데 백업은 %s마다입니다. %s", Span(goal), Span(every), now), fixInterval(goal-took, it)}
 		}
 	}
+	fix := "지금 백업하세요"
+	if past {
+		fix = "저장소의 열쇠를 바꾸고, 새 자리로 다시 복사하세요"
+	}
 	if age > goal {
-		return Axis{"over", fmt.Sprintf("목표 넘김(%s): 목표는 %s, %s", Span(age-goal), Span(goal), now), "지금 백업하세요"}
+		return Axis{"over", fmt.Sprintf("목표 넘김(%s): 목표는 %s, %s", Span(age-goal), Span(goal), now), fix}
 	}
 	return Axis{"met", fmt.Sprintf("목표 %s 안. %s", Span(goal), now), ""}
 }
@@ -1017,6 +1044,8 @@ func (b *book) rto(it Item, s Store, full []Drill) Axis {
 			if e := RTOAxis(it.Goal, time.Duration(c.Value.Took[n].Seconds*float64(time.Second))); e.State == "over" {
 				e.Text = "지난 훈련에서 " + e.Text
 				return e
+			} else if e.State == "unknown" { // 시계가 뒤집혀 잰 것이 없다. 앞의 훈련을 본다
+				continue
 			}
 			break
 		}
@@ -1087,7 +1116,7 @@ func (b *book) lock(s Store) Axis {
 
 // tampered 는 누가 다른 장소의 조각을 숨기거나 덮거나, 낯선 조각을 올리거나, 사본을 지우거나, 열리지 않게 한 것을 마지막으로 안 시각이다.
 // 사람이 확인해도 사실은 사라지지 않으므로, 그 뒤에 되살려 봐야 풀린다. 개수가 아니라 때를 본다. 같은 조각을 또 덮으면 개수는 그대로다.
-func (b *book) tampered(store string) (at time.Time) {
+func (b *book) tampered(store string) (at time.Time, seq int64) {
 	var touched time.Time
 	gone, shut := map[string]bool{}, false
 	for _, c := range b.checks {
@@ -1100,7 +1129,7 @@ func (b *book) tampered(store string) (at time.Time) {
 			gone[id] = true
 		}
 		if shut = c.Value.Shut != ""; fresh {
-			touched, at = later(touched, c.Value.Touched), c.At
+			touched, at, seq = later(touched, c.Value.Touched), c.At, c.Seq
 		}
 	}
 	return
@@ -1225,7 +1254,7 @@ func (b *book) answer(v Verdict) Answer {
 	}
 	a := Answer{"green", "yes", "예", nil, Action{"none", "지금 할 일이 없습니다", "", ""}}
 	for _, s := range b.t.Stores {
-		if s.Place == PlaceFar && b.tampered(s.ID).After(time.Time{}) {
+		if t, _ := b.tampered(s.ID); s.Place == PlaceFar && !t.IsZero() {
 			a.Next = Action{"see", "저장소의 열쇠를 바꾸고, 새 자리로 다시 복사하기", "", s.ID}
 		}
 	}

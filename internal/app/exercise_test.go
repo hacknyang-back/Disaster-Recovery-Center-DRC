@@ -362,3 +362,66 @@ func TestCancelQueuedRestore(t *testing.T) {
 		t.Fatalf("%+v", l)
 	}
 }
+
+// 순서표를 저장한 뒤에 더한 항목은 되살리지 않는다. 그런데도 보고서가 "모두 되살아났고 모두 같음"이라고 하면 거짓이다.
+func TestReportNamesWhatThePlanLacks(t *testing.T) {
+	w := newWorld(t)
+	p, _ := w.a.Plan()
+	must(t, w.a.SetPlan(p))
+	src := filepath.Join(t.TempDir(), "나중에 더한 폴더")
+	put(t, src, map[string]string{"a.txt": "하나"})
+	_, err := w.a.AddFolder(src, "")
+	must(t, err)
+	w.ok(w.a.Backup(w.item))
+	_, sheet, err := w.a.MakePaper("")
+	must(t, err)
+	id, pw := w.words(sheet)
+	_, err = w.a.StartExercise(false, time.Time{})
+	must(t, err)
+	must(t, w.a.OpenExercise(ctx, id, pw, "", ""))
+	e, _ := w.a.Exercise()
+	must(t, w.a.ApproveExercise(e.Hash()))
+	if l := w.restored().Items[0]; !l.OK {
+		t.Fatalf("%+v", l)
+	}
+	for _, s := range e.Plan.Steps {
+		if s.Action == core.ActPerson {
+			must(t, w.a.StepExercise(s.ID, "done", ""))
+		}
+	}
+	past := w.a.Exercises()
+	if len(past) != 1 || past[0].Result != core.ResPartial || !strings.Contains(past[0].Headline, "나중에 더한 폴더") {
+		t.Fatalf("%+v", past)
+	}
+	html, csv, err := w.a.Report(past[0].ID)
+	must(t, err)
+	for _, s := range []string{html, csv} {
+		if !strings.Contains(s, "나중에 더한 폴더") {
+			t.Error("보고서에 되살리지 않은 항목이 없다")
+		}
+	}
+}
+
+// 다시 해서 되더라도, 앞에서 안 된 것과 그 까닭은 기록에 남는다.
+func TestRetryKeepsTheFailure(t *testing.T) {
+	w := newWorld(t)
+	w.ok(w.a.Backup(w.item))
+	_, p, err := w.a.MakePaper("")
+	must(t, err)
+	id, pw := w.words(p)
+	_, err = w.a.StartExercise(false, time.Time{})
+	must(t, err)
+	must(t, w.a.OpenExercise(ctx, id, pw, "", ""))
+	away := w.dst + " 뽑힘"
+	must(t, os.Rename(w.dst, away))
+	e, _ := w.a.Exercise()
+	must(t, w.a.ApproveExercise(e.Hash()))
+	if l := w.restored().Steps[3]; l.State != "failed" {
+		t.Fatalf("%+v", l)
+	}
+	must(t, os.Rename(away, w.dst))
+	must(t, w.a.StepExercise(e.Steps[3].ID, "retry", ""))
+	if e := w.restored(); !e.Items[0].OK || len(e.Steps[3].Stuck) != 1 || !strings.Contains(e.Steps[3].Stuck[0].Why, "앞에서 안 됐습니다") {
+		t.Fatalf("%+v", e.Steps[3])
+	}
+}

@@ -75,3 +75,22 @@ func TestStoreVanishesWhileWorking(t *testing.T) {
 		t.Fatalf("%v", err)
 	}
 }
+
+// 끝내는 사이에 폴더가 돌아와도, 끝낸 까닭은 닿지 않은 것이다. "도중에 끊김"으로 적으면 시험이 실패로 세어진다.
+func TestBackWhileStopping(t *testing.T) {
+	repo := t.TempDir()
+	mark := filepath.Join(repo, repoMark)
+	if err := os.WriteFile(mark, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop, lost := whileThere(t.Context(), engine.Repo{Path: repo}, 5*time.Millisecond)
+	defer stop()
+	_ = os.Remove(mark)
+	<-ctx.Done()
+	if err := os.WriteFile(mark, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !lost() {
+		t.Error("사라졌던 것을 잊는다")
+	}
+}

@@ -39,7 +39,7 @@ type item struct {
 	Word     string
 	Six      [][2]string // 여섯 가지를 따로 보인다: 되살아난 것과 목표를 지킨 것은 다르다
 	Skipped  []string    // 견주지 못한 것
-	Declared bool
+	Declared bool        // 미리 정해 두고 견주지 않은 것이 있다
 }
 
 func span(sec float64) string {
@@ -70,6 +70,9 @@ func num(n int64) string {
 
 var stateWord = map[string]string{"waiting": "시작 안 함", "doing": "하는 중", "done": "끝남", "failed": "실패", "skipped": "건너뜀"}
 var resultWord = map[string]string{"": "하는 중", core.ResOK: "모두 되살아났고 모두 같음", core.ResPartial: "일부만", core.ResFailed: "되살리지 못함", core.ResInterrupted: "도중에 그만둠"}
+
+// Word 는 결과 낱말을 사람의 말로 바꾼다.
+func Word(result string) string { return resultWord[result] }
 
 func rows(e core.Exercise) (out []row) {
 	for i, s := range e.Plan.Steps {
@@ -111,7 +114,7 @@ func items(e core.Exercise) (out []item) {
 				{"사본", fmt.Sprintf("%s · %s에 뜬 것까지 · 번호 %.12s", place, core.Stamp(d.From.AsOf), d.From.Snapshot)},
 				{"견준 것", compared(*d)},
 				{"잃은 시간", e.RPO(l).Text},
-				{"다시 쓸 수 있을 때까지", e.RTO(l).Text},
+				{"자료가 되살아날 때까지", e.RTO(l).Text},
 				{"기계가 한 일", fmt.Sprintf("받기 %s · 되살리기 %s · 비교하기 %s · 처음부터 끝까지 %s", span(d.Seconds.Fetch), span(d.Seconds.Start+d.Seconds.Replay), span(d.Seconds.Compare), span(d.Seconds.Total))},
 				{"자료", data(*d)},
 			}
@@ -121,7 +124,11 @@ func items(e core.Exercise) (out []item) {
 			if d.Isolation.Proved {
 				x.Six = append(x.Six, [2]string{"떼어 놓기", "네트워크 없는 칸에서 했고, 원본과 노아의 설정을 못 읽는 것을 먼저 확인했습니다"})
 			}
+			x.Declared = d.Files != nil && d.Files.Volatile > 0 || d.DB != nil && d.DB.Volatile > 0 || len(d.Range.Exclude) > 0
 			for _, r := range core.Truth(*d) {
+				if e.Real && r.Code == core.ProbNoIsolation { // 진짜 복구는 시험 칸에서 하지 않는다
+					continue
+				}
 				s := r.Text
 				if len(r.Names) > 0 {
 					s += ": " + strings.Join(r.Names[:min(len(r.Names), 10)], ", ")
@@ -135,6 +142,25 @@ func items(e core.Exercise) (out []item) {
 		out = append(out, x)
 	}
 	return
+}
+
+// until 은 되살린 뒤에 사람이 확인한 시간까지 넣은 것이다. 자료가 되살아난 때가 목표 안이어도, 문을 다시 여는 것은 이때다.
+func until(e core.Exercise) string {
+	d := e.Until()
+	if d <= 0 {
+		return "모름"
+	}
+	s := core.Span(d)
+	goal := 0
+	for _, l := range e.Items {
+		if g := l.Goal.RTOMin; g > 0 && (goal == 0 || g < goal) {
+			goal = g
+		}
+	}
+	if g := time.Duration(goal) * time.Minute; goal > 0 && d > g {
+		s += fmt.Sprintf(". 가장 짧은 목표 %s보다 깁니다", core.Span(g))
+	}
+	return s
 }
 
 func compared(d core.Drill) string {
@@ -166,6 +192,11 @@ func left(e core.Exercise) (out []string) {
 		}
 		out = append(out, s.Title)
 	}
+	for _, l := range e.Items {
+		if l.Text == core.NotInPlan {
+			out = append(out, l.Name+": "+l.Text)
+		}
+	}
 	return
 }
 
@@ -176,7 +207,7 @@ func HTML(e core.Exercise, version, note string) (string, error) {
 	if link == "" {
 		link = "모름"
 	}
-	err := tmpl.Execute(&b, map[string]any{"E": e, "Head": e.Headline(), "Word": resultWord[e.Result], "Note": note, "Rows": rows(e), "Items": items(e), "Left": left(e), "Link": link, "Version": version})
+	err := tmpl.Execute(&b, map[string]any{"E": e, "Head": e.Headline(), "Word": resultWord[e.Result], "Note": note, "Until": until(e), "Rows": rows(e), "Items": items(e), "Left": left(e), "Link": link, "Version": version})
 	return shown(b.String()), err
 }
 
@@ -209,6 +240,7 @@ func CSV(e core.Exercise, note string) string {
 	put("훈련 번호", e.ID, "종류", kind(e), "결과", resultWord[e.Result])
 	put("재해가 난 때", stamp(e.Since), "시작", stamp(e.Start), "끝", stamp(e.End))
 	put("한 줄", e.Headline())
+	put("모든 단계가 끝날 때까지", until(e))
 	if note != "" {
 		put("주의", note)
 	}
@@ -229,7 +261,7 @@ func CSV(e core.Exercise, note string) string {
 		put(r.Title, r.Who, r.Word, goal, sec, stamp(r.Start), stamp(r.End), r.By, strings.TrimSpace(strings.Join(said, " / ")))
 	}
 	put()
-	put("항목", "결과", "사본의 시각", "잃은 시간", "다시 쓸 수 있을 때까지", "받기 초", "되살리기 초", "비교 초", "처음부터 끝까지 초", "바이트", "줄 수", "파일 수", "견준 것", "말")
+	put("항목", "결과", "사본의 시각", "잃은 시간", "자료가 되살아날 때까지", "받기 초", "되살리기 초", "비교 초", "처음부터 끝까지 초", "바이트", "줄 수", "파일 수", "견준 것", "말")
 	for _, x := range items(e) {
 		d := core.Drill{}
 		if x.Drill != nil {
