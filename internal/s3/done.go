@@ -58,7 +58,7 @@ func Dones(ctx context.Context, r engine.Repo, read engine.Secrets) (out []Mark,
 	l := slices.SortedFunc(maps.Values(first), func(a, b Object) int { return b.Mod.Compare(a.Mod) })
 	missed, sum := 0, int64(0)
 	if len(l) > maxMarks {
-		if l[0].Mod.Sub(l[maxMarks].Mod) < 90*24*time.Hour { // 오래 써서 많은 것이면 석 달 앞의 표시는 없어도 된다. 짧은 사이에 많으면 누가 파묻은 것이다
+		if l[maxMarks/100].Mod.Sub(l[maxMarks].Mod) < 90*24*time.Hour { // 오래 써서 많은 것이면 석 달 앞의 표시는 없어도 된다. 짧은 사이에 몰려 있으면 누가 파묻은 것이다
 			missed = len(l) - maxMarks
 		}
 		l = l[:maxMarks]

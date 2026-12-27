@@ -82,7 +82,11 @@ func Restore(ctx context.Context, x engine.Session, s Spec) (r Result, err error
 		return r, err
 	}
 	if r.Problem != "" {
-		return r, errors.New(core.ProblemText([]core.Problem{{Code: r.Problem}}) + "\n" + r.Detail)
+		text := core.ProblemText([]core.Problem{{Code: r.Problem}}) + "\n" + r.Detail
+		if r.Problem == "corrupt" { // 받은 것이 깨져 있다. 앞의 사본이면 될 수도 있다
+			return r, engine.Detail(engine.ErrCorrupt, text)
+		}
+		return r, errors.New(text)
 	}
 	// 칸 안의 DB가 폴더를 링크로 바꿔 놓았으면 아래의 옮기기가 엉뚱한 자리를 건드린다. 칸이 끝난 뒤에 여기서 다시 본다
 	for _, n := range []string{"", "data", "ts", "conf"} {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/core"
@@ -36,6 +37,9 @@ type search struct {
 	doubt string      // 건드린 흔적이나 완료 표시를 다 보지 못했으면 그 까닭
 
 	views map[int64]*view
+	limit int
+	lax   bool         // 원본 기록표가 안 보여도 괜찮다고 본다
+	down  error        // 줄이 끊겨 더 볼 수 없다
 	fine  map[int]bool // 그 자리에서 조각이 빠짐없이 있는지 본 결과
 	x     engine.Session
 	all   []engine.Snapshot
@@ -43,10 +47,11 @@ type search struct {
 }
 
 const (
-	slack    = 2 * time.Second
-	maxViews = 120 // 열어 보는 횟수의 한도
-	maxFine  = 60  // 조각이 다 있는지 보는 횟수의 한도
-	maxTries = 12  // 한 항목을 되살려 보는 횟수의 한도
+	slack     = 2 * time.Second
+	maxViews  = 120 // 고를 때 열어 보는 횟수의 한도
+	moreViews = 60  // 되살아나지 않은 항목마다 더 열어 볼 수 있는 횟수
+	maxFine   = 60  // 조각이 다 있는지 보는 횟수의 한도
+	maxTries  = 12  // 한 항목을 되살려 보는 횟수의 한도
 )
 
 func (p *search) close() {
@@ -103,14 +108,16 @@ func (p *search) view(ctx context.Context, at time.Time) *view {
 	if v, ok := p.views[at.UnixNano()]; ok {
 		return v
 	}
-	if len(p.views) >= maxViews {
+	if len(p.views) >= max(p.limit, maxViews) {
 		return &view{err: errEnough}
 	}
 	v := &view{ids: map[string]bool{}, newest: map[string]time.Time{}, use: map[string][]string{}}
 	p.views[at.UnixNano()] = v
 	_, all, err := p.open(ctx, at)
 	if err != nil {
-		v.err = err
+		if v.err = err; errors.Is(err, engine.ErrUnreachable) { // 줄이 돌아오면 다시 본다
+			delete(p.views, at.UnixNano())
+		}
 		return v
 	}
 	truth, limit := drill.Truths(all), time.Now().Add(5*time.Minute)
@@ -337,13 +344,21 @@ func (p *search) whole(ctx context.Context, id string, i int) bool {
 	if v.newest[id].IsZero() || len(p.fine) >= maxFine {
 		return false
 	}
+	need := v.use[id]
+	if p.lax { // 둘째가 원본 기록표다
+		need = slices.Delete(slices.Clone(need), 1, 2)
+	}
 	x, _, err := p.open(ctx, p.times[i])
 	for try := 1; err == nil; try++ {
-		if err = x.Whole(ctx, v.use[id]); errors.Is(err, engine.ErrUnreachable) && try < 3 && wait(ctx, try) {
+		if err = x.Whole(ctx, need); errors.Is(err, engine.ErrUnreachable) && try < 3 && wait(ctx, try) {
 			err = nil
 			continue
 		}
 		break
+	}
+	if errors.Is(err, engine.ErrUnreachable) || ctx.Err() != nil {
+		p.down = err
+		return false
 	}
 	p.fine[i] = err == nil
 	return err == nil
@@ -359,15 +374,24 @@ const (
 
 // retry 는 from에서 되살아나지 않은 항목을 되살아나는 때까지 앞으로 가며 다시 해 본다.
 func (p *search) retry(ctx context.Context, id string, from int, restore func(i int) tried) {
-	n, bad, good, end := 0, from, -1, len(p.times)-1
+	n, first, bad, good, end := 0, from, from, -1, len(p.times)-1
 	clear(p.fine)
+	p.limit, p.down, p.lax = len(p.views)+moreViews, nil, false
 	halt := false
+	failed := map[string]int{}
 	try := func(i int) bool {
-		if n++; ctx.Err() != nil || halt {
+		if halt = halt || ctx.Err() != nil || p.down != nil || n >= maxTries; halt {
 			return false
 		}
+		key := strings.Join(p.view(ctx, p.times[i]).use[id], " ")
+		if failed[key] >= 2 { // 같은 사본을 두 때에서 받아 봤는데 안 됐다
+			return false
+		}
+		n++
 		got := restore(i)
-		halt = got == stuck
+		if halt = got == stuck; got != back {
+			failed[key]++
+		}
 		return got == back
 	}
 	var l []int
@@ -387,14 +411,20 @@ func (p *search) retry(ctx context.Context, id string, from int, restore func(i 
 		}
 		bad = i
 	}
-	for jump := 1; good < 0 && bad < end && n < maxTries && ctx.Err() == nil && !halt; jump *= 4 { // 흔적이 없으면 조각이 다 있는 가장 새 모습을 찾는다
-		g, b := -1, bad
-		for _, i := range strides(bad, end)[1:] {
+	for from, jump := bad, 1; good < 0 && from < end && !halt; jump *= 4 { // 흔적이 없으면 조각이 다 있는 가장 새 모습을 찾는다
+		g, b := -1, from
+		for _, i := range strides(from, end)[1:] {
 			if p.whole(ctx, id, i) {
 				g = i
 				break
 			}
 			b = i
+		}
+		if g < 0 && !p.lax && p.down == nil { // 견줄 기록표까지 온전한 때가 없다. 자료만이라도 다 있는 때를 찾아 한 번 받아 본다
+			p.lax = true
+			clear(p.fine)
+			from = first
+			continue
 		}
 		if g < 0 {
 			return
@@ -408,15 +438,15 @@ func (p *search) retry(ctx context.Context, id string, from int, restore func(i 
 		}
 		if try(g) {
 			good = g
-			if b > bad {
-				bad = b
-			}
-			break
+			break // bad는 정말 해 보고 안 된 자리다. 건너뛴 사이는 아래에서 좁힌다
 		}
-		bad = min(g+jump-1, end) // 조각은 다 있는데 내용이 덮였다. 더 성큼 앞으로 간다
+		if p.lax {
+			return
+		}
+		bad, from = g, min(g+jump-1, end) // 조각은 다 있는데 내용이 못 쓴다. 더 성큼 앞으로 간다
 	}
 	seen := func(i int) time.Time { return p.view(ctx, p.times[i]).newest[id] }
-	for good-bad > 1 && n < maxTries && ctx.Err() == nil && !halt { // 되살린 것보다 더 새 자료가 보이는 때가 남아 있으면 그것도 해 본다
+	for good-bad > 1 && !halt { // 되살린 것보다 더 새 자료가 보이는 때가 남아 있으면 그것도 해 본다
 		if !seen(bad + 1).After(seen(good).Add(slack)) {
 			return
 		}

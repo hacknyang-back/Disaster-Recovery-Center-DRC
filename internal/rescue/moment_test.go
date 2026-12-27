@@ -53,7 +53,9 @@ func (p *past) Open(_ context.Context, _ engine.Repo, _ engine.Secrets, o engine
 			continue
 		}
 		s.all = append(s.all, e.add...)
-		s.all = slices.DeleteFunc(s.all, func(q engine.Snapshot) bool { return slices.Contains(e.del, q.ID) })
+		if len(e.del) > 0 {
+			s.all = slices.DeleteFunc(s.all, func(q engine.Snapshot) bool { return slices.Contains(e.del, q.ID) })
+		}
 		for _, id := range e.harm {
 			s.harm[id] = true
 		}
@@ -341,5 +343,122 @@ func TestDBMomentNeedsBaseAndLog(t *testing.T) {
 			}
 			t.Logf("모습 %d번", len(q.views))
 		})
+	}
+}
+
+// 되살려서 맞는지까지 본 것은, 더 새것을 받다가 자리가 모자라도 지우지 않는다.
+func TestVerifiedCopyIsNeverDropped(t *testing.T) {
+	for name, second := range map[string]error{"또 가득 참": engine.ErrFull, "깨짐": engine.ErrCorrupt} {
+		t.Run(name, func(t *testing.T) {
+			p := &past{T: t}
+			for n := 1; n <= 5; n++ {
+				p.backup(a, n)
+			}
+			p.marks = nil
+			p.d.Covered, p.d.Before, p.d.Times = 1, day(1.5), []time.Time{day(1.5)} // 엉뚱한 옛 흔적
+			n := 0
+			p.fail = func(p *past, id string) error {
+				if strings.HasSuffix(id, "-truth") || id == a+"@1" {
+					return nil
+				}
+				switch n++; n {
+				case 1:
+					return engine.ErrCorrupt
+				case 2:
+					return engine.ErrFull
+				}
+				return second
+			}
+			r := p.run()
+			if len(r) != 1 || r[0].OK || r[0].Snapshot != a+"@1" || r[0].Path == "" {
+				t.Fatalf("%+v\n%v", r, p.restores)
+			}
+			if _, err := os.Stat(filepath.Join(r[0].Path, "자료")); err != nil {
+				t.Errorf("견줘서 맞은 자료가 사라졌다: %v", err)
+			}
+		})
+	}
+}
+
+// 이번에 더 새 사본을 봤는데 되살리지 못했으면, 표시가 없어도 "모두 같다"로 끝내지 않는다.
+func TestOlderCopyIsNotOKWhenNewerWasSeen(t *testing.T) {
+	for name, harm := range map[string]string{"자료": "", "기록표": "-truth"} {
+		t.Run(name, func(t *testing.T) {
+			p := &past{T: t}
+			p.backup(a, 1)
+			id := p.backup(a, 2)
+			p.marks = p.marks[:1]
+			p.events[1].harm = []string{id + harm}
+			if r := p.run(); len(r) != 1 || r[0].OK || r[0].Snapshot != a+"@1" || !strings.Contains(r[0].Text, "더 새 자료") {
+				t.Errorf("%+v", r)
+			}
+		})
+	}
+}
+
+// 조각은 다 있는데 내용이 못 쓰는 사본이 몇 개 있어도, 쓸 수 있는 가장 새것을 고른다.
+func TestRottenNewestCopies(t *testing.T) {
+	for rot := 1; rot <= 4; rot++ {
+		p := &past{T: t}
+		for n := 1; n <= 90; n++ {
+			p.backup(a, n)
+		}
+		p.fail = func(_ *past, id string) error {
+			for n := 91 - rot; n <= 90; n++ {
+				if id == fmt.Sprintf("%s@%d", a, n) {
+					return engine.ErrCorrupt
+				}
+			}
+			return nil
+		}
+		if r := p.run(); len(r) != 1 || r[0].OK || r[0].Snapshot != fmt.Sprintf("%s@%d", a, 90-rot) {
+			t.Errorf("%d개가 못 쓰게 됐을 때: %+v\n%v", rot, r, p.restores)
+		}
+	}
+}
+
+// 다 받았지만 못 견준 것이, 받다 만 것에 밀려 지워지지 않는다.
+func TestCompleteBeatsPartial(t *testing.T) {
+	p := &past{T: t}
+	p.backup(a, 1)
+	id := p.backup(a, 2)
+	p.events[0].harm = []string{a + "@1-truth"}
+	p.events[1].harm = []string{id}
+	r := p.run()
+	if len(r) != 1 || r[0].OK || r[0].Snapshot != a+"@1" || r[0].Path == "" || !r[0].loose {
+		t.Fatalf("%+v", r)
+	}
+	if _, err := os.Stat(filepath.Join(r[0].Path, "자료")); err != nil {
+		t.Error(err)
+	}
+}
+
+// 항목이 많아도 한 항목이 살펴볼 횟수를 다 써 버리지 않는다.
+func TestManyItemsUnderAttack(t *testing.T) {
+	p := &past{T: t}
+	var harm []string
+	const items = 20
+	for k := range items {
+		it := fmt.Sprintf("i_%020d", k)
+		for n := 1; n <= 90; n++ {
+			p.backup(it, n)
+		}
+		if k%2 == 0 {
+			for n := 90 - k; n <= 90; n++ {
+				p.events = append(p.events, event{at: day(90.5), del: []string{fmt.Sprintf("%s@%d", it, n)}})
+			}
+		}
+		harm = append(harm, it+"@89", it+"@90")
+	}
+	p.events = append(p.events, event{at: day(90.6), harm: harm})
+	p.junk(day(90.7), 2000)
+	r := p.run()
+	for _, x := range r {
+		if x.Path == "" || x.err != nil {
+			t.Errorf("%s: %s %v", x.Item, x.Text, x.Notes)
+		}
+	}
+	if len(r) != items {
+		t.Errorf("%d개", len(r))
 	}
 }
