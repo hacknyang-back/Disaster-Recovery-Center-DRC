@@ -625,10 +625,12 @@ func here(setup, out string) {
 			need(err, string(b))
 		}()
 		for _, name := range []string{"noah-nas", "NOAH-NAS", `127.0.0.1\noah-nas`} { // 관리자의 연결이 살아 있을 때 이름만 알고 얹혀 가지 못한다
-			err = ask(me.pipe(), "", "POST", "http://drc/api/own/share", map[string]string{"share": `\\127.0.0.1\nas`, "user": name, "password": "틀린 암호"}, nil)
-			check(refused(err), "관리자가 맡긴 계정의 이름과 틀린 암호로는 맡긴 사람이 되지 못한다: "+name, err)
-			err = ask(me.pipe(), "", "POST", "http://drc/api/own/share", map[string]string{"share": `\\127.0.0.1\src`, "user": name, "password": "틀린 암호"}, nil)
-			check(refused(err), "같은 서버의 다른 공유 폴더로도 얹혀 가지 못한다: "+name, err)
+			for _, at := range []string{`\\127.0.0.1\src`, `\\127.0.0.1\nas`} {
+				need(ask(boss, "", "POST", "http://drc/api/own/share", lend, nil), "관리자의 연결을 되살리기") // 앞의 시도가 끊었을 수 있다
+				err = ask(me.pipe(), "", "POST", "http://drc/api/own/share", map[string]string{"share": at, "user": name, "password": "틀린 암호"}, nil)
+				check(refused(err), "관리자가 맡긴 계정의 이름과 틀린 암호로는 맡긴 사람이 되지 못한다: "+at+" "+name, err)
+				fmt.Println("  화면의 말:", err)
+			}
 		}
 		err = me.web("POST", "/api/office/move", map[string]string{"path": `\\127.0.0.1\nas\노아`}, nil)
 		check(refused(err) && strings.Contains(err.Error(), "다른 사람이 맡겼습니다"), "관리자가 맡긴 계정을 관리자가 아닌 주인이 빌려 쓰지 못한다", err)
