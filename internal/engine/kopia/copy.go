@@ -10,6 +10,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -24,6 +25,9 @@ import (
 var heads = []string{"kopia.repository", "kopia.blobcfg"}
 
 const suffix = ".f"
+
+// topName 은 저장소 맨 위에 바로 놓인 조각이다. 끝이 바뀐 것(.f.locked)도 여기에 걸려, 모르는 파일로 말한다. 사람이 둔 파일은 보지 않는다.
+var topName = regexp.MustCompile(`^[xpq][0-9a-z_-]*\.f(\..*)?$`)
 
 type blob struct {
 	name, path string
@@ -61,7 +65,7 @@ func scan(ctx context.Context, root *os.Root) (out []blob, err error) {
 				return err
 			}
 			name, ok := strings.CutSuffix(strings.ReplaceAll(p, "/", ""), suffix)
-			if top == "" && p != "." && (d.IsDir() || !strings.ContainsRune("xpq", rune(p[0]))) { // 맨 위에서는 바로 놓인 조각만 본다
+			if top == "" && p != "." && (d.IsDir() || !topName.MatchString(p)) { // 맨 위에서는 바로 놓인 조각만 본다
 				if d.IsDir() {
 					return fs.SkipDir
 				}

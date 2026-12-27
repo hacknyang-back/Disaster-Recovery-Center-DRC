@@ -286,7 +286,7 @@ func (a *App) copy(ctx context.Context, j *Job, s core.Store, r *core.Run) (base
 	}
 	if base { // 보냈다는 것과 보인다는 것은 다르다. 다른 장소를 열어 정말 보이는지 본 뒤에 "있다"고 적는다
 		a.step(j, "다른 장소에서 새 사본이 보이는지 엽니다")
-		if err = a.visible(ctx, s, r.Holds); err != nil {
+		if err = a.visible(ctx, s, r.Holds, func() ([]engine.Snapshot, error) { return x.List(ctx) }); err != nil {
 			return
 		}
 	}
@@ -297,7 +297,7 @@ func (a *App) copy(ctx context.Context, j *Job, s core.Store, r *core.Run) (base
 	return
 }
 
-func (a *App) visible(ctx context.Context, s core.Store, holds []core.SnapRef) error {
+func (a *App) visible(ctx context.Context, s core.Store, holds []core.SnapRef, again func() ([]engine.Snapshot, error)) error {
 	read, err := a.key(s, keyRead)
 	if err != nil {
 		return err
@@ -311,8 +311,17 @@ func (a *App) visible(ctx context.Context, s core.Store, holds []core.SnapRef) e
 	if err != nil {
 		return err
 	}
+	has := func(l []engine.Snapshot, id string) bool {
+		return slices.ContainsFunc(l, func(q engine.Snapshot) bool { return q.ID == id })
+	}
 	for _, h := range holds {
-		if !slices.ContainsFunc(all, func(q engine.Snapshot) bool { return q.ID == h.Snapshot }) {
+		if !has(all, h.Snapshot) {
+			if now, err := again(); err != nil || !has(now, h.Snapshot) { // 보내는 사이에 사무실에서 정리했으면 그 사실도 함께 갔다
+				if err != nil {
+					return fromOffice(err)
+				}
+				continue
+			}
 			return engine.Detail(engine.ErrConflict, "다 올렸는데 다른 장소에서 보이지 않는 사본: "+h.Snapshot)
 		}
 	}

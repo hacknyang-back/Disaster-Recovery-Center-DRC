@@ -261,7 +261,7 @@ var signs = []struct {
 	{regexp.MustCompile(`found existing data in storage|repository already initialized`), engine.ErrRepoExists},
 	{regexp.MustCompile(`no space left on device|disk quota exceeded|XMinioStorageFull|QuotaExceeded|EntityTooLarge`), engine.ErrFull},
 	{regexp.MustCompile(`unsupported (repository|format) version|incompatible.*version|requires.*newer`), engine.ErrTooNew},
-	{regexp.MustCompile(`(?i)message authentication failed|checksum|corrupt|invalid (data|content|blob)|unable to decrypt|decryption|BLOB not found|blob.*not found|truncated|unexpected EOF|malformed`), engine.ErrCorrupt},
+	{regexp.MustCompile(`(?i)message authentication failed|checksum|corrupt|invalid (data|content|blob)|(content|object|index)[^\n]*not found|unable to decrypt|decryption|BLOB not found|blob.*not found|truncated|unexpected EOF|malformed`), engine.ErrCorrupt},
 	{regexp.MustCompile(`(?i)access ?denied|InvalidAccessKeyId|SignatureDoesNotMatch|\b403\b|permission denied|read-only`), engine.ErrDenied},
 	{regexp.MustCompile(`(?i)connection refused|no such host|i/o timeout|deadline exceeded|network is unreachable|connection reset|TLS handshake|no route to host|cannot access storage path`), engine.ErrUnreachable},
 }

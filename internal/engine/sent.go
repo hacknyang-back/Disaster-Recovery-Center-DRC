@@ -16,6 +16,9 @@ func Sent(file string) (map[string]bool, error) {
 	if err = json.Unmarshal(b, &m); err != nil {
 		return nil, err
 	}
+	if len(m) == 0 { // 방금 새로 시작했다. 모르는 것을 "우리 것이 아니다"라고 하지 않는다
+		return nil, nil
+	}
 	out := map[string]bool{"kopia.repository": true, "kopia.blobcfg": true} // 머리 파일은 언제나 우리가 올린다
 	for n := range m {
 		out[n] = true

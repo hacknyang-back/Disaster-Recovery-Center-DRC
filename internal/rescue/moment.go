@@ -25,6 +25,7 @@ type view struct {
 	err    error
 	ids    map[string]bool
 	newest map[string]time.Time // 항목마다 되살릴 수 있는 가장 새 자료의 때
+	use    map[string][]string  // 그것을 되살릴 때 쓰는 사본들
 }
 
 type search struct {
@@ -35,6 +36,7 @@ type search struct {
 	doubt string      // 건드린 흔적이나 완료 표시를 다 보지 못했으면 그 까닭
 
 	views map[int64]*view
+	fine  map[int]bool // 그 자리에서 조각이 빠짐없이 있는지 본 결과
 	x     engine.Session
 	all   []engine.Snapshot
 	when  time.Time
@@ -43,6 +45,7 @@ type search struct {
 const (
 	slack    = 2 * time.Second
 	maxViews = 120 // 열어 보는 횟수의 한도
+	maxFine  = 60  // 조각이 다 있는지 보는 횟수의 한도
 	maxTries = 12  // 한 항목을 되살려 보는 횟수의 한도
 )
 
@@ -59,6 +62,29 @@ func (p *search) open(ctx context.Context, at time.Time) (engine.Session, []engi
 		return p.x, p.all, nil
 	}
 	p.close()
+	for try := 1; ; try++ {
+		x, all, err := p.enter(ctx, at)
+		if err == nil {
+			p.x, p.all, p.when = x, all, at
+			return x, all, nil
+		}
+		if !errors.Is(err, engine.ErrUnreachable) || try >= 3 || !wait(ctx, try) {
+			return nil, nil, err
+		}
+	}
+}
+
+// wait 는 끊긴 줄이 돌아오기를 기다린다. 그만두라고 했으면 거짓이다.
+func wait(ctx context.Context, try int) bool {
+	select {
+	case <-time.After(time.Duration(try) * 5 * time.Second):
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+func (p *search) enter(ctx context.Context, at time.Time) (engine.Session, []engine.Snapshot, error) {
 	x, err := p.o.Engine.Open(ctx, p.o.Paper.Store.Repo(), p.o.Paper.Secrets(), engine.OpenOpts{ReadOnly: true, At: at})
 	if err != nil {
 		return nil, nil, err
@@ -68,7 +94,6 @@ func (p *search) open(ctx context.Context, at time.Time) (engine.Session, []engi
 		_ = x.Close()
 		return nil, nil, err
 	}
-	p.x, p.all, p.when = x, all, at
 	return x, all, nil
 }
 
@@ -81,7 +106,7 @@ func (p *search) view(ctx context.Context, at time.Time) *view {
 	if len(p.views) >= maxViews {
 		return &view{err: errEnough}
 	}
-	v := &view{ids: map[string]bool{}, newest: map[string]time.Time{}}
+	v := &view{ids: map[string]bool{}, newest: map[string]time.Time{}, use: map[string][]string{}}
 	p.views[at.UnixNano()] = v
 	_, all, err := p.open(ctx, at)
 	if err != nil {
@@ -89,39 +114,38 @@ func (p *search) view(ctx context.Context, at time.Time) *view {
 		return v
 	}
 	truth, limit := drill.Truths(all), time.Now().Add(5*time.Minute)
-	logs := map[string]time.Time{}
+	full := map[string]engine.Snapshot{} // pass가 고르는 것과 같다
 	for _, s := range all {
-		id, kind, t := s.Tags["item"], s.Tags["kind"], s.Start
+		id, kind := s.Tags["item"], s.Tags["kind"]
 		v.ids[s.ID] = kind == engine.KindLog || truth[s.ID] != "" // 기록표가 안 보이면 없는 것과 같다
-		if !core.ValidID(id) || p.o.Item != "" && p.o.Item != id || t.After(limit) {
+		if !core.ValidID(id) || p.o.Item != "" && p.o.Item != id || s.Start.After(limit) || truth[s.ID] == "" || kind != "folder" && kind != "base" {
 			continue
 		}
-		switch {
-		case kind == engine.KindLog:
-			if t = s.DBAt(); t.After(logs[id]) {
-				logs[id] = t
-			}
-		case truth[s.ID] == "" || kind != "folder" && kind != "base":
-		case kind == "base" && !p.o.At.IsZero() && !s.DBAt().Before(p.o.At): // 부탁한 시각보다 뒤의 전체 사본은 쓸모없다
-		default:
-			if d := s.DBAt(); kind == "base" && d.After(t) {
-				t = d
-			}
-			if t.After(v.newest[id]) {
-				v.newest[id] = t
-			}
+		if kind == "base" && !p.o.At.IsZero() && !s.DBAt().Before(p.o.At) { // 부탁한 시각보다 뒤의 전체 사본은 쓸모없다
+			continue
+		}
+		if old, ok := full[id]; !ok || !s.Start.Before(old.Start) {
+			full[id] = s
 		}
 	}
-	for id, t := range v.newest { // 변경 기록은 이어 돌릴 전체 사본이 있을 때만 쓸모가 있다
-		if l, ok := logs[id]; ok {
-			if l.After(t) {
-				t = l
+	for id, s := range full {
+		t, use := s.Start, []string{s.ID, truth[s.ID]}
+		if s.Tags["kind"] == "base" {
+			log, err := drill.PickLog(all, s, p.o.At) // 이 전체 사본에 이어지는 변경 기록만 쓸모가 있다. 이어지지 않는 것까지 세면, 전체 사본만 지운 것을 모른다
+			if err != nil {
+				continue
+			}
+			use = append(use, log.ID)
+			for _, d := range []time.Time{s.DBAt(), log.DBAt()} {
+				if d.After(t) {
+					t = d
+				}
 			}
 			if !p.o.At.IsZero() && t.After(p.o.At) {
 				t = p.o.At
 			}
-			v.newest[id] = t
 		}
+		v.newest[id], v.use[id] = t, use
 	}
 	return v
 }
@@ -144,7 +168,7 @@ func (p *search) unmet(v *view) (out []time.Time) {
 }
 
 func newSearch(ctx context.Context, o Options) (p *search, err error) {
-	p = &search{o: o, times: []time.Time{{}}, views: map[int64]*view{}}
+	p = &search{o: o, times: []time.Time{{}}, views: map[int64]*view{}, fine: map[int]bool{}}
 	repo, key := o.Paper.Store.Repo(), o.Paper.Secrets()
 	if !o.Before.IsZero() && repo.S3() { // 사람이 정했다
 		if !o.Before.After(time.Now()) {
@@ -215,20 +239,29 @@ func (p *search) choose(ctx context.Context) (pick map[string]int, err error) {
 	}
 	bad := p.unmet(now)
 	hunt := now.err != nil || len(now.newest) == 0 || len(bad) > 0
+	// 있던 것이 엔진으로 지워졌으면, 지금 보이는 가장 새 자료가 올라온 바로 뒤의 어느 때에는 더 새것이 보인다. 그때부터 요즘 쪽으로 갈수록 성큼성큼 가며 본다.
+	// 변경 기록은 5분마다 가지만 표시는 한 시간에 하나라, DB는 표시가 멀쩡해도 본다. 자리가 아니라 시각으로 가므로 쓰레기를 많이 올려도 끌려다니지 않는다
 	var look []int
-	if !hunt && slices.ContainsFunc(p.all, func(s engine.Snapshot) bool { return s.Tags["kind"] == engine.KindLog }) {
-		// 변경 기록은 5분마다 가지만 표시는 한 시간에 하나다. 마지막 표시 뒤의 모습도 몇 번 열어, 있던 것이 사라지지 않았는지 본다
-		end := len(p.times) - 1
-		if len(p.marks) > 0 {
-			end = p.index(p.marks[0].At)
+	logs := map[string]bool{}
+	for _, s := range p.all {
+		logs[s.Tags["item"]] = logs[s.Tags["item"]] || s.Tags["kind"] == engine.KindLog
+	}
+	for id, t := range now.newest {
+		if !hunt && !logs[id] {
+			continue
 		}
-		for k := range 6 {
-			look = append(look, 1+(end-1)*k/6)
-		}
-		for _, i := range look {
-			for id, t := range p.view(ctx, p.times[i]).newest {
-				hunt = hunt || t.After(now.newest[id].Add(slack))
+		for step := time.Duration(0); ; step = max(step*2, 5*time.Minute) {
+			look = append(look, p.index(t.Add(step)))
+			if t.Add(step).After(p.times[1]) {
+				break
 			}
+		}
+	}
+	slices.Sort(look)
+	look = slices.Compact(look)
+	for _, i := range look {
+		for id, t := range p.view(ctx, p.times[i]).newest {
+			hunt = hunt || t.After(now.newest[id].Add(slack))
 		}
 	}
 	if !hunt {
@@ -294,47 +327,106 @@ func (p *search) why(i int) string {
 	return fmt.Sprintf("%s. %s의 모습으로 열었습니다", what, core.Stamp(at))
 }
 
-// retry 는 from에서 되살아나지 않은 항목을 되살아나는 때까지 앞으로 가며 다시 해 본다. 되살린 것이 있으면 더 새 자료가 보이는 때도 해 본다.
-// try는 되살아났으면 참이다.
-func (p *search) retry(ctx context.Context, id string, from int, try func(i int) bool) {
-	n, bad, good := 0, from, -1
-	once := func(i int) bool {
-		n++
-		return try(i)
+// whole 은 그 자리에서 되살릴 조각이 빠짐없이 있는지다. 받지 않고 색인과 폴더 목록만 보므로 되살려 보는 것보다 훨씬 싸다.
+// 덮인 조각의 내용까지는 모른다.
+func (p *search) whole(ctx context.Context, id string, i int) bool {
+	if ok, had := p.fine[i]; had {
+		return ok
 	}
-	seen := func(i int) time.Time { return p.view(ctx, p.times[i]).newest[id] }
+	v := p.view(ctx, p.times[i])
+	if v.newest[id].IsZero() || len(p.fine) >= maxFine {
+		return false
+	}
+	x, _, err := p.open(ctx, p.times[i])
+	for try := 1; err == nil; try++ {
+		if err = x.Whole(ctx, v.use[id]); errors.Is(err, engine.ErrUnreachable) && try < 3 && wait(ctx, try) {
+			err = nil
+			continue
+		}
+		break
+	}
+	p.fine[i] = err == nil
+	return err == nil
+}
+
+type tried int
+
+const (
+	broken tried = iota // 그 모습이 다쳤다
+	back                // 되살아났다
+	stuck               // 여기의 탈이다(디스크가 찼다, PostgreSQL이 없다). 더 앞으로 가도 소용없다
+)
+
+// retry 는 from에서 되살아나지 않은 항목을 되살아나는 때까지 앞으로 가며 다시 해 본다.
+func (p *search) retry(ctx context.Context, id string, from int, restore func(i int) tried) {
+	n, bad, good, end := 0, from, -1, len(p.times)-1
+	clear(p.fine)
+	halt := false
+	try := func(i int) bool {
+		if n++; ctx.Err() != nil || halt {
+			return false
+		}
+		got := restore(i)
+		halt = got == stuck
+		return got == back
+	}
 	var l []int
 	for _, t := range slices.Concat([]time.Time{p.d.Before}, p.d.Times[:min(len(p.d.Times), 2)]) { // 덮은 흔적이 있으면 그 바로 앞이 가장 그럴듯하다
-		if i := p.index(t); !t.IsZero() && i > from && !slices.Contains(l, i) {
+		if i := p.index(t); !t.IsZero() && i > from {
 			l = append(l, i)
 		}
 	}
 	slices.Sort(l)
-	for _, i := range slices.Concat(l, strides(from, len(p.times)-1)[1:]) {
-		if ctx.Err() != nil || n >= maxTries {
-			return
-		}
-		if i <= bad || seen(i).IsZero() {
+	for _, i := range slices.Compact(l) {
+		if !p.whole(ctx, id, i) {
 			continue
 		}
-		if once(i) {
+		if try(i) {
 			good = i
 			break
 		}
 		bad = i
 	}
-	for good-bad > 1 && n < maxTries && ctx.Err() == nil {
-		mid := (good + bad) / 2
-		if t := seen(mid); !t.After(seen(good).Add(slack)) { // 더 새 자료가 보이지 않으면 다시 받을 까닭이 없다
-			if t = seen(bad + 1); !t.After(seen(good).Add(slack)) {
-				return
+	for jump := 1; good < 0 && bad < end && n < maxTries && ctx.Err() == nil && !halt; jump *= 4 { // 흔적이 없으면 조각이 다 있는 가장 새 모습을 찾는다
+		g, b := -1, bad
+		for _, i := range strides(bad, end)[1:] {
+			if p.whole(ctx, id, i) {
+				g = i
+				break
 			}
-			good = mid // 자료는 같다. 되살린 것은 그대로 두고 자리만 옮긴다
-			continue
+			b = i
 		}
-		if once(mid) {
+		if g < 0 {
+			return
+		}
+		for g-b > 1 {
+			if mid := (g + b) / 2; p.whole(ctx, id, mid) {
+				g = mid
+			} else {
+				b = mid
+			}
+		}
+		if try(g) {
+			good = g
+			if b > bad {
+				bad = b
+			}
+			break
+		}
+		bad = min(g+jump-1, end) // 조각은 다 있는데 내용이 덮였다. 더 성큼 앞으로 간다
+	}
+	seen := func(i int) time.Time { return p.view(ctx, p.times[i]).newest[id] }
+	for good-bad > 1 && n < maxTries && ctx.Err() == nil && !halt { // 되살린 것보다 더 새 자료가 보이는 때가 남아 있으면 그것도 해 본다
+		if !seen(bad + 1).After(seen(good).Add(slack)) {
+			return
+		}
+		mid := (good + bad) / 2
+		switch {
+		case !seen(mid).After(seen(good).Add(slack)):
+			good = mid // 자료는 같다. 되살린 것은 그대로 두고 자리만 옮긴다
+		case p.whole(ctx, id, mid) && try(mid):
 			good = mid
-		} else {
+		default:
 			bad = mid
 		}
 	}

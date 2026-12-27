@@ -385,3 +385,24 @@ func TestSeenListRemembersWhatWePruned(t *testing.T) {
 		t.Fatal("목록이 비었다")
 	}
 }
+
+// 사람이 저장소 맨 위에 둔 파일 때문에 복사가 멈추지 않는다. 이름이 바뀐 조각은 맨 위에 있어도 멈춘다.
+func TestStrayFilesAtTheTop(t *testing.T) {
+	p := newPlace(t)
+	p.write("a", 1000)
+	p.backup("folder")
+	for _, n := range []string{"password.txt", "x메모", ".DS_Store"} {
+		if err := os.WriteFile(filepath.Join(p.office.Path, n), []byte("사람의 것"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := p.copy(t.Context(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(p.office.Path, "xe1.f.locked"), []byte("잠김"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.copy(t.Context(), nil); !errors.Is(err, engine.ErrSource) {
+		t.Fatalf("이름이 바뀐 조각을 모른다: %v", err)
+	}
+}

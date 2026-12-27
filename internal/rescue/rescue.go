@@ -57,7 +57,10 @@ type Result struct {
 	taken time.Time // 이 사본을 뜬 때
 	nth   string
 	rank  int
-	again bool // 다른 때의 모습으로 열면 될 수도 있다
+	again bool // 저장소가 다친 것이라, 다른 때의 모습으로 열면 될 수도 있다
+	loose bool // 자료는 다 받았지만 원본 기록표를 못 읽었다
+	err   error
+	newer time.Time // 따로 남겨 둔 더 새 사본을 뜬 때
 }
 
 // Run 은 항목을 순위대로 하나씩 되살리고 견준다. 하나가 안 돼도 나머지를 계속한다.
@@ -74,12 +77,16 @@ func Run(ctx context.Context, o Options) (out []Result, err error) {
 	if err != nil {
 		return nil, err
 	}
+	return run(ctx, o, p, into)
+}
+
+func run(ctx context.Context, o Options, p *search, into engine.EmptyDir) (out []Result, err error) {
 	defer p.close()
 	pick, err := p.choose(ctx)
 	if err != nil {
 		return nil, err
 	}
-	groups := map[int]bool{0: len(pick) == 0} // 아무것도 안 보여도 지금 모습은 해 본다. 끝까지 저장되지 않은 사본이라도 없는 것보다는 낫다
+	groups := map[int]bool{0: true} // 고르지 못한 항목도 지금 모습부터 해 본다. 끝까지 저장되지 않은 사본이라도 없는 것보다는 낫다
 	for _, i := range pick {
 		groups[i] = true
 	}
@@ -88,7 +95,7 @@ func Run(ctx context.Context, o Options) (out []Result, err error) {
 		known = append(known, core.Item{ID: it.ID, Name: it.Name, Kind: it.Kind})
 	}
 	round := 0
-	look := func(i int, need func(id string) bool) ([]Result, error) {
+	once := func(i int, need func(id string) bool) ([]Result, error) {
 		x, all, err := p.open(ctx, p.times[i])
 		if err != nil {
 			return nil, err
@@ -105,13 +112,31 @@ func Run(ctx context.Context, o Options) (out []Result, err error) {
 		}
 		return l, nil
 	}
+	drop := func(r Result) { // 우리가 이번에 만든 폴더만 지운다
+		if r.Path != "" {
+			_ = os.RemoveAll(r.Path)
+		}
+	}
+	look := func(i int, need func(id string) bool) ([]Result, error) { // 줄이 끊긴 것은 저장소가 다친 것이 아니다. 같은 모습으로 다시 한다
+		l, err := once(i, need)
+		for k := range l {
+			for try := 1; errors.Is(l[k].err, engine.ErrUnreachable) && try < 3 && wait(ctx, try); try++ {
+				if m, _ := once(i, func(id string) bool { return id == l[k].Item }); len(m) == 1 {
+					drop(l[k])
+					l[k] = m[0]
+				}
+			}
+		}
+		return l, err
+	}
 	var first error
 	from := map[string]int{}
 	for _, i := range slices.Sorted(maps.Keys(groups)) {
-		if !groups[i] {
-			continue
-		}
-		l, err := look(i, func(id string) bool { k, ok := pick[id]; return ok && k == i || !ok && i == 0 })
+		l, err := look(i, func(id string) bool {
+			k, ok := pick[id]
+			_, done := from[id]
+			return !done && (!ok || k == i)
+		})
 		if ctx.Err() != nil {
 			return out, ctx.Err()
 		}
@@ -124,29 +149,56 @@ func Run(ctx context.Context, o Options) (out []Result, err error) {
 		out = append(out, l...)
 	}
 	slices.SortStableFunc(out, func(a, b Result) int { return a.rank - b.rank })
-	for k := range out { // 되살아나지 않은 것은 앞의 모습에서 다시 해 본다
+	for k := range out { // 저장소가 다쳐서 되살아나지 않은 것은 앞의 모습에서 다시 해 본다
 		id := out[k].Item
 		if !out[k].again || len(p.times) == 1 {
 			continue
 		}
 		o.Say(out[k].Name + ": 되살아나지 않아 저장소의 앞선 모습을 찾습니다")
-		p.retry(ctx, id, from[id], func(i int) bool {
-			l, _ := look(i, func(x string) bool { return x == id })
-			if len(l) != 1 {
-				return false
+		var loose *Result // 자료는 다 받았는데 원본 기록표가 없어 견주지 못한 것. 더 새것이므로 지우지 않는다
+		if out[k].loose {
+			r := out[k]
+			loose = &r
+		}
+		p.retry(ctx, id, from[id], func(i int) tried {
+			run := func() (r Result, ok bool) {
+				l, _ := look(i, func(x string) bool { return x == id })
+				if len(l) == 1 {
+					return l[0], true
+				}
+				return
 			}
-			r, old := l[0], out[k]
-			if r.again && old.Path != "" {
-				r, old = old, r
+			r, ok := run()
+			if ok && errors.Is(r.err, engine.ErrFull) && !out[k].loose && out[k].Path != "" { // 되살리다 만 것이 자리를 차지하고 있다
+				drop(r)
+				drop(out[k])
+				out[k].Path = ""
+				r, ok = run()
+			}
+			switch {
+			case !ok:
+				return broken
+			case r.again:
+				if out[k].Path == "" {
+					out[k] = r
+				} else {
+					drop(r)
+				}
+				return broken
+			case r.err != nil:
+				drop(r)
+				out[k].Text += ". 앞선 모습으로도 해 봤습니다: " + r.Text
+				return stuck
+			}
+			if !out[k].loose {
+				drop(out[k])
+			}
+			if loose != nil {
+				r.newer = loose.taken
+				r.Notes = append(r.Notes, fmt.Sprintf("더 새 사본(%s)도 되살렸지만 원본 기록표가 없어 맞는지 확인하지 못했습니다: %s", core.Stamp(loose.taken), loose.Path))
 			}
 			out[k] = r
-			if old.Path != "" && old.Path != r.Path { // 우리가 방금 만든 폴더다. 되살리지 못한 것을 남겨 두면 디스크가 모자라고, 어느 것을 쓸지 헷갈린다
-				_ = os.RemoveAll(old.Path)
-				if old.nth != "" {
-					_ = os.RemoveAll(filepath.Join(into.Path(), "노아-기록"+old.nth))
-				}
-			}
-			return !l[0].again
+			return back
 		})
 		if ctx.Err() != nil {
 			return out, ctx.Err()
@@ -203,7 +255,11 @@ func (p *search) finish(out []Result) {
 			}
 		}
 		if r.OK && !t.IsZero() {
-			r.OK, r.Text = false, r.Text+fmt.Sprintf(". 그러나 %s까지의 더 새 자료가 다른 장소에 있었다고 적힌 표시가 있는데 찾지 못했습니다. 누가 올린 거짓 표시일 수도 있습니다", core.Stamp(t))
+			if r.OK = false; !r.newer.Before(t.Add(-slack)) {
+				r.Text += ". 그러나 더 새 사본은 되살리기만 하고 맞는지 확인하지 못했습니다"
+				continue
+			}
+			r.Text += fmt.Sprintf(". 그러나 %s까지의 더 새 자료가 다른 장소에 있었다고 적힌 표시가 있는데 찾지 못했습니다. 누가 올린 거짓 표시일 수도 있습니다", core.Stamp(t))
 		}
 	}
 }
@@ -311,9 +367,12 @@ func pass(ctx context.Context, x engine.Session, all []engine.Snapshot, n int, o
 			if ctx.Err() != nil {
 				return out, nil, ctx.Err()
 			}
-			r.OK, r.Text, r.again = false, "되살리지 못했습니다: "+err.Error(), r.Kind == "folder" || o.Host.Plat != nil
+			r.OK, r.Text, r.again = false, "되살리지 못했습니다: "+err.Error(), errors.Is(err, engine.ErrCorrupt)
+			r.err = err
 		}
-		r.again = r.again || lost[id] != nil // 원본 기록표를 못 읽는 것도 다친 것이다
+		if errors.Is(lost[id], engine.ErrCorrupt) { // 원본 기록표를 못 읽는 것도 다친 것이다
+			r.again, r.loose = true, r.err == nil
+		}
 		for _, p := range passed[id] {
 			r.OK, r.Text = false, r.Text+". "+p
 		}
@@ -345,8 +404,7 @@ func readTarget(p string) (t core.Target, err error) {
 }
 
 func one(ctx context.Context, x engine.Session, into, notes string, lost error, r *Result, say func(string)) error {
-	r.Path = filepath.Join(into, folderName(r.Name, r.Item)+r.nth)
-	d, err := engine.NewEmptyDir(r.Path)
+	d, err := newDir(into, r)
 	if err != nil {
 		return err
 	}
@@ -392,8 +450,7 @@ func db(ctx context.Context, x engine.Session, into string, all []engine.Snapsho
 	if err != nil {
 		return err
 	}
-	r.Path = filepath.Join(into, folderName(r.Name, r.Item)+r.nth)
-	d, err := engine.NewEmptyDir(r.Path)
+	d, err := newDir(into, r)
 	if err != nil {
 		return err
 	}
@@ -414,6 +471,23 @@ func db(ctx context.Context, x engine.Session, into string, all []engine.Snapsho
 	r.AsOf, r.Start = q.AsOf, q.HowToStart()
 	r.OK, r.Text = q.Said(o.At)
 	return nil
+}
+
+// newDir 은 항목 하나를 풀 새 폴더다. 만든 다음에만 r.Path에 적는다. 거기 적힌 폴더는 나중에 지울 수도 있으므로 남의 것이면 안 된다.
+func newDir(into string, r *Result) (d engine.EmptyDir, err error) {
+	for _, n := range []string{folderName(r.Name, r.Item), folderName(r.Name, r.Item) + " " + r.Item} { // 이름과 번호의 끝이 같은 항목이 둘일 수 있다
+		at := filepath.Join(into, n+r.nth)
+		if err = os.Mkdir(at, 0o700); errors.Is(err, os.ErrExist) {
+			continue
+		}
+		if err == nil {
+			if d, err = engine.NewEmptyDir(at); err == nil {
+				r.Path = at
+			}
+		}
+		return
+	}
+	return
 }
 
 func folderName(name, id string) string {
