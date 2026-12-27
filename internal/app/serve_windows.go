@@ -36,7 +36,7 @@ type desk struct {
 // through 는 서비스가 그대로 해도 되는 부탁이다: 사람이 고른 자리나 프로그램이 들어 있지 않다. 여기에도 없고 serve가 따로 다루지도 않는 부탁은 거절한다.
 // 공통에 새 부탁이 생기면 TestDeskKnowsEveryRoute가 떨어진다. 그때 사람이 보고 정한다. 0.2의 /api/db는 부탁한 사람이 적은 폴더의 프로그램을
 // 켜는데, 그대로 넘기면 일반 사용자의 프로그램이 시스템 권한으로 돈다.
-var through = []string{"POST /api/records/reset", "POST /api/item", "POST /api/item/remove", "POST /api/backup", "POST /api/drill", "POST /api/read", "GET /api/wait", "POST /api/cancel",
+var through = []string{"POST /api/records/reset", "POST /api/item/remove", "POST /api/backup", "POST /api/drill", "POST /api/read", "GET /api/wait", "POST /api/cancel",
 	"GET /api/copies", "GET /api/files", "POST /api/ack", "POST /api/paper/ask", "POST /api/paper/confirm", "POST /api/paper/open", "POST /api/own/stop"}
 
 // noDB 는 알지만 Windows에서는 아직 하지 않는 부탁이다.
@@ -354,6 +354,13 @@ func (d *desk) serve(r *http.Request) (*kept, error) {
 			return nil, err
 		}
 		return give(map[string]string{"html": html, "id": id})
+	case "POST /api/item":
+		b, err := io.ReadAll(io.LimitReader(r.Body, maxBody))
+		if err != nil {
+			return nil, err
+		}
+		r.Body = io.NopCloser(bytes.NewReader(b))
+		return nil, d.a.rulesStay(b)
 	}
 	switch {
 	case slices.Contains(through, route):

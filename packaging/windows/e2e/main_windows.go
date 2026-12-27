@@ -276,6 +276,37 @@ func here(setup, out string) {
 		check(errors.Is(other.do(func() error { _, err := os.ReadDir(r.Path); return err }), win.ERROR_ACCESS_DENIED), "다른 사용자는 되살린 폴더를 보지 못한다")
 	})
 
+	part("꼭 있어야 하는 것", func() { // 붙잡은 디스크(VSS)에서 본다. 있는 것을 없다고 하면 거짓 빨강이다
+		it := me.state().Target.Items[0]
+		set := func(rules ...string) error {
+			s := it.Scope
+			s.Must = rules
+			return me.web("POST", "/api/item", map[string]any{"id": it.ID, "name": it.Name, "scope": s, "goal": it.Goal, "schedule": it.Schedule}, nil)
+		}
+		count := func() int {
+			r := as[core.Run](me.job("/api/backup", map[string]string{"item": item}).Result)
+			check(r.Snapshot != "", "규칙을 정한 뒤에도 백업된다", fmt.Sprintf("%+v", r))
+			n := 0
+			for _, p := range r.Problems {
+				if p.Code == core.ProbMustMissing {
+					n += p.Count
+				}
+			}
+			return n
+		}
+		need(set("거래처/계약서.txt", "거래처"))
+		n := count()
+		check(n == 0, "있는 파일과 폴더를 없다고 하지 않는다", n)
+		drill("있는 것이 되살아났으니 빨강이 아니라 전과 같다", core.Partial)
+		need(set("거래처/계약서.txt", "거래처/없는 파일.txt"))
+		n = count()
+		check(n == 1, "없는 것은 꼭 하나를 없다고 한다", n)
+		drill("꼭 있어야 하는 것이 없으면 빨강이다", core.Fail)
+		need(set(it.Scope.Must...))
+		count()
+		drill("규칙을 되돌리면 전과 같다", core.Partial)
+	})
+
 	part("일반 사용자는 서비스의 파일과 설정을 바꿀 수 없다", func() { denied(me, other) })
 
 	part("확인한 다음에 폴더를 바꿔치기", func() { swaps(me) })
@@ -586,6 +617,10 @@ func here(setup, out string) {
 			return windows.Windows{}.DialLocal(ctx, stateDir)
 		}}}
 		need(ask(boss, "", "POST", "http://drc/api/own/share", lend, nil), "관리자가 계정 맡기기")
+		for _, name := range []string{"noah-nas", "NOAH-NAS", `127.0.0.1\noah-nas`} { // 관리자의 연결이 살아 있을 때 이름만 알고 얹혀 가지 못한다
+			err = ask(me.pipe(), "", "POST", "http://drc/api/own/share", map[string]string{"share": `\\127.0.0.1\nas`, "user": name, "password": "틀린 암호"}, nil)
+			check(refused(err), "관리자가 맡긴 계정의 이름과 틀린 암호로는 맡긴 사람이 되지 못한다: "+name, err)
+		}
 		err = me.web("POST", "/api/office/move", map[string]string{"path": `\\127.0.0.1\nas\노아`}, nil)
 		check(refused(err) && strings.Contains(err.Error(), "다른 사람이 맡겼습니다"), "관리자가 맡긴 계정을 관리자가 아닌 주인이 빌려 쓰지 못한다", err)
 		err = me.web("POST", "/api/folder", map[string]string{"path": `\\127.0.0.1\nas`}, nil)

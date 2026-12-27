@@ -11,6 +11,8 @@ import (
 
 	win "golang.org/x/sys/windows"
 
+	"golang.org/x/text/unicode/norm"
+
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/core"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/manifest"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/platform/windows"
@@ -237,6 +239,48 @@ func TestManyUnreadable(t *testing.T) {
 	}))
 	if got != 100 {
 		t.Errorf("읽을 수 있던 100개가 있어야 한다: %d", got)
+	}
+}
+
+// 규칙을 저장할 때도 정션 너머를 보지 않는다. 자모를 풀어 적은 이름을 디스크의 모양으로 맞춰 주면, 남의 폴더에 그 이름이 있다는 뜻이 된다.
+func TestRulesDoNotLookThroughJunctions(t *testing.T) {
+	o := newOffice(t)
+	d := windows.Final(t.TempDir())
+	src, other := filepath.Join(d, "문서"), filepath.Join(d, "남의 것")
+	put(t, src, map[string]string{"안/한글.txt": "1"})
+	put(t, other, map[string]string{"비밀.txt": "1"})
+	junction(t, filepath.Join(src, "문"), other)
+	var ok map[string]any
+	must(t, o.web("POST", "/api/folder", map[string]string{"path": src}, &ok))
+	it := o.a.Target().Items[0]
+	save := func(rule string) error {
+		return o.web("POST", "/api/item", map[string]any{"id": it.ID, "name": it.Name, "scope": map[string]any{"must": []string{rule}}, "goal": it.Goal, "schedule": it.Schedule}, &ok)
+	}
+	for _, r := range []string{"문/" + norm.NFD.String("비밀.txt"), "문/비밀.txt", "문/없다.txt", norm.NFD.String("문") + "/비밀.txt"} {
+		if err := save(r); err == nil || !strings.Contains(err.Error(), "다른 곳을 가리키는 링크") {
+			t.Errorf("%q: 있든 없든 똑같이 거절해야 한다: %v", r, err)
+		}
+	}
+	must(t, save("안/"+norm.NFD.String("한글.txt")))
+	if got := o.a.Target().Items[0].Scope.Must; !slices.Equal(got, []string{"안/한글.txt"}) {
+		t.Errorf("폴더 안의 이름은 디스크의 모양으로 맞춰야 한다: %q", got)
+	}
+}
+
+// 폴더 안을 가리키는 링크는 따라가고, 밖을 가리키거나 끝없이 도는 링크는 없는 것이다.
+func TestMustFollowsLinksInside(t *testing.T) {
+	d := windows.Final(t.TempDir())
+	src := filepath.Join(d, "문서")
+	put(t, src, map[string]string{"안/깊이/있다.txt": "1"})
+	put(t, d, map[string]string{"밖.txt": "1"})
+	for at, to := range map[string]string{"바로": `안\깊이`, `안\위로`: `..\안\깊이\있다.txt`, "밖으로": `..\밖.txt`, "전체": filepath.Join(src, "안"), "돌기": "돌기"} {
+		if err := os.Symlink(to, filepath.Join(src, at)); err != nil {
+			t.Skipf("NOT RUN: 링크를 만들 권한이 없다: %v", err)
+		}
+	}
+	got := missing(src, []string{"바로", "바로/있다.txt", "안/위로", "밖으로", "전체/깊이/있다.txt", "돌기", "바로/없다.txt"})
+	if want := []string{"밖으로", "전체/깊이/있다.txt", "돌기", "바로/없다.txt"}; !slices.Equal(got, want) {
+		t.Errorf("나온 것 %q\n정답   %q", got, want)
 	}
 }
 

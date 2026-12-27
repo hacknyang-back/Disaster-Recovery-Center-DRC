@@ -200,40 +200,89 @@ func trueSizes(t *manifest.Table, from, root string) {
 	}
 }
 
-// missing 은 공통의 Missing과 같되, 정션을 지나야 나오는 것은 없다고 한다. 정션은 담지 않으므로 사본에도 없다.
-// 정션 너머를 시스템의 힘으로 보고 "있다"고 하면, 남의 폴더에 무엇이 있는지 알려 주게 된다.
+// rulesStay 는 규칙에 적은 이름이 링크나 정션을 지나 지킬 폴더 밖으로 나가지 않는지다. 규칙을 저장할 때 공통의 코드가 한글 이름의 모양을 맞추려고
+// 그 폴더를 시스템의 힘으로 읽는다. 밖으로 나가면 남의 폴더에 그 이름이 있는지 알려 주게 된다.
+func (a *App) rulesStay(body []byte) error {
+	var q struct {
+		ID    string
+		Scope core.Scope
+	}
+	if json.Unmarshal(body, &q) != nil {
+		return errors.New("부탁의 모양이 맞지 않습니다")
+	}
+	it, err := a.item(q.ID)
+	if err != nil {
+		return err
+	}
+	if err := fewRules(q.Scope); err != nil {
+		return err
+	}
+	root := it.Scope.Path
+	home := windows.Final(root)
+	for _, rule := range slices.Concat(q.Scope.Exclude, q.Scope.Volatile, q.Scope.Must) {
+		if rule = path.Clean(filepath.ToSlash(rule)); !filepath.IsLocal(rule) {
+			continue // 저장하는 쪽이 거절한다
+		}
+		at, parts := "", strings.Split(rule, "/")
+		for _, p := range parts[:len(parts)-1] {
+			at = filepath.Join(at, onDisk(filepath.Join(root, at), p, map[string][]os.DirEntry{}))
+			if rel, err := filepath.Rel(home, windows.Final(filepath.Join(root, at))); err != nil || !filepath.IsLocal(rel) {
+				return fmt.Errorf("%s 은(는) 다른 곳을 가리키는 링크라서 그 안의 것은 정할 수 없습니다: %s", at, rule)
+			}
+		}
+	}
+	return nil
+}
+
+// missing 은 공통의 Missing과 뜻이 같다. 꼭 있어야 하는 것 가운데 없거나 빈 것이다. Windows에서는 두 가지 때문에 따로 둔다.
+//  1. 붙잡은 디스크(\\?\GLOBALROOT\Device\…)의 경로는 filepath.EvalSymlinks가 첫 칸에서 틀린다. 그러면 멀쩡히 있는 것도 모두 "없다"가 된다.
+//     그래서 root 위는 보지 않고 그 아래의 칸만 하나씩 따라간다.
+//  2. 정션을 지나야 나오는 것은 없다고 한다. 정션은 담지 않으므로 사본에도 없다. 시스템의 힘으로 보고 "있다"고 하면 남의 폴더에 무엇이 있는지 알려 주게 된다.
 func missing(root string, must []string) (out []string) {
 	for _, m := range must {
-		if throughJunction(root, filepath.FromSlash(m)) || len(manifest.Missing(root, []string{m})) > 0 {
+		if !hasContent(root, filepath.FromSlash(m)) {
 			out = append(out, m)
 		}
 	}
 	return
 }
 
-func throughJunction(root, rel string) bool {
+func hasContent(root, rel string) bool {
 	if !filepath.IsLocal(rel) {
-		return true
+		return false
 	}
-	at := filepath.Join(root, rel)
-	if p, err := filepath.EvalSymlinks(at); err == nil {
-		at = p
-	}
-	home, err := filepath.EvalSymlinks(root)
-	if err != nil {
-		return true
-	}
-	if rel, err = filepath.Rel(home, at); err != nil || !filepath.IsLocal(rel) {
-		return true
-	}
-	p := home
-	for _, n := range strings.Split(rel, `\`) {
-		p = filepath.Join(p, n)
-		if st, err := os.Lstat(p); err != nil || st.Mode()&fs.ModeIrregular != 0 {
-			return true
+	at, left := "", strings.Split(filepath.Clean(rel), `\`)
+	for links := 0; len(left) > 0; {
+		next := filepath.Join(at, left[0])
+		st, err := os.Lstat(filepath.Join(root, next))
+		if err != nil {
+			return false
 		}
+		left = left[1:]
+		if st.Mode()&fs.ModeSymlink != 0 {
+			to, err := os.Readlink(filepath.Join(root, next))
+			if to = filepath.Join(at, to); err != nil || filepath.VolumeName(to) != "" || !filepath.IsLocal(to) || links == 40 {
+				return false // 폴더 밖을 가리킨다. 사본에는 링크만 들어간다
+			}
+			links++
+			at, left = "", append(strings.Split(to, `\`), left...)
+			continue
+		}
+		if !st.IsDir() { // 파일이거나 정션이다. 정션은 크기가 0이다
+			return len(left) == 0 && st.Size() > 0
+		}
+		at = next
 	}
-	return false
+	found := errors.New("있다")
+	return filepath.WalkDir(filepath.Join(root, at), func(_ string, d fs.DirEntry, err error) error {
+		if err != nil || !d.Type().IsRegular() {
+			return nil
+		}
+		if i, err := d.Info(); err == nil && i.Size() > 0 {
+			return found
+		}
+		return nil
+	}) == found
 }
 
 // nests 는 되살리는 동안 우리만 쓰는 폴더다: 경로 → 쥐고 있는 것.
