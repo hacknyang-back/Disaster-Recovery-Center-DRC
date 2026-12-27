@@ -19,7 +19,7 @@
 
 1. 시험: `DRC_TEST_KOPIA`에 엔진의 경로를 적고 `go test ./...`. 관리자가 필요한 것은 GitHub에서만 돈다
 2. 만들기: `go run ./packaging/windows/build`
-3. 공통에서 베낀 곳이 있다(`backup_windows.go`). 원문이 바뀌면 `TestCopiedFromCommon`이 떨어진다. 바뀐 것을 옮기고 지문을 고친다
+3. 공통에서 베낀 곳이 있다(`backup_windows.go`, `internal/engine/kopia/long_windows.go`). 원문이 바뀌면 `TestCopiedFromCommon`이 떨어진다. 바뀐 것을 옮기고 지문을 고친다
 4. 공통에 부탁한 것은 [REQUESTS.md](REQUESTS.md), 해 보지 못한 것은 [TO_VERIFY.md](TO_VERIFY.md), 배운 것은 [LEARNED.md](LEARNED.md)
 
 ## 다음 할 것

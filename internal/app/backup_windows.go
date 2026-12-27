@@ -246,7 +246,7 @@ func (a *App) backupWindows(ctx context.Context, j *Job, it core.Item, s core.St
 	if stop, err := manifest.WatchChangeTime(from); err == nil {
 		defer stop()
 	}
-	lack := missing(from, it.Scope.Must)
+	lack := missing(from, it.Scope.Must, may)
 
 	a.step(j, "원본을 읽어 기록표를 만듭니다")
 	h := a.plat.Describe()

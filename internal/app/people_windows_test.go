@@ -90,6 +90,11 @@ func TestWhatTheAdderCannotSee(t *testing.T) {
 		t.Errorf("못 담은 것이 있는데 초록이다: %+v", c.Cells)
 	}
 
+	may, err := o.a.readerFor(src) // "꼭 있어야 하는 것"으로 물어도, 볼 수 없는 것은 있든 없든 같은 답이다
+	must(t, err)
+	same(t, "볼 수 없는 것을 물은 답", missing(src, []string{"공지.txt", "인사", "인사/급여.txt", "인사/없다.txt", "장부/올해.txt", "장부", "장부/대표만.txt"}, may), []string{"인사", "인사/급여.txt", "인사/없다.txt", "장부/대표만.txt"})
+	may.Close()
+
 	allow(t, src, "D:P"+mine) // 이제 맨 위도 볼 수 없다
 	if j := o.job("/api/backup", map[string]string{"item": id}); j.Error == "" || as[core.Run](t, j.Result).Snapshot != "" {
 		t.Errorf("볼 수 없게 된 폴더를 백업했다: %+v", j)
@@ -252,18 +257,27 @@ func TestRulesDoNotLookThroughJunctions(t *testing.T) {
 	junction(t, filepath.Join(src, "문"), other)
 	var ok map[string]any
 	must(t, o.web("POST", "/api/folder", map[string]string{"path": src}, &ok))
+	put(t, src, map[string]string{"막힘/있다.txt": "1"})
+	must(t, sheet.Deny(filepath.Join(src, "막힘")))
+	t.Cleanup(func() { _ = openAgain(filepath.Join(src+" 옮김", "막힘")) })
 	it := o.a.Target().Items[0]
 	save := func(rule string) error {
 		return o.web("POST", "/api/item", map[string]any{"id": it.ID, "name": it.Name, "scope": map[string]any{"must": []string{rule}}, "goal": it.Goal, "schedule": it.Schedule}, &ok)
 	}
-	for _, r := range []string{"문/" + norm.NFD.String("비밀.txt"), "문/비밀.txt", "문/없다.txt", norm.NFD.String("문") + "/비밀.txt"} {
-		if err := save(r); err == nil || !strings.Contains(err.Error(), "다른 곳을 가리키는 링크") {
+	for _, r := range []string{"문/" + norm.NFD.String("비밀.txt"), "문/비밀.txt", "문/없다.txt", norm.NFD.String("문") + "/비밀.txt", "문./" + norm.NFD.String("비밀.txt"), "문 /비밀.txt", "문::$INDEX_ALLOCATION/비밀.txt", "막힘/" + norm.NFD.String("있다.txt"), "막힘/없다.txt"} {
+		if err := save(r); err == nil || !strings.Contains(err.Error(), "정할 수 없습니다") && !strings.Contains(err.Error(), "폴더 밖을 가리키거나") {
 			t.Errorf("%q: 있든 없든 똑같이 거절해야 한다: %v", r, err)
 		}
 	}
 	must(t, save("안/"+norm.NFD.String("한글.txt")))
 	if got := o.a.Target().Items[0].Scope.Must; !slices.Equal(got, []string{"안/한글.txt"}) {
 		t.Errorf("폴더 안의 이름은 디스크의 모양으로 맞춰야 한다: %q", got)
+	}
+	must(t, save("없는 폴더/아직 없는 것.txt")) // 나중에 생길 것도 정할 수 있다
+	must(t, os.Rename(src, src+" 옮김")) // 더한 다음에 폴더를 남의 폴더로 가는 정션으로 바꿔도 따라가지 않는다
+	junction(t, src, other)
+	if err := save(norm.NFD.String("비밀.txt")); err == nil {
+		t.Error("바꿔치기한 폴더 안을 보고 규칙을 받았다")
 	}
 }
 
@@ -273,13 +287,13 @@ func TestMustFollowsLinksInside(t *testing.T) {
 	src := filepath.Join(d, "문서")
 	put(t, src, map[string]string{"안/깊이/있다.txt": "1"})
 	put(t, d, map[string]string{"밖.txt": "1"})
-	for at, to := range map[string]string{"바로": `안\깊이`, `안\위로`: `..\안\깊이\있다.txt`, "밖으로": `..\밖.txt`, "전체": filepath.Join(src, "안"), "돌기": "돌기"} {
+	for at, to := range map[string]string{"바로": `안\깊이`, `안\위로`: `..\안\깊이\있다.txt`, "밖으로": `..\밖.txt`, "전체": filepath.Join(src, "안"), "돌기": "돌기", "맨 위": `\안\깊이`} {
 		if err := os.Symlink(to, filepath.Join(src, at)); err != nil {
 			t.Skipf("NOT RUN: 링크를 만들 권한이 없다: %v", err)
 		}
 	}
-	got := missing(src, []string{"바로", "바로/있다.txt", "안/위로", "밖으로", "전체/깊이/있다.txt", "돌기", "바로/없다.txt"})
-	if want := []string{"밖으로", "전체/깊이/있다.txt", "돌기", "바로/없다.txt"}; !slices.Equal(got, want) {
+	got := missing(src, []string{"바로", "바로/있다.txt", "안/위로", "밖으로", "전체/깊이/있다.txt", "돌기", "바로/없다.txt", "맨 위"}, nil)
+	if want := []string{"밖으로", "전체/깊이/있다.txt", "돌기", "바로/없다.txt", "맨 위"}; !slices.Equal(got, want) {
 		t.Errorf("나온 것 %q\n정답   %q", got, want)
 	}
 }
@@ -291,7 +305,7 @@ func TestMustDoesNotLookThroughJunctions(t *testing.T) {
 	put(t, src, map[string]string{"안/있다.txt": "1", "빔.txt": ""})
 	put(t, other, map[string]string{"비밀.txt": "1"})
 	junction(t, filepath.Join(src, "문"), other)
-	got := missing(src, []string{"안", "안/있다.txt", "빔.txt", "없다.txt", "문", "문/비밀.txt", "../남의 것/비밀.txt"})
+	got := missing(src, []string{"안", "안/있다.txt", "빔.txt", "없다.txt", "문", "문/비밀.txt", "../남의 것/비밀.txt"}, nil)
 	if want := []string{"빔.txt", "없다.txt", "문", "문/비밀.txt", "../남의 것/비밀.txt"}; !slices.Equal(got, want) {
 		t.Errorf("나온 것 %q\n정답   %q", got, want)
 	}

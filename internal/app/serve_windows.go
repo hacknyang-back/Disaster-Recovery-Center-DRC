@@ -257,7 +257,7 @@ func (d *desk) serve(r *http.Request) (*kept, error) {
 		return keep(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { answer(w, v) }), r), nil
 	}
 	route := r.Method + " " + r.URL.Path
-	if who == nil && slices.Contains([]string{"GET /api/state", "GET /api/dirs", "POST /api/folder", "POST /api/setup", "POST /api/office", "POST /api/office/move", "POST /api/restore"}, route) {
+	if who == nil && slices.Contains([]string{"GET /api/state", "GET /api/dirs", "POST /api/folder", "POST /api/setup", "POST /api/office", "POST /api/office/move", "POST /api/restore", "POST /api/item"}, route) {
 		return nil, errors.New("누가 부탁했는지 알 수 없습니다. 시작 메뉴에서 노아를 다시 여세요")
 	}
 	switch route {
@@ -360,7 +360,7 @@ func (d *desk) serve(r *http.Request) (*kept, error) {
 			return nil, err
 		}
 		r.Body = io.NopCloser(bytes.NewReader(b))
-		return nil, d.a.rulesStay(b)
+		return nil, d.a.rulesStay(b, who)
 	}
 	switch {
 	case slices.Contains(through, route):
