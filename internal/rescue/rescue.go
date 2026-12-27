@@ -314,6 +314,20 @@ func run(ctx context.Context, o Options, p *search, into engine.EmptyDir) (out [
 			}
 			drop(lose)
 		}
+		vague, most := 0, 3 // 까닭을 모르는 실패가 이어진 횟수. 누가 덮은 흔적이 있으면 더 해 본다
+		if p.d.Any() {
+			most = 8
+		}
+		murky := func(r Result) bool {
+			e := cmp.Or(r.err, r.lost)
+			if e == nil || errors.Is(e, engine.ErrCorrupt) || r.part == odd {
+				vague = 0
+				return false
+			}
+			vague++
+			return vague >= most
+		}
+		murky(out[k])
 		short := p.retry(ctx, id, from[id], out[k].part, func() bool { return rank(out[k]) >= 3 }, func(i int) tried {
 			run := func() (r Result, ok bool) {
 				l, _ := look(i, func(x string) bool { return x == id })
@@ -338,6 +352,10 @@ func run(ctx context.Context, o Options, p *search, into engine.EmptyDir) (out [
 				return stuck
 			}
 			keep(r)
+			if murky(r) { // 저장소가 아니라 이 컴퓨터의 디스크나 권한 탓이기 쉽다. 큰 자료를 끝없이 받지 않는다
+				out[k].Notes = append(out[k].Notes, fmt.Sprintf("깨졌다는 말 없이 %d번 이어서 안 돼 그만 찾았습니다. 이 컴퓨터의 디스크나 권한 탓일 수 있습니다. 멀쩡하던 때를 알면 --before로 적어 보세요: %v", vague, cmp.Or(r.err, r.lost)))
+				return stuck
+			}
 			switch {
 			case r.same:
 				return back
@@ -398,7 +416,9 @@ func (p *search) finish(out []Result) {
 		r := &out[i]
 		doubt := p.doubt
 		for _, v := range p.views {
-			p.blind[r.Item] = p.blind[r.Item] || p.dark(v, r.where)
+			if v.who == "" || v.who == r.Item { // 다른 항목을 찾다가 못 연 모습은 이 항목의 일이 아니다
+				p.blind[r.Item] = p.blind[r.Item] || p.dark(v, r.where)
+			}
 		}
 		if doubt == "" && p.blind[r.Item] {
 			doubt = "더 새 자료가 있었는지는 다 보지 못했습니다: 저장소의 지난 모습 가운데 열지 못한 것이 있습니다"

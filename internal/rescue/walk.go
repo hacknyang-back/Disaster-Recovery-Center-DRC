@@ -170,6 +170,8 @@ func (w *walk) clean(g int) int {
 func (p *search) retry(ctx context.Context, id string, from int, was tried, have func() bool, restore func(i int) tried) (short string) {
 	clear(p.fine)
 	p.limit, p.down = len(p.views)+moreViews, nil
+	p.who = id
+	defer func() { p.who = "" }()
 	w := &walk{search: p, ctx: ctx, id: id, done: map[string]bool{}}
 	hurt := slices.Clone(p.d.Times) // 누가 덮거나 숨긴 때들. 새것부터
 	if !p.d.Before.IsZero() && !slices.ContainsFunc(hurt, p.d.Before.Equal) {
@@ -186,7 +188,8 @@ func (p *search) retry(ctx context.Context, id string, from int, was tried, have
 	w.in = slices.Compact(w.in)
 
 	var tops []time.Time // 해 보고 안 된 자료의 때들
-	odds := 0
+	good, odds := -1, 0
+	far := []time.Duration{0, 6 * time.Hour, 2 * 24 * time.Hour} // 켜지지 않거나 부탁한 데까지 안 가면 이만큼 앞으로
 	try := func(g int) tried {
 		i := w.clean(g)
 		k := w.key(i)
@@ -194,7 +197,7 @@ func (p *search) retry(ctx context.Context, id string, from int, was tried, have
 			return broken
 		}
 		got := was
-		if i != from { // 거기서는 방금 해 봤다
+		if i != from && (was != odd || k != w.key(from)) { // 거기서는 방금 해 봤다. 다 받았는데 안 켜진 것은 다른 모습에서 받아도 같은 것이다
 			w.n++
 			got = restore(i)
 		}
@@ -204,7 +207,7 @@ func (p *search) retry(ctx context.Context, id string, from int, was tried, have
 		case back:
 			return back
 		case odd:
-			if odds++; odds > 2 { // 세 번 다 그러면 자료의 탈이 아니기 쉽다. 큰 자료를 더 받지 않는다
+			if odds++; odds > len(far) && good < 0 { // 멀리 떨어진 것도 다 그러면 자료의 탈이 아니기 쉽다. 큰 자료를 더 받지 않는다
 				w.stop = true
 			}
 		}
@@ -212,10 +215,9 @@ func (p *search) retry(ctx context.Context, id string, from int, was tried, have
 		return got
 	}
 
-	good := -1
 	var hi time.Time
 	since := 0
-	jumps, spare := 0, "" // 덮은 흔적을 거슬러 간 횟수, 앞의 전체 사본으로 바꿔 보는 중이면 뺀 사본
+	jumps, spare, spares := 0, "", 0 // 덮은 흔적을 거슬러 간 횟수, 앞의 전체 사본으로 바꿔 보는 중이면 뺀 사본, 그렇게 해 본 횟수
 	all, rounds := false, 0
 	var planHi time.Time // 앞의 전체 사본도 안 되면 갈 곳
 	planSince := 0
@@ -280,6 +282,10 @@ func (p *search) retry(ctx context.Context, id string, from int, was tried, have
 				covers = append(covers, t)
 			}
 		}
+		if spares++; got == base && spare != "" && spares < 4 { // 뒤의 전체 사본 여럿이 못 쓸 수도 있다. 처음 한 번은 끝까지 가 본다
+			w.forget(main)
+			continue
+		}
 		if got == base && spare != "" {
 			w.forget("")
 			spare, lo, hi, since = "", time.Time{}, planHi, planSince
@@ -296,6 +302,8 @@ func (p *search) retry(ctx context.Context, id string, from int, was tried, have
 		case len(covers) > 0 && (got == base || n == 1): // 덮은 흔적이 있으면 그 바로 앞이 가장 그럴듯하다. 거짓 흔적일 수도 있어 하나는 그냥 가 본다
 			hi, since = time.Time{}, p.index(covers[min(1<<jumps-1, len(covers)-1)])
 			jumps++
+		case got == odd && odds > 0:
+			hi, since = top.Add(-far[min(odds, len(far))-1]), 0
 		case n < 4:
 			hi, since = top, 0
 		default:
@@ -303,7 +311,7 @@ func (p *search) retry(ctx context.Context, id string, from int, was tried, have
 			if len(p.view(ctx, p.times[i]).use[id]) > 2 {
 				gap = time.Hour
 			}
-			hi, since = top.Add(-gap<<(n-4)), 0
+			hi, since = top.Add(-gap<<min(n-4, 12)), 0
 		}
 		if got == base { // 새 변경 기록은 앞의 전체 사본에도 이어진다. 그쪽이 성하면 자료는 그대로이니 먼저 해 본다
 			w.forget(main)
@@ -361,11 +369,20 @@ func (p *search) retry(ctx context.Context, id string, from int, was tried, have
 		slices.SortStableFunc(l, func(a, b int) int { return w.seen(b).Compare(w.seen(a)) })
 		for _, i := range l[:min(len(l), 10)] {
 			if !have() && p.whole(ctx, id, i, true) {
-				_ = restore(i)
+				if got := restore(i); got == stuck {
+					w.stop = true
+				} else if got == back {
+					good = i
+				}
+			}
+			if w.stop {
+				break
 			}
 		}
 	}
 	switch {
+	case w.stop && odds > len(far) && good < 0 && ctx.Err() == nil:
+		return "여러 때의 사본이 모두 켜지지 않거나 부탁한 데까지 가지 않아 그만 찾았습니다. 이 컴퓨터의 PostgreSQL이나 메모리 탓일 수도 있습니다. 멀쩡하던 때를 알면 --before로 적어 보세요"
 	case w.stop || ctx.Err() != nil:
 		return ""
 	case errors.Is(p.down, engine.ErrUnreachable):

@@ -79,6 +79,7 @@ func DB(ctx context.Context, in io.Reader) (r DBResult) {
 	var m core.Marks
 	var l core.LogHead
 	if err := pgroom.ReadJSON(filepath.Join(j.Room, TruthDir, MarksName), core.FormatMarks, &m); err != nil {
+		r.BadBase = true
 		return fail(fmt.Errorf("%w: 원본의 기록을 읽지 못했습니다: %v", engine.ErrCorrupt, err))
 	}
 	if err := pgroom.ReadJSON(filepath.Join(j.Room, LogDir, LogName), core.FormatLog, &l); err != nil {

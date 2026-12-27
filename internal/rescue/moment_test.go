@@ -3,6 +3,7 @@ package rescue
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"os"
@@ -743,12 +744,13 @@ func TestDeletedAndReplacedWithJunk(t *testing.T) {
 }
 
 // 무작위로 망가뜨리고, 모든 모습을 하나하나 다 열어 본 답과 견준다. 폴더와 DB를 섞는다.
-func TestRandomDamage(t *testing.T) {
+// fakeDB 는 DB를 켜지 않고 되살린 것으로 친다. weak에 든 변경 기록은 켜지지 않는 것이다.
+func fakeDB(t *testing.T, weak func(log string) bool) {
 	old := restoreDB
-	defer func() { restoreDB = old }()
+	t.Cleanup(func() { restoreDB = old })
 	restoreDB = func(ctx context.Context, x engine.Session, s dbrescue.Spec) (r dbrescue.Result, err error) {
-		for _, id := range []string{s.Log.ID, s.Base.ID} {
-			r.Base = id == s.Base.ID
+		for _, id := range []string{s.Truth, s.Log.ID, s.Base.ID} {
+			r.Base = id != s.Log.ID
 			d, e := engine.NewEmptyDir(filepath.Join(s.Into.Path(), id))
 			if e != nil {
 				return r, e
@@ -757,11 +759,19 @@ func TestRandomDamage(t *testing.T) {
 				return
 			}
 		}
+		if r.Base = false; weak != nil && weak(s.Log.ID) {
+			r.Odd = true
+			return r, errors.New("켜지지 않는다")
+		}
 		_ = os.WriteFile(filepath.Join(s.Into.Path(), "자료"), nil, 0o600)
 		r.AsOf = s.Log.DBAt()
 		r.DB = core.DBCompare{Mark: "exact", MarksTried: 1, MarksGot: 1, Reached: true, Tables: 1, ContentEqual: 1, SchemaEqual: true, IndexCheck: "ok", MarkAt: r.AsOf}
 		return
 	}
+}
+
+func TestRandomDamage(t *testing.T) {
+	fakeDB(t, nil)
 	n := 200
 	if testing.Short() {
 		n = 60
@@ -776,28 +786,7 @@ func TestRandomDamage(t *testing.T) {
 		back := r.IntN(2) // 새 변경 기록이 앞의 전체 사본에도 이어지는가
 		if isDB {
 			item = b
-			k := 0
-			for w := 0; w*7 < days; w++ {
-				from := w * 1000
-				for h := 0; h < 7*24 && w*24*7+h < days*24; h++ {
-					k++
-					at := day(float64(w*7) + float64(h)/24)
-					tags := func(kind string) map[string]string {
-						return map[string]string{"item": b, "kind": kind, "system": "s", "line": "l", "from": fmt.Sprintf("%024X", map[string]int{"base": from, "log": max(from-1000*back, 0)}[kind]), "end": fmt.Sprintf("%016X", k), "at": fmt.Sprint(at.UnixMilli())}
-					}
-					e := event{at: at.Add(time.Minute), add: []engine.Snapshot{{ID: fmt.Sprint("log", k), Start: at, Tags: tags("log")}}}
-					ids = append(ids, fmt.Sprint("log", k))
-					if h == 0 {
-						id := fmt.Sprint("base", w)
-						bases = append(bases, id)
-						e.add = append(e.add, engine.Snapshot{ID: id, Start: at, Tags: tags("base")}, engine.Snapshot{ID: id + "-truth", Start: at, Tags: map[string]string{"for": id}})
-						p.marks = append(p.marks, s3.Mark{At: at.Add(2 * time.Minute), Copies: []core.SnapRef{{Item: b, Snapshot: id, AsOf: at, Kind: "base"}}})
-					} else {
-						e.del = []string{fmt.Sprint("log", k-1)}
-					}
-					p.events = append(p.events, e)
-				}
-			}
+			ids, bases = p.hourly(days, back)
 		} else {
 			for k := 1; k <= days; k++ {
 				ids = append(ids, p.backup(a, k))
@@ -1011,5 +1000,101 @@ func TestTimeOfEveryTryCounts(t *testing.T) {
 	}
 	if l := r[0].Log(core.From{OpenedAt: day(50)}, core.Machine{}); l.Drill == nil || !l.Drill.From.OpenedAt.Equal(r[0].where) || l.Drill.Seconds.Total < 0.6 {
 		t.Errorf("%+v", l.Drill)
+	}
+}
+
+// hourly 는 이레마다 전체 사본, 시간마다 변경 기록을 뜬 DB다. back이 1이면 새 변경 기록이 바로 앞의 전체 사본에도, 더 크면 그만큼 더 앞에도 이어진다.
+func (p *past) hourly(days, back int) (logs, bases []string) {
+	k := 0
+	for w := 0; w*7 < days; w++ {
+		from := w * 1000
+		for h := 0; h < 7*24 && w*24*7+h < days*24; h++ {
+			k++
+			at := day(float64(w*7) + float64(h)/24)
+			tags := func(kind string) map[string]string {
+				return map[string]string{"item": b, "kind": kind, "system": "s", "line": "l", "from": fmt.Sprintf("%024X", map[string]int{"base": from, "log": max(from-1000*back, 0)}[kind]), "end": fmt.Sprintf("%016X", k), "at": fmt.Sprint(at.UnixMilli())}
+			}
+			e := event{at: at.Add(time.Minute), add: []engine.Snapshot{{ID: fmt.Sprint("log", k), Start: at, Tags: tags("log")}}}
+			logs = append(logs, fmt.Sprint("log", k))
+			if h == 0 {
+				id := fmt.Sprint("base", w)
+				bases = append(bases, id)
+				e.add = append(e.add, engine.Snapshot{ID: id, Start: at, Tags: tags("base")}, engine.Snapshot{ID: id + "-truth", Start: at, Tags: map[string]string{"for": id}})
+				p.marks = append(p.marks, s3.Mark{At: at.Add(2 * time.Minute), Copies: []core.SnapRef{{Item: b, Snapshot: id, AsOf: at, Kind: "base"}}})
+			} else {
+				e.del = []string{fmt.Sprint("log", k-1)}
+			}
+			p.events = append(p.events, e)
+		}
+	}
+	return
+}
+
+// 켜지지 않는 변경 기록이 이어져도 몇 시간 앞의 멀쩡한 것까지 간다. 어디서도 안 켜지면 몇 번만 해 보고 다음에 할 일을 말한다.
+func TestLogsThatDoNotStart(t *testing.T) {
+	for _, bad := range []int{1, 2, 4, 10, 40, 1000} {
+		p := &past{T: t}
+		logs, _ := p.hourly(20, 1)
+		first := max(len(logs)-bad, 0)
+		fakeDB(t, func(id string) bool { return slices.Index(logs, id) >= first })
+		r := p.run()[0]
+		if bad < len(logs) && (!r.same || r.OK || !r.taken.Before(day(20))) {
+			t.Errorf("뒤의 %d개가 안 켜짐: %s %v %v", bad, r.Text, r.Notes, p.restores)
+		}
+		if bad >= len(logs) && (r.same || len(p.restores) > 8 || !strings.Contains(strings.Join(r.Notes, " "), "--before")) {
+			t.Errorf("모두 안 켜짐: %s %v %v", r.Text, r.Notes, p.restores)
+		}
+	}
+}
+
+// 뒤의 전체 사본이 여럿 못 쓰거나 그 기록표만 못 읽어도, 앞의 전체 사본에 가장 새 변경 기록을 이어 가장 새 자료까지 간다. 일찍 덮어 둔 쓸모없는 이름이 있어도 그렇다.
+func TestManyBadBases(t *testing.T) {
+	for _, bad := range []int{1, 2, 3} {
+		for _, truth := range []bool{false, true} {
+			for _, decoy := range []bool{false, true} {
+				p := &past{T: t}
+				logs, bases := p.hourly(34, 9)
+				fakeDB(t, nil)
+				rot := slices.Clone(bases[len(bases)-bad:])
+				if truth {
+					for i := range rot {
+						rot[i] += "-truth"
+					}
+				}
+				p.events = append(p.events, event{at: began, rot: rot})
+				if decoy {
+					p.d.Covered, p.d.Before, p.d.Times = 1, day(0.7), []time.Time{day(0.7)}
+				}
+				if r := p.run()[0]; !r.same || r.AsOf.Before(day(33.9)) {
+					t.Errorf("못 쓰는 전체 사본 %d개(기록표만 %v), 가짜 흔적 %v: %v까지 %s %v (변경 기록 %d개)", bad, truth, decoy, r.AsOf.Sub(began).Hours()/24, r.Text, p.restores, len(logs))
+				}
+			}
+		}
+	}
+}
+
+// 이 컴퓨터의 디스크 탓을 저장소 탓으로 알고 큰 자료를 끝없이 받지 않는다. 다친 항목 때문에 멀쩡한 항목을 의심하지도 않는다.
+func TestUnnamedFaultStopsSoon(t *testing.T) {
+	for _, e := range []error{engine.ErrUnknown, engine.ErrDenied} {
+		p := &past{T: t}
+		for n := 1; n <= 90; n++ {
+			p.backup(a, n)
+			p.backup(b, n)
+		}
+		p.fail = func(_ *past, id string) error {
+			if strings.HasPrefix(id, a) && !strings.HasSuffix(id, "-truth") {
+				return e
+			}
+			return nil
+		}
+		r := p.run()
+		if len(p.restores) > 5 {
+			t.Errorf("%v: %d번 되살렸다", e, len(p.restores))
+		}
+		for _, x := range r {
+			if x.Item == a && (x.OK || !strings.Contains(strings.Join(x.Notes, " "), "이 컴퓨터의 디스크나 권한")) || x.Item == b && !x.OK {
+				t.Errorf("%v: %s %s %v", e, x.Item, x.Text, x.Notes)
+			}
+		}
 	}
 }

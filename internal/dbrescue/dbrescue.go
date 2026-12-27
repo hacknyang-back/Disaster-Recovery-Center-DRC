@@ -57,6 +57,7 @@ func Restore(ctx context.Context, x engine.Session, s Spec) (r Result, err error
 		return err
 	}
 	// 작은 기록부터 받아 켤 수 있는지 본다. 큰 자료를 몇 시간 받고 나서 PostgreSQL이 없다고 하지 않는다. 여기 것이 없어 안 된 일을 자료가 깨졌다고 하지도 않는다
+	r.Base = true // 원본의 기록은 전체 사본에 딸린 것이다. 이것을 못 읽으면 앞의 전체 사본으로 간다
 	if err := fetch(s.Truth, drill.TruthDir); err != nil {
 		return r, err
 	}
@@ -64,6 +65,7 @@ func Restore(ctx context.Context, x engine.Session, s Spec) (r Result, err error
 	if err := pgroom.ReadJSON(filepath.Join(root, drill.TruthDir, drill.MarksName), core.FormatMarks, &m); err != nil {
 		return r, engine.Detail(engine.ErrCorrupt, "원본의 기록을 읽지 못했습니다: "+err.Error())
 	}
+	r.Base = false
 	if r.Major, r.Bin = m.Server.Major, s.Bin; r.Bin == "" {
 		if r.Bin = pgroom.FindBins(ctx, r.Major); r.Bin == "" {
 			return r, fmt.Errorf("이 컴퓨터에 PostgreSQL %d이 없습니다. 깔고 다시 하세요(폴더는 --pg로 알려 줄 수 있습니다)", r.Major)
