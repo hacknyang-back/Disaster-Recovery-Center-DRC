@@ -25,9 +25,9 @@ type moment struct {
 // 암호까지 훔친 사람은 덮거나 숨기지 않고도 사본을 지운다. 그래서 고르기는 어림이고, 답은 되살려 본 것이 정한다.
 type planned struct {
 	moments []moment
-	want    map[string]core.SnapRef // 항목마다 다른 장소에 있어야 할 가장 새 전체 사본
-	logs    map[string]core.SnapRef // 가장 새 변경 기록
-	blind   string                  // 건드린 흔적을 보지 못했으면 그 까닭
+	marks   []s3.Mark // 다른 장소에 놓인 완료 표시
+	flood   bool
+	blind   string // 건드린 흔적을 보지 못했으면 그 까닭
 
 	o    Options
 	x    engine.Session
@@ -61,15 +61,54 @@ func (p *planned) open(ctx context.Context, at time.Time) (engine.Session, []eng
 	return x, all, nil
 }
 
-// score 는 그때의 모습에 있어야 할 사본이 몇 개 보이는지다. 열리지 않으면 -1이다.
-func (p *planned) score(ctx context.Context, at time.Time) (n int, err error) {
+// claim 은 그때까지 놓인 완료 표시에 적힌, 항목마다 가장 새 자료의 때다. at이 비면 모두 본다.
+// 번호가 아니라 때로 견준다. 옛 사본은 사무실에서 정리하면 사라지는 것이 맞고, "옛 사본이 가장 새것"이라는 거짓 표시에도 속지 않는다.
+// 거짓 표시가 할 수 있는 일은 헛의심을 만드는 것뿐이고, 그것도 그 표시가 놓인 뒤의 모습에만이다.
+func (p *planned) claim(at time.Time) map[string]time.Time {
+	out := map[string]time.Time{}
+	for _, m := range p.marks {
+		if !at.IsZero() && m.At.After(at) {
+			continue
+		}
+		for id, q := range m.Newest {
+			t := q.AsOf
+			if p.o.Item != "" && p.o.Item != id {
+				continue
+			}
+			if q.Kind != "folder" && !p.o.At.IsZero() && t.After(p.o.At) { // DB를 지난 시각으로 되돌릴 때는 그 시각까지만 있으면 된다
+				t = p.o.At
+			}
+			if t.After(out[id]) {
+				out[id] = t
+			}
+		}
+	}
+	return out
+}
+
+const slack = 2 * time.Second
+
+// lack 은 그때의 모습에서 있어야 할 것보다 옛것만 보이는 항목의 수다. 열리지 않거나 사본이 하나도 없으면 -1이다.
+func (p *planned) lack(ctx context.Context, at time.Time) (n int, err error) {
 	_, all, err := p.open(ctx, at)
-	if err != nil {
+	if err != nil || len(all) == 0 {
 		return -1, err
 	}
-	truth := drill.Truths(all)
-	for _, w := range p.want {
-		if truth[w.Snapshot] != "" {
+	truth, seen, limit := drill.Truths(all), map[string]time.Time{}, time.Now().Add(5*time.Minute)
+	for _, s := range all {
+		kind, t := s.Tags["kind"], s.Start
+		if kind != engine.KindLog && truth[s.ID] == "" || t.After(limit) {
+			continue
+		}
+		if d := s.DBAt(); kind == engine.KindLog || d.After(t) {
+			t = d
+		}
+		if t.After(seen[s.Tags["item"]]) {
+			seen[s.Tags["item"]] = t
+		}
+	}
+	for id, t := range p.claim(at) {
+		if seen[id].Before(t.Add(-slack)) {
 			n++
 		}
 	}
@@ -92,30 +131,21 @@ func plan(ctx context.Context, o Options) (p *planned, err error) {
 		return ctx.Err() != nil || errors.Is(err, engine.ErrUnreachable) || errors.Is(err, s3.ErrKey) || errors.Is(err, s3.ErrClock)
 	}
 	d, err := s3.See(ctx, repo, key)
-	var marks []time.Time
 	if err == nil {
-		marks, p.want, p.logs, err = s3.Dones(ctx, repo, key)
+		p.marks, err = s3.Dones(ctx, repo, key)
 	}
 	if fatal(err) {
 		return p, err
 	}
-	if err != nil { // 지난 판을 볼 수 없는 열쇠나 저장소일 수 있다. 지금 모습으로라도 연다
+	if p.flood = errors.Is(err, s3.ErrFlood); err != nil { // 지난 판을 볼 수 없는 열쇠나 저장소일 수 있다. 지금 모습으로라도 연다
 		p.blind = "누가 저장소를 건드렸는지는 보지 못했습니다: " + err.Error()
 		o.Say(p.blind)
 	}
-	for id := range p.want {
-		if o.Item != "" && o.Item != id || !o.At.IsZero() { // DB를 지난 시각으로 되돌릴 때는 일부러 옛 사본을 쓴다
-			delete(p.want, id)
-		}
-	}
-	if !o.At.IsZero() {
-		p.logs = nil
-	}
-	now, err := p.score(ctx, time.Time{})
+	now, err := p.lack(ctx, time.Time{})
 	if fatal(err) {
 		return p, err
 	}
-	if !d.Any() && now == len(p.want) {
+	if !d.Any() && now == 0 {
 		return p, nil
 	}
 	back := func(at time.Time) []moment { // 그때로도 안 되면 더 앞으로. 가장 이른 것은 아무것도 건드리지 않은 때다
@@ -127,27 +157,27 @@ func plan(ctx context.Context, o Options) (p *planned, err error) {
 		}
 		return l
 	}
-	if now == len(p.want) && len(p.all) > 0 { // 건드린 흔적은 있지만 사본은 모두 보인다. 지금 모습부터 해 본다
+	if now == 0 { // 건드린 흔적은 있지만 사본은 모두 보인다. 지금 모습부터 해 본다
 		p.moments = append([]moment{{at: time.Time{}, why: fmt.Sprintf("누가 저장소를 건드렸습니다(숨긴 것 %d개, 덮은 것 %d개). 사본이 모두 보여 지금의 모습으로 열었습니다", d.Hidden, d.Covered)}}, back(time.Time{})...)
 		return p, nil
 	}
 	o.Say("누가 저장소를 건드렸습니다. 사본이 온전하던 때를 찾습니다")
 	times := slices.Clone(d.Times)
-	for _, m := range marks {
-		times = append(times, m.Add(time.Second)) // 저장소는 초까지만 적는다
+	for _, m := range p.marks {
+		times = append(times, m.At.Add(time.Second)) // 저장소는 초까지만 적는다
 	}
 	slices.SortFunc(times, func(a, b time.Time) int { return b.Compare(a) })
 	times = slices.CompactFunc(times, time.Time.Equal)
-	best, most := -1, now
+	best, least := -1, now
 	try := func(i int) (bool, error) {
-		n, err := p.score(ctx, times[i])
+		n, err := p.lack(ctx, times[i])
 		if fatal(err) {
 			return false, err
 		}
-		if n > most || n == most && best >= 0 && i < best {
-			best, most = i, n
+		if n >= 0 && (least < 0 || n < least || n == least && best >= 0 && i < best) {
+			best, least = i, n
 		}
-		return n == len(p.want) && n >= 0 && len(p.all) > 0, nil
+		return n == 0, nil
 	}
 	bad, good := -1, -1 // 갈수록 성큼성큼 앞으로 가서 온전한 때를 찾은 다음, 그 사이를 반씩 좁힌다
 	for i, step := 0, 1; len(times) > 0 && good < 0; step *= 2 {

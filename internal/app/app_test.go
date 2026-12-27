@@ -41,6 +41,7 @@ type world struct {
 	a             *App
 	dir, src, dst string
 	now           time.Time
+	real          bool // 진짜 시계로 돈다. 엔진과 저장소의 시각과 견주는 시험에 쓴다
 	item          string
 	stop          func()
 }
@@ -81,7 +82,12 @@ func newWorld(t *testing.T) *world {
 
 func (w *world) open() {
 	w.t.Helper()
-	a, err := Open(Options{Dir: w.dir, Engine: os.Getenv("DRC_TEST_KOPIA"), Programs: bin, Now: func() time.Time { return w.now }})
+	a, err := Open(Options{Dir: w.dir, Engine: os.Getenv("DRC_TEST_KOPIA"), Programs: bin, Now: func() time.Time {
+		if w.real {
+			return time.Now()
+		}
+		return w.now
+	}})
 	must(w.t, err)
 	c, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})

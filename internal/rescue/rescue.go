@@ -19,6 +19,7 @@ import (
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/engine"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/manifest"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/paper"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/s3"
 )
 
 type Options struct {
@@ -115,15 +116,21 @@ func Run(ctx context.Context, o Options) (out []Result, err error) {
 			}
 		}
 	}
+	claim := p.claim(time.Time{})
 	for i := range out {
 		r := &out[i]
 		if p.blind != "" {
 			r.Notes = append(r.Notes, p.blind)
 		}
-		if w, ok := p.want[r.Item]; ok && r.OK && w.Snapshot != r.Snapshot && r.taken.Before(w.AsOf) { // 되살린 것끼리 같아도, 더 새 것이 있었으면 다 살린 것이 아니다
-			r.OK, r.Text = false, r.Text+fmt.Sprintf(". 그러나 더 새 사본(%s)이 다른 장소에 있었다고 적혀 있는데 찾지 못했습니다", core.Stamp(w.AsOf))
-		} else if w, ok := p.logs[r.Item]; ok && r.OK && r.AsOf.Before(w.AsOf.Add(-time.Second)) {
-			r.OK, r.Text = false, r.Text+fmt.Sprintf(". 그러나 %s까지의 변경 기록이 다른 장소에 있었다고 적혀 있는데 찾지 못했습니다", core.Stamp(w.AsOf))
+		if p.flood && r.OK {
+			r.OK, r.Text = false, r.Text+". 그러나 "+s3.ErrFlood.Error()+". 더 새 자료가 있었는지 알 수 없습니다"
+		}
+		got := r.AsOf
+		if r.Kind == "folder" && r.taken.After(got) {
+			got = r.taken
+		}
+		if t := claim[r.Item]; r.OK && got.Before(t.Add(-slack)) { // 되살린 것끼리 같아도, 더 새 것이 있었으면 다 살린 것이 아니다
+			r.OK, r.Text = false, r.Text+fmt.Sprintf(". 그러나 %s까지의 더 새 자료가 다른 장소에 있었다고 적혀 있는데 찾지 못했습니다", core.Stamp(t))
 		}
 	}
 	return out, nil

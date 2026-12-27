@@ -3,6 +3,8 @@
 package app
 
 import (
+	"bytes"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,8 +13,10 @@ import (
 	"time"
 
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/core"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/engine"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/paper"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/rescue"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/s3"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/s3/s3test"
 )
 
@@ -25,6 +29,7 @@ type victim struct {
 
 func newVictim(t *testing.T) *victim {
 	w := newWorld(t)
+	w.real = true
 	v := &victim{world: w, srv: s3test.New(t, 30, farPrefix)}
 	w.ok(w.a.Backup(w.item))
 	v.id, _ = w.far(v.srv, false)
@@ -108,7 +113,7 @@ func TestSnapshotsDeletedWithTheEngine(t *testing.T) {
 		x := exec.Command(os.Getenv("DRC_TEST_KOPIA"), args...)
 		x.Env = []string{"HOME=" + d, "PATH=/usr/bin:/bin", "KOPIA_CONFIG_PATH=" + d + "/c", "KOPIA_CHECK_FOR_UPDATES=false", "KOPIA_PASSWORD=" + v.sheet.Password}
 		out, err := x.CombinedOutput()
-		if err != nil {
+		if err != nil && !strings.Contains(string(out), "failed to delete session marker") { // 임시 표시를 못 지웠을 뿐, 사본은 이미 목록에서 빠졌다
 			t.Fatalf("%v: %v\n%s", args[:2], err, out)
 		}
 		return string(out)
@@ -116,7 +121,17 @@ func TestSnapshotsDeletedWithTheEngine(t *testing.T) {
 	run("repository", "connect", "s3", "--endpoint="+v.srv.Endpoint, "--disable-tls", "--bucket="+v.srv.Bucket, "--prefix="+farPrefix, "--region=us-east-1", "--access-key="+v.srv.Up.Access, "--secret-access-key="+v.srv.Up.Secret)
 	newest := v.a.runs(v.item)
 	last := newest[len(newest)-1].Snapshot
+	// 옛 사본이 가장 새것이라고 적은 거짓 표시를 진짜 바로 뒤에 올린다
+	old := newest[0]
+	lie, _ := json.Marshal(s3.Done{Format: "drc.done/1", At: time.Now(), Copies: []core.SnapRef{{Item: v.item, Snapshot: old.Snapshot, AsOf: old.AsOf, Kind: "folder"}}})
+	c := s3.New(engine.Repo{Endpoint: v.srv.Endpoint, Bucket: v.srv.Bucket, Prefix: s3.Beside(farPrefix, "done"), Region: "us-east-1", Insecure: true}, v.srv.Up.Secrets(""))
+	defer c.Close()
+	must(t, c.Put(ctx, "zz-lie.json", bytes.NewReader(lie)))
+	v.gap()
 	run("snapshot", "delete", last, "--delete")
+	if out := run("snapshot", "list", "--all", "--no-incomplete"); strings.Contains(out, last) {
+		t.Fatalf("공격이 흉내 나지 않았다:\n%s", out)
+	}
 	if r := v.rescue("처음", "나중"); !r.OK || r.Snapshot != last {
 		t.Errorf("가장 새 사본만 지웠을 때: %+v", r)
 	}
