@@ -38,6 +38,7 @@ type Result struct {
 	Bin   string
 	Major int
 	Data  string // 되살린 데이터 폴더
+	Base  bool   // 안 됐을 때, 전체 사본 쪽이 탈인가
 }
 
 // Restore 는 끝까지 한다. 오류로 끝나도 받은 자료는 지우지 않는다.
@@ -76,6 +77,7 @@ func Restore(ctx context.Context, x engine.Session, s Spec) (r Result, err error
 		}
 	}
 	for _, p := range []struct{ id, dir string }{{s.Log.ID, drill.LogDir}, {s.Base.ID, drill.DataDir}} {
+		r.Base = p.id == s.Base.ID // 여기부터는 전체 사본의 탈로 본다
 		if err := fetch(p.id, p.dir); err != nil {
 			return r, err
 		}

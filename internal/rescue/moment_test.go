@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/core"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/dbrescue"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/drill"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/engine"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/manifest"
@@ -24,6 +26,7 @@ type event struct {
 	at        time.Time
 	add       []engine.Snapshot
 	del, harm []string // 목록에서 지운 것, 조각을 못 찾게 한 것
+	heal, rot []string // 모자라던 조각이 마저 올라온 것, 조각은 있는데 내용이 덮인 것
 }
 
 type past struct {
@@ -46,6 +49,7 @@ type session struct {
 	p    *past
 	all  []engine.Snapshot
 	harm map[string]bool
+	rot  map[string]bool
 }
 
 func (p *past) Info(context.Context) (engine.Info, error)                 { return engine.Info{}, nil }
@@ -56,7 +60,7 @@ func (p *past) Open(_ context.Context, _ engine.Repo, _ engine.Secrets, o engine
 			return nil, err
 		}
 	}
-	s := &session{p: p, harm: map[string]bool{}}
+	s := &session{p: p, harm: map[string]bool{}, rot: map[string]bool{}}
 	for _, e := range p.events {
 		if !o.At.IsZero() && e.at.After(o.At) {
 			continue
@@ -67,6 +71,12 @@ func (p *past) Open(_ context.Context, _ engine.Repo, _ engine.Secrets, o engine
 		}
 		for _, id := range e.harm {
 			s.harm[id] = true
+		}
+		for _, id := range e.heal {
+			delete(s.harm, id)
+		}
+		for _, id := range e.rot {
+			s.rot[id] = true
 		}
 	}
 	return s, nil
@@ -94,7 +104,7 @@ func (s *session) Restore(ctx context.Context, id, _ string, d engine.EmptyDir, 
 			return
 		}
 	}
-	if s.harm[id] {
+	if s.harm[id] || s.rot[id] {
 		return st, engine.ErrCorrupt
 	}
 	if s.p.fail != nil {
@@ -170,6 +180,7 @@ func (p *past) run() []Result {
 		l = append(l, m.At)
 	}
 	l = append(l, p.d.Times...)
+	l = append(l, p.d.Indexed...)
 	slices.SortFunc(l, func(a, b time.Time) int { return b.Compare(a) })
 	q.times = append(q.times, slices.CompactFunc(l, time.Time.Equal)...)
 	into, err := engine.NewEmptyDir(filepath.Join(p.TempDir(), "새"))
@@ -184,7 +195,7 @@ func (p *past) run() []Result {
 	if err != nil && p.ctx.Err() == nil {
 		p.Fatal(err)
 	}
-	if len(p.events) > 20 {
+	if len(p.events) > 20 && !strings.Contains(p.Name(), "Random") {
 		p.Logf("때 %d개: 모습 %d번, 조각 확인 %d번, 되살리기 %d번, %s", len(q.times), len(q.views), len(q.fine), len(p.restores), time.Since(t0).Round(time.Millisecond))
 	}
 	for _, r := range out {
@@ -376,20 +387,23 @@ func TestVerifiedCopyIsNeverDropped(t *testing.T) {
 			p.d.Covered, p.d.Before, p.d.Times = 1, day(1.5), []time.Time{day(1.5)} // 엉뚱한 옛 흔적
 			n := 0
 			p.fail = func(p *past, id string) error {
-				if strings.HasSuffix(id, "-truth") || id == a+"@1" {
-					return nil
-				}
-				switch n++; n {
-				case 1:
+				switch id {
+				case a + "@5", a + "@4":
 					return engine.ErrCorrupt
-				case 2:
-					return engine.ErrFull
+				case a + "@2":
+					if n++; n == 1 {
+						return engine.ErrFull
+					}
+					return second
 				}
-				return second
+				return nil
 			}
 			r := p.run()
 			if len(r) != 1 || r[0].OK || r[0].Snapshot != a+"@1" || r[0].Path == "" {
 				t.Fatalf("%+v\n%v", r, p.restores)
+			}
+			if n == 0 {
+				t.Error("더 새것을 해 보지 않았다")
 			}
 			if _, err := os.Stat(filepath.Join(r[0].Path, "자료")); err != nil {
 				t.Errorf("견줘서 맞은 자료가 사라졌다: %v", err)
@@ -661,5 +675,188 @@ func TestUnseenPastIsDoubt(t *testing.T) {
 	s = q()
 	if _, err := s.choose(t.Context()); err != nil || !s.blind[b] {
 		t.Errorf("%v %v", s.blind, err)
+	}
+}
+
+// 처음 보인 때에는 조각이 모자라다가 조금 뒤에 다 올라온 사본도, 다 모인 때에서 되살린다.
+func TestCopyThatWasNotCompleteAtFirst(t *testing.T) {
+	for _, gap := range []float64{0.0001, 0.8} {
+		p := &past{T: t}
+		p.backup(a, 1)
+		id := p.backup(a, 2)
+		p.events[1].harm = []string{id}
+		p.events = append(p.events, event{at: day(2 + gap).Add(2 * time.Minute), heal: []string{id}})
+		p.junk(day(3), 300)
+		p.events = append(p.events, event{at: day(4), harm: []string{id}})
+		if r := p.run(); len(r) != 1 || !r[0].OK || r[0].Snapshot != id {
+			t.Errorf("%v: %+v", gap, r)
+		}
+	}
+}
+
+// 저장소가 열리지 않게 된 뒤에도 사무실이 계속 올렸으면, 열리는 마지막 모습이 맞더라도 다 살렸다고 하지 않는다.
+func TestUploadsAfterTheStoreBroke(t *testing.T) {
+	for _, after := range []bool{true, false} {
+		p := &past{T: t}
+		for n := 1; n <= 40; n++ {
+			if p.backup(a, n); n > 20 && !after {
+				p.events, p.marks = p.events[:20], p.marks[:20]
+			}
+		}
+		p.marks = p.marks[:20]
+		for _, e := range p.events {
+			p.d.Indexed = append(p.d.Indexed, e.at)
+		}
+		slices.Reverse(p.d.Indexed)
+		p.events = append(p.events, event{at: day(20.5)})
+		p.cut = func(at time.Time) error {
+			if at.IsZero() || !at.Before(day(20.5)) {
+				return engine.ErrCorrupt
+			}
+			return nil
+		}
+		if r := p.run(); len(r) != 1 || r[0].OK == after || r[0].Snapshot != a+"@20" {
+			t.Errorf("그 뒤에 올린 것 %v: %+v", after, r)
+		}
+	}
+}
+
+// 암호까지 훔친 사람이 새 사본을 지우고 쓰레기를 올려도, 지우기 앞의 모습에서 가장 새것을 찾는다.
+func TestDeletedAndReplacedWithJunk(t *testing.T) {
+	p := &past{T: t}
+	var gone []string
+	for n := 1; n <= 30; n++ {
+		if id := p.backup(a, n); n > 2 {
+			gone = append(gone, id)
+		}
+	}
+	p.events = append(p.events, event{at: day(30.5), del: gone})
+	p.events = append(p.events, event{at: day(31), rot: []string{p.backup(a, 31)}})
+	if r := p.run(); len(r) != 1 || r[0].OK || r[0].Snapshot != a+"@30" {
+		t.Errorf("%+v\n%v", r, p.restores)
+	}
+}
+
+// 무작위로 망가뜨리고, 모든 모습을 하나하나 다 열어 본 답과 견준다. 폴더와 DB를 섞는다.
+func TestRandomDamage(t *testing.T) {
+	old := restoreDB
+	defer func() { restoreDB = old }()
+	restoreDB = func(ctx context.Context, x engine.Session, s dbrescue.Spec) (r dbrescue.Result, err error) {
+		for _, id := range []string{s.Log.ID, s.Base.ID} {
+			r.Base = id == s.Base.ID
+			d, e := engine.NewEmptyDir(filepath.Join(s.Into.Path(), id))
+			if e != nil {
+				return r, e
+			}
+			if _, err = x.Restore(ctx, id, "", d, nil); err != nil {
+				return
+			}
+		}
+		_ = os.WriteFile(filepath.Join(s.Into.Path(), "자료"), nil, 0o600)
+		r.AsOf = s.Log.DBAt()
+		r.DB = core.DBCompare{Mark: "exact", MarksTried: 1, MarksGot: 1, Reached: true, Tables: 1, ContentEqual: 1, SchemaEqual: true, IndexCheck: "ok", MarkAt: r.AsOf}
+		return
+	}
+	n := 200
+	if testing.Short() {
+		n = 60
+	}
+	behind := 0
+	for seed := range n {
+		r := rand.New(rand.NewPCG(uint64(seed), 1))
+		p := &past{T: t}
+		isDB, days := r.IntN(2) == 1, 5+r.IntN(25)
+		item := a
+		var ids, bases []string
+		if isDB {
+			item = b
+			k := 0
+			for w := 0; w*7 < days; w++ {
+				for h := 0; h < 7*24 && w*24*7+h < days*24; h++ {
+					k++
+					at := day(float64(w*7) + float64(h)/24)
+					tags := func(kind string) map[string]string {
+						return map[string]string{"item": b, "kind": kind, "system": "s", "line": "l", "from": fmt.Sprintf("%024X", w*1000), "end": fmt.Sprintf("%016X", k), "at": fmt.Sprint(at.UnixMilli())}
+					}
+					e := event{at: at.Add(time.Minute), add: []engine.Snapshot{{ID: fmt.Sprint("log", k), Start: at, Tags: tags("log")}}}
+					ids = append(ids, fmt.Sprint("log", k))
+					if h == 0 {
+						id := fmt.Sprint("base", w)
+						bases = append(bases, id)
+						e.add = append(e.add, engine.Snapshot{ID: id, Start: at, Tags: tags("base")}, engine.Snapshot{ID: id + "-truth", Start: at, Tags: map[string]string{"for": id}})
+						p.marks = append(p.marks, s3.Mark{At: at.Add(2 * time.Minute), Copies: []core.SnapRef{{Item: b, Snapshot: id, AsOf: at, Kind: "base"}}})
+					} else {
+						e.del = []string{fmt.Sprint("log", k-1)}
+					}
+					p.events = append(p.events, e)
+				}
+			}
+		} else {
+			for k := 1; k <= days; k++ {
+				ids = append(ids, p.backup(a, k))
+			}
+			bases = ids
+		}
+		end := float64(days) + 1
+		what := r.IntN(6)
+		when := day(1 + r.Float64()*(end-1))
+		switch what {
+		case 1: // 가짜 색인
+			p.events = append(p.events, event{at: when, harm: slices.Clone(bases)})
+		case 2: // 덮기. 흔적이 남는다
+			p.events = append(p.events, event{at: when, rot: slices.Clone(bases)})
+			p.d.Covered, p.d.Times = 9, []time.Time{when.Add(-time.Millisecond)}
+			if r.IntN(2) == 1 { // 일찍 덮어 둔 쓸모없는 이름
+				p.d.Times = append(p.d.Times, day(0.5+r.Float64()*0.4))
+			}
+			p.d.Before = p.d.Times[len(p.d.Times)-1]
+		case 3: // 엔진으로 뒤의 것을 지움
+			p.events = append(p.events, event{at: day(end), del: slices.Clone(ids[r.IntN(len(ids)):])})
+		case 4: // 뒤의 몇 개는 처음부터 못 쓴다
+			p.events = append(p.events, event{at: began, rot: slices.Clone(ids[len(ids)-min(len(ids)-1, r.IntN(9)):])})
+		case 5: // 지우고 덮기
+			p.events = append(p.events, event{at: when, del: slices.Clone(ids[r.IntN(len(ids)):])}, event{at: day(end), harm: slices.Clone(bases[len(bases)/2:])})
+		}
+		p.junk(day(end+0.1), r.IntN(200))
+		got := p.run()
+
+		// 답: 모든 모습에서, 되살아나는 것 가운데 가장 새것
+		q := &search{o: Options{Engine: p}, views: map[int64]*view{}, limit: 1 << 30}
+		var best, shown time.Time
+		for _, e := range append([]event{{}}, p.events...) {
+			v := q.view(t.Context(), e.at)
+			s, _ := p.Open(t.Context(), engine.Repo{}, engine.Secrets{}, engine.OpenOpts{At: e.at})
+			ok := len(v.use[item]) > 0
+			for _, id := range v.use[item] {
+				ok = ok && !s.(*session).harm[id] && !s.(*session).rot[id]
+			}
+			if ok && v.newest[item].After(best) {
+				best = v.newest[item]
+			}
+			if v.any[item].After(shown) {
+				shown = v.any[item]
+			}
+		}
+		if best.IsZero() {
+			continue
+		}
+		g := got[0]
+		switch {
+		case !g.same:
+			t.Errorf("씨 %d (DB %v, 망가뜨린 법 %d): 되살릴 수 있는데 못 했다. %s", seed, isDB, what, g.Text)
+		case g.OK && g.seen.Before(shown.Add(-slack)):
+			t.Errorf("씨 %d (DB %v, 망가뜨린 법 %d): %v까지 있었는데 %v를 다 살렸다고 한다", seed, isDB, what, shown, g.seen)
+		case g.seen.Before(best.Add(-slack)):
+			behind++
+			t.Logf("씨 %d (DB %v, 망가뜨린 법 %d): %v 뒤진 것을 골랐다. 되살리기 %d번", seed, isDB, what, best.Sub(g.seen).Round(time.Minute), len(p.restores))
+		case what == 0 && !g.OK:
+			t.Errorf("씨 %d: 멀쩡한데 %s", seed, g.Text)
+		}
+		if _, err := os.Stat(g.Path); g.same && err != nil {
+			t.Errorf("씨 %d: 살렸다는 폴더가 없다", seed)
+		}
+	}
+	if behind > n/50 {
+		t.Errorf("%d번 가운데 %d번은 가장 새것이 아니었다", n, behind)
 	}
 }

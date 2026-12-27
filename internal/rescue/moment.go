@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/core"
@@ -21,7 +20,7 @@ import (
 // 그때마다의 모습에서 항목마다 가장 새 자료가 보이는 때를 찾고, 되살아나지 않으면 되살아나는 때까지 앞으로 간다.
 // 때가 아무리 많아도 갈수록 성큼성큼 가고 그 사이를 반씩 좁히므로, 쓰레기를 많이 올려 끌려다니게 할 수 없다.
 //
-// 사본 하나를 여러 때에서 열 수 있으면 **그 사본이 올라온 바로 뒤**의 모습을 쓴다. 덮거나 숨기는 일은 그 뒤에 일어나므로 그때가 가장 성하다.
+// 되살아나지 않으면 앞의 모습에서 다시 찾는다(walk.go).
 
 // view 는 저장소를 그때로 열어 본 것이다.
 type view struct {
@@ -39,22 +38,23 @@ type search struct {
 	times []time.Time // 저장소의 모습이 바뀐 때. 새것부터. 맨 앞(빈 시각)은 지금이다
 	doubt string      // 건드린 흔적이나 완료 표시를 다 보지 못했으면 그 까닭
 
-	views map[int64]*view
-	limit int
-	down  error           // 줄이 끊겨 더 볼 수 없다
-	fine  map[int]bool    // 그 자리에서 조각이 빠짐없이 있는지 본 결과. 자리의 두 배, 자료만 본 것은 거기에 하나를 더한다
-	blind map[string]bool // 보려던 때를 다 못 본 항목. 더 새것이 없었다고 말할 수 없다
-	x     engine.Session
-	all   []engine.Snapshot
-	when  time.Time
+	views  map[int64]*view
+	limit  int
+	down   error           // 줄이 끊겨 더 볼 수 없다
+	fine   map[int]bool    // 그 자리에서 조각이 빠짐없이 있는지 본 결과. 자리의 두 배, 자료만 본 것은 거기에 하나를 더한다
+	seenAt []int           // 고를 때 들춰 본 자리들
+	blind  map[string]bool // 보려던 때를 다 못 본 항목. 더 새것이 없었다고 말할 수 없다
+	x      engine.Session
+	all    []engine.Snapshot
+	when   time.Time
 }
 
 const (
 	slack     = 2 * time.Second
-	maxViews  = 120 // 고를 때 열어 보는 횟수의 한도. 항목마다 20번을 더한다
+	maxViews  = 120 // 고를 때 열어 보는 횟수의 한도. 항목마다 40번을 더한다
 	mostViews = 600
 	moreViews = 150 // 되살아나지 않은 항목마다 더 열어 볼 수 있는 횟수
-	maxFine   = 60  // 조각이 다 있는지 보는 횟수의 한도
+	maxFine   = 120 // 조각이 다 있는지 보는 횟수의 한도
 	maxTries  = 16  // 한 항목을 되살려 보는 횟수의 한도
 )
 
@@ -276,7 +276,7 @@ func (p *search) choose(ctx context.Context) (pick map[string]int, err error) {
 	for id := range now.newest {
 		pick[id] = 0
 	}
-	p.limit = min(maxViews+20*len(now.newest), mostViews)
+	p.limit = min(maxViews+40*len(now.newest), mostViews)
 	if len(p.times) == 1 {
 		return pick, nil
 	}
@@ -299,14 +299,23 @@ func (p *search) choose(ctx context.Context) (pick map[string]int, err error) {
 				break
 			}
 		}
+		for i, step := p.index(t), 1; i > 0; i, step = i-step, step+max(step/2, 1) { // 지운 것이 올라온 지 얼마 안 된 것이면 시각으로는 지나친다
+			look = append(look, i)
+		}
 	}
 	slices.Sort(look)
 	look = slices.Compact(look)
 	defer func() {
+		p.seenAt = look
 		for id := range pick {
 			for _, i := range look {
 				e := p.view(ctx, p.times[i]).err
-				if e != nil && !errors.Is(e, engine.ErrNoRepo) && (i > pick[id] || p.down != nil || errors.Is(e, errEnough)) {
+				if e == nil || errors.Is(e, engine.ErrNoRepo) {
+					continue
+				}
+				// 열리지 않는 새 모습이 있고 그사이에 색인이 더 올라왔으면, 거기에 무엇이 있었는지 모른다. 덮이기만 한 것이면 올라온 색인이 없다
+				later := i < pick[id] && len(p.d.Indexed) > 0 && p.d.Indexed[0].After(p.times[pick[id]])
+				if i > pick[id] || later || p.down != nil || errors.Is(e, errEnough) {
 					p.blind[id] = true
 				}
 			}
@@ -373,7 +382,7 @@ func (p *search) why(i int) string {
 	if !p.o.Before.IsZero() {
 		return fmt.Sprintf("저장소를 %s의 모습으로 열었습니다", core.Stamp(at))
 	}
-	what := "지금의 모습에서는 이 자료가 온전하지 않습니다. 누가 저장소를 건드렸을 수 있습니다"
+	what := "지금의 모습에는 이 자료가 없거나 온전하지 않습니다. 오래되어 정리됐거나 누가 저장소를 건드렸을 수 있습니다"
 	if p.d.Any() {
 		what = fmt.Sprintf("누가 저장소를 건드렸습니다(숨긴 것 %d개, 덮은 것 %d개)", p.d.Hidden, p.d.Covered)
 	}
@@ -402,6 +411,10 @@ func (p *search) whole(ctx context.Context, id string, i int, data bool) bool {
 		if err == nil {
 			err = x.Whole(ctx, need)
 		}
+		if errors.Is(err, engine.ErrFull) || ctx.Err() != nil { // 여기의 탈이다
+			p.down = err
+			return false
+		}
 		if !errors.Is(err, engine.ErrUnreachable) {
 			p.fine[k] = err == nil
 			return err == nil
@@ -411,138 +424,4 @@ func (p *search) whole(ctx context.Context, id string, i int, data bool) bool {
 			return false
 		}
 	}
-}
-
-type tried int
-
-const (
-	broken tried = iota // 그 모습이 다쳤다
-	back                // 되살아났다
-	stuck               // 여기의 탈이다(디스크가 찼다, PostgreSQL이 없다). 더 앞으로 가도 소용없다
-)
-
-// retry 는 from에서 되살아나지 않은 항목을 되살아나는 때까지 앞으로 가며 다시 해 본다. 다 해 보지 못했으면 까닭을 준다.
-// have는 견주지는 못했어도 다 받은 것을 이미 갖고 있는가다.
-func (p *search) retry(ctx context.Context, id string, from int, have func() bool, restore func(i int) tried) (short string) {
-	clear(p.fine)
-	p.limit, p.down = len(p.views)+moreViews, nil
-	key := func(i int) string { return strings.Join(p.view(ctx, p.times[i]).use[id], " ") }
-	seen := func(i int) time.Time { return p.view(ctx, p.times[i]).newest[id] }
-	stop := false // 여기의 탈이다
-	over := func() bool { return stop || ctx.Err() != nil || p.down != nil }
-
-	// end는 이 항목이 보이는 가장 오래된 자리다
-	end := -1
-	for l, k := strides(from, len(p.times)-1), 0; k < len(l); k++ {
-		if key(l[k]) != "" {
-			end = l[k]
-			if k+1 == len(l) {
-				break
-			}
-			for no := l[k+1]; key(l[k+1]) == "" && no-end > 1; {
-				if mid := (no + end) / 2; key(mid) != "" {
-					end = mid
-				} else {
-					no = mid
-				}
-			}
-		}
-	}
-	// oldest는 i에서 쓰는 사본이 아직 가장 새것이던 때 가운데 가장 앞이다. 막 올라온 때다
-	oldest := func(i int) int {
-		k, step := key(i), 1
-		for i+step <= end && key(i+step) == k {
-			i, step = i+step, step*2
-		}
-		for no := min(i+step, end+1); no-i > 1; {
-			if mid := (no + i) / 2; key(mid) == k {
-				i = mid
-			} else {
-				no = mid
-			}
-		}
-		return i
-	}
-	tries, done, fails, loose := 0, map[string]bool{}, map[string]int{}, -1
-	if u := p.view(ctx, p.times[from]).use[id]; len(u) > 0 {
-		fails[u[0]] = 1
-	}
-	try := func(i int) bool {
-		k := key(i)
-		if over() || k == "" || done[k] {
-			return false
-		}
-		done[k] = true
-		main := p.view(ctx, p.times[i]).use[id][0]
-		if i == from || fails[main] >= 3 { // DB는 변경 기록만 다른 때가 수없이 많다. 전체 사본이 못 쓰는 것이면 더 받아 볼 까닭이 없다
-			return false
-		}
-		if !p.whole(ctx, id, i, false) {
-			if (loose < 0 || i < loose) && p.whole(ctx, id, i, true) {
-				loose = i
-			}
-			return false
-		}
-		if tries >= maxTries {
-			return false
-		}
-		tries++
-		got := restore(i)
-		stop = got == stuck
-		fails[main]++
-		return got == back
-	}
-
-	good, bad := -1, from                                                                          // bad는 해 보고 안 된 자리 가운데 good에 가장 가까운 것이다
-	for _, t := range slices.Concat([]time.Time{p.d.Before}, p.d.Times[:min(len(p.d.Times), 2)]) { // 덮은 흔적이 있으면 그 바로 앞이 가장 그럴듯하다. 거짓 흔적일 수도 있으니 안 되면 없던 일로 한다
-		if i := p.index(t); good < 0 && !t.IsZero() && i > from && i <= end {
-			if j := oldest(i); try(j) {
-				good = j
-			}
-		}
-	}
-	for _, linear := range []bool{false, true} { // 새것부터 하나씩 넷을 해 보고, 그래도 안 되면 갈수록 성큼 앞으로 간다. 끝까지 안 되면 건너뛴 것도 하나씩 해 본다
-		for n, i := 0, from; good < 0 && i <= end && !over() && tries < maxTries; n++ {
-			j := oldest(i)
-			if try(j) {
-				good = j
-				break
-			}
-			bad = j
-			if i = j + 1; n >= 4 && !linear {
-				at := p.times[j]
-				if at.IsZero() {
-					at = time.Now()
-				}
-				if i = max(i, min(p.index(at.Add(-6*time.Hour<<min(n-4, 16))), end)); j == end {
-					break
-				}
-			}
-			if len(p.views) >= p.limit {
-				break
-			}
-		}
-	}
-	for good-bad > 1 && !over() && tries < maxTries && seen(bad+1).After(seen(good).Add(slack)) { // 되살린 것보다 더 새 자료가 보이는 때가 남아 있으면 그것도 해 본다
-		mid := (good + bad) / 2
-		if !seen(mid).After(seen(good).Add(slack)) {
-			good = mid // 자료는 같다. 자리만 옮긴다
-			continue
-		}
-		if j := min(oldest(mid), good-1); try(j) {
-			good = mid
-		} else {
-			bad = j
-		}
-	}
-	if good < 0 && loose >= 0 && !have() && !over() { // 견줄 기록표까지 온전한 것이 없다. 자료만이라도 다 있는 것을 받는다
-		_ = restore(loose)
-	}
-	switch {
-	case p.down != nil:
-		return "저장소에 닿지 않아 앞선 모습을 다 찾아보지 못했습니다. 연결을 확인하고 다시 해 보세요"
-	case len(p.views) >= p.limit || tries >= maxTries || len(p.fine) >= maxFine:
-		return "앞선 모습이 너무 많아 다 해 보지 못했습니다. 멀쩡하던 때를 알면 --before로 적어 보세요"
-	}
-	return ""
 }

@@ -76,7 +76,7 @@ var problemWords = map[string]string{
 	"full":            "저장소가 가득 참",
 	"corrupt":         "보관한 자료가 깨짐",
 	"no_repo":         "저장소를 찾지 못함",
-	"conflict":        "다른 장소에 있는 것이 다른 저장소의 사본임. 보관하는 곳을 옮겼다면 다른 장소의 앞이름(prefix)을 새것으로 다시 정해야 함",
+	"conflict":        "다른 장소의 조각과 서로 다름. 보관하는 곳을 옮겼다면 다른 장소의 앞이름(prefix)을 새것으로 다시 정하고, 옮긴 적이 없다면 누가 다른 장소를 건드린 것일 수 있음",
 	"mismatch":        "원본과 내용이 다름",
 	"did_not_start":   "DB가 켜지지 않음",
 	"db_unreachable":  "DB에 연결하지 못함",
