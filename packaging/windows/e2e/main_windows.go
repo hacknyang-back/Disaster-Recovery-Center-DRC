@@ -30,6 +30,7 @@ import (
 
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/app"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/core"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/platform/windows"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/packaging/windows/answer"
 )
 
