@@ -1,6 +1,7 @@
 package app
 
 import (
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -201,5 +202,53 @@ func TestUnreadableIsNotCarriedOver(t *testing.T) {
 	must(t, openAgain(p))
 	if r = w.backup(); r.Result != core.ResOK {
 		t.Errorf("다시 읽을 수 있으면 모두 담아야 한다: %+v", r.Problems)
+	}
+}
+
+// 못 읽은 것이 많아도 나머지는 담긴다. 엔진에 뺄 것을 한 명령줄로 넘기면 Windows의 한도(32,767자)를 넘어 백업이 통째로 실패한다.
+func TestManyUnreadable(t *testing.T) {
+	w := winWorld(t)
+	long := strings.Repeat("긴이름", 20)
+	want := map[string]bool{}
+	for i := range 700 {
+		p := filepath.Join(w.src, "여럿", fmt.Sprintf("%s %d.txt", long, i))
+		put(t, filepath.Dir(p), map[string]string{filepath.Base(p): fmt.Sprint("내용 ", i)})
+		if want[filepath.Base(p)] = i%7 == 0; !want[filepath.Base(p)] {
+			must(t, sheet.Deny(p))
+		}
+	}
+	r := w.backup()
+	if r.Result != core.ResPartial || len(r.Problems) != 1 || r.Problems[0].Count != 600 {
+		t.Fatalf("못 읽은 600개를 말해야 한다: %s %+v", r.Result, r.Problems)
+	}
+	j := w.wait(w.a.Restore(w.item, "", r.Snapshot, "여럿", t.TempDir()))
+	x, _ := j.Result.(Restored)
+	if j.Error != "" {
+		t.Fatalf("되살리기: %s %s", j.Error, j.Detail)
+	}
+	got := 0
+	must(t, filepath.WalkDir(x.Path, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			if got++; !want[d.Name()] {
+				t.Errorf("못 읽었다고 한 것이 들어 있다: %s", d.Name())
+			}
+		}
+		return err
+	}))
+	if got != 100 {
+		t.Errorf("읽을 수 있던 100개가 있어야 한다: %d", got)
+	}
+}
+
+// "꼭 있어야 하는 것"으로 정션 너머를 물어볼 수 없다. 시스템의 힘으로 본 답이 화면에 나오면, 남의 폴더에 무엇이 있는지 알게 된다.
+func TestMustDoesNotLookThroughJunctions(t *testing.T) {
+	d := windows.Final(t.TempDir())
+	src, other := filepath.Join(d, "문서"), filepath.Join(d, "남의 것")
+	put(t, src, map[string]string{"안/있다.txt": "1", "빔.txt": ""})
+	put(t, other, map[string]string{"비밀.txt": "1"})
+	junction(t, filepath.Join(src, "문"), other)
+	got := missing(src, []string{"안", "안/있다.txt", "빔.txt", "없다.txt", "문", "문/비밀.txt", "../남의 것/비밀.txt"})
+	if want := []string{"빔.txt", "없다.txt", "문", "문/비밀.txt", "../남의 것/비밀.txt"}; !slices.Equal(got, want) {
+		t.Errorf("나온 것 %q\n정답   %q", got, want)
 	}
 }

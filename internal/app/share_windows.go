@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/engine"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/engine/kopia"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/platform/windows"
 )
 
@@ -16,17 +17,23 @@ import (
 type overShare struct {
 	engine.Engine
 	work string
+	join func(string) error // 공유 폴더면 맡긴 계정으로 먼저 잇는다. PC를 켠 뒤 처음 하는 일이 "목록 보기"일 수도 있다
 }
 
 func (e overShare) Open(ctx context.Context, r engine.Repo, s engine.Secrets, o engine.OpenOpts) (engine.Session, error) {
-	x, err := e.Engine.Open(ctx, r, s, o)
-	if err != nil || windows.ShareOf(r.Path) == "" {
-		return x, err
+	if !r.S3() {
+		if err := e.join(r.Path); err != nil {
+			return nil, err
+		}
 	}
-	return shareSession{x, e, r, s, o}, nil
+	x, err := e.Engine.Open(ctx, r, s, o)
+	if err != nil {
+		return nil, err
+	}
+	return winSession{x, e, r, s, o}, nil
 }
 
-type shareSession struct {
+type winSession struct {
 	engine.Session
 	e overShare
 	r engine.Repo
@@ -34,7 +41,14 @@ type shareSession struct {
 	o engine.OpenOpts
 }
 
-func (x shareSession) Restore(ctx context.Context, id, sub string, into engine.EmptyDir, p engine.Progress) (engine.RestoreStats, error) {
+func (x winSession) Backup(ctx context.Context, b engine.BackupSpec, p engine.Progress) (engine.Snapshot, error) {
+	return kopia.LongBackup(ctx, x.Session, b, p)
+}
+
+func (x winSession) Restore(ctx context.Context, id, sub string, into engine.EmptyDir, p engine.Progress) (engine.RestoreStats, error) {
+	if x.r.S3() || windows.ShareOf(x.r.Path) == "" {
+		return x.Session.Restore(ctx, id, sub, into, p)
+	}
 	tmp, err := os.MkdirTemp(x.e.work, "copy-")
 	if err != nil {
 		return engine.RestoreStats{}, err
@@ -53,11 +67,11 @@ func (x shareSession) Restore(ctx context.Context, id, sub string, into engine.E
 	return y.Restore(ctx, id, sub, into, p)
 }
 
-// openWindows 는 공통의 Open에 공유 폴더에서 되살리는 길을 더한 것이다.
+// openWindows 는 공통의 Open에, 공유 폴더에서 되살리는 길과 뺄 것이 많은 백업을 더한 것이다.
 func openWindows(o Options) (*App, error) {
 	a, err := Open(o)
 	if err == nil {
-		a.eng = overShare{a.eng, a.path("work")}
+		a.eng = overShare{a.eng, a.path("work"), a.joinShare}
 	}
 	return a, err
 }

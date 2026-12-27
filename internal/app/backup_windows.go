@@ -246,7 +246,7 @@ func (a *App) backupWindows(ctx context.Context, j *Job, it core.Item, s core.St
 	if stop, err := manifest.WatchChangeTime(from); err == nil {
 		defer stop()
 	}
-	missing := manifest.Missing(from, it.Scope.Must)
+	lack := missing(from, it.Scope.Must)
 
 	a.step(j, "원본을 읽어 기록표를 만듭니다")
 	h := a.plat.Describe()
@@ -278,7 +278,7 @@ func (a *App) backupWindows(ctx context.Context, j *Job, it core.Item, s core.St
 	trueSizes(t, from, root)
 	setAside(t) // 그사이 새로 생긴 것 가운데에도 있을 수 있다
 	r.Snapshot, r.Files, r.Bytes, r.Changed = snap.ID, t.Files(), t.Head.Bytes, notes.Changed
-	r.Problems = t.Problems(notes, missing)
+	r.Problems = t.Problems(notes, lack)
 	if snap.Failed > 0 && !slices.ContainsFunc(r.Problems, func(p core.Problem) bool { return p.Code == core.ProbUnreadable }) {
 		r.Problems = append(r.Problems, core.Problem{Code: core.ProbUnreadable, Count: int(snap.Failed)})
 	}

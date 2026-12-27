@@ -175,23 +175,16 @@ func elevated(o options) error {
 		}
 		return nil
 	}
-	if o.owner == "" { // 관리자가 주인을 말하지 않고 다시 설치하면 전의 주인을 그대로 둔다
-		if data, err := win.KnownFolderPath(win.FOLDERID_ProgramData, 0); err == nil {
-			o.owner = windows.Owner(filepath.Join(data, "Noah"))
-		}
+	u, err := tok.GetTokenUser()
+	if err != nil {
+		return err
 	}
-	if o.owner == "" {
-		u, err := tok.GetTokenUser()
-		if err != nil {
-			return err
-		}
-		o.owner = u.User.Sid.String()
-	}
-	if err := install(dir, o.owner); err != nil {
+	name, err := install(dir, o.owner, u.User.Sid.String())
+	if err != nil {
 		return err
 	}
 	if !o.quiet {
-		show(win.MB_ICONINFORMATION, "노아를 설치했습니다.\n\n시작 메뉴의 \"노아\"로 화면을 엽니다. 폴더와 보관할 곳을 고르고, 복구 종이를 꼭 인쇄하세요.")
+		show(win.MB_ICONINFORMATION, "노아를 설치했습니다. 화면에 들어갈 수 있는 사람(노아의 주인)은 "+name+"입니다.\n\n시작 메뉴의 \"노아\"로 화면을 엽니다. 폴더와 보관할 곳을 고르고, 복구 종이를 꼭 인쇄하세요.")
 	}
 	return nil
 }
@@ -224,44 +217,53 @@ func payload() (*zip.Reader, error) {
 	return zip.NewReader(bytes.NewReader(b), n)
 }
 
-func install(dir, owner string) (err error) {
+// install 은 설치하고 주인의 이름을 준다. owner가 비었으면 전의 주인을, 그것도 없으면 me를 주인으로 한다.
+func install(dir, owner, me string) (name string, err error) {
 	if runtime.GOARCH != "amd64" {
-		return errors.New("64비트 인텔/AMD Windows용입니다")
+		return "", errors.New("64비트 인텔/AMD Windows용입니다")
 	}
 	if v := win.RtlGetVersion(); v.MajorVersion < 10 || v.BuildNumber < 17763 {
-		return fmt.Errorf("Windows 10 1809(빌드 17763)나 그 뒤여야 합니다. 이 PC는 빌드 %d입니다", v.BuildNumber)
-	}
-	who, err := win.StringToSid(owner)
-	if err != nil {
-		return fmt.Errorf("주인의 SID를 읽지 못했습니다: %w", err)
-	}
-	if _, _, kind, err := who.LookupAccount(""); err != nil || kind != win.SidTypeUser {
-		return errors.New("주인은 이 PC의 사용자 계정이어야 합니다")
+		return "", fmt.Errorf("Windows 10 1809(빌드 17763)나 그 뒤여야 합니다. 이 PC는 빌드 %d입니다", v.BuildNumber)
 	}
 	if old := installedVersion(); older(version, old) {
-		return fmt.Errorf("더 새 노아(%s)가 이미 있습니다. 옛것(%s)으로 바꾸지 않았습니다. 옛 노아는 새 기록을 읽지 못할 수 있습니다", old, version)
+		return "", fmt.Errorf("더 새 노아(%s)가 이미 있습니다. 옛것(%s)으로 바꾸지 않았습니다. 옛 노아는 새 기록을 읽지 못할 수 있습니다", old, version)
 	}
 	z, err := payload()
 	if err != nil {
-		return err
+		return "", err
 	}
 	data, err := win.KnownFolderPath(win.FOLDERID_ProgramData, 0)
 	if err != nil {
-		return err
+		return "", err
 	}
 	state := filepath.Join(data, "Noah")
 	if err := windows.NewPrivateDir(state); err != nil { // ProgramData에는 아무나 폴더를 만들 수 있다. 남이 먼저 만들어 두었으면 멈춘다
-		return fmt.Errorf("%w\n설정을 둘 폴더를 믿을 수 없어 멈췄습니다. 노아가 만든 것이 아니면 관리자가 그 폴더를 다른 이름으로 옮긴 다음 다시 하세요", err)
+		return "", fmt.Errorf("%w\n설정을 둘 폴더를 믿을 수 없어 멈췄습니다. 노아가 만든 것이 아니면 관리자가 그 폴더를 다른 이름으로 옮긴 다음 다시 하세요", err)
+	}
+	// 전의 주인은 폴더를 믿어도 된다는 것을 확인한 다음에 읽는다. 먼저 읽으면, 남이 만들어 둔 폴더에 적힌 사람이 주인이 될 틈이 있다
+	if owner == "" {
+		owner = windows.Owner(state)
+	}
+	if owner == "" {
+		owner = me
+	}
+	who, err := win.StringToSid(owner)
+	if err != nil {
+		return "", fmt.Errorf("주인의 SID를 읽지 못했습니다: %w", err)
+	}
+	name, domain, kind, err := who.LookupAccount("")
+	if err != nil || kind != win.SidTypeUser {
+		return "", errors.New("노아의 주인은 이 PC의 사용자 계정이어야 합니다. 전의 주인 계정을 지웠다면, 새 주인으로 로그인해서 설치 파일을 다시 실행하거나 --owner 뒤에 새 주인의 SID를 적어 주세요")
 	}
 
 	m, err := mgr.Connect()
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer m.Disconnect()
 	was, err := stop(m)
 	if err != nil {
-		return err
+		return "", err
 	}
 	put, err := place(z, dir)
 	if err != nil {
@@ -269,7 +271,7 @@ func install(dir, owner string) (err error) {
 		if was {
 			err = errors.Join(err, run(m))
 		}
-		return fmt.Errorf("파일을 놓지 못해 되돌렸습니다: %w", err)
+		return "", fmt.Errorf("파일을 놓지 못해 되돌렸습니다: %w", err)
 	}
 	ownerFile := filepath.Join(state, windows.OwnerFile)
 	oldOwner, _ := os.ReadFile(ownerFile)
@@ -287,10 +289,10 @@ func install(dir, owner string) (err error) {
 		if was {
 			e = errors.Join(e, run(m))
 		}
-		return errors.Join(fmt.Errorf("설치를 마치지 못해 되돌렸습니다: %w", err), e)
+		return "", errors.Join(fmt.Errorf("설치를 마치지 못해 되돌렸습니다: %w", err), e)
 	}
 	put.done()
-	return nil
+	return domain + `\` + name, nil
 }
 
 // settle 은 파일을 놓은 다음의 일이다.

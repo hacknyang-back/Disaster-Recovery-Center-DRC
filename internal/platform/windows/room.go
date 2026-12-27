@@ -293,7 +293,7 @@ func Bring(ctx context.Context, from, to string) error {
 		return err
 	}
 	if !st.IsDir() {
-		return copyOne(from, to)
+		return copyOne(from, to, st.Size())
 	}
 	var need int64
 	if err := filepath.WalkDir(from, func(_ string, d fs.DirEntry, err error) error {
@@ -326,13 +326,23 @@ func Bring(ctx context.Context, from, to string) error {
 		case d.IsDir():
 			return os.Mkdir(at, 0o700)
 		case d.Type().IsRegular():
-			return copyOne(p, at)
+			i, err := d.Info()
+			if err != nil {
+				return err
+			}
+			if need -= i.Size(); need < 0 {
+				return errGrew
+			}
+			return copyOne(p, at, i.Size())
 		}
 		return nil
 	})
 }
 
-func copyOne(from, to string) error {
+var errGrew = errors.New("받아 오는 도중에 보관한 곳이 커졌습니다. 다시 해 주세요")
+
+// copyOne 은 재어 둔 크기까지만 받는다. 받는 도중에 파일을 끝없이 키워 이 PC의 디스크를 채울 수 없다.
+func copyOne(from, to string, size int64) error {
 	f, err := os.Open(from)
 	if err != nil {
 		return err
@@ -342,7 +352,10 @@ func copyOne(from, to string) error {
 	if err != nil {
 		return err
 	}
-	_, err = io.Copy(o, f)
+	n, err := io.Copy(o, io.LimitReader(f, size+1))
+	if err == nil && n > size {
+		err = errGrew
+	}
 	return errors.Join(err, o.Close())
 }
 

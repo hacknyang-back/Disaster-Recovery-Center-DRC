@@ -67,7 +67,7 @@ func TestWinPasswordIsNeverReplaced(t *testing.T) {
 		"남이 볼 수 있는 파일": func(p string) error { return exec.Command("icacls", p, "/grant", "*S-1-5-32-545:(R)").Run() },
 	} {
 		d := t.TempDir()
-		a, err := Open(Options{Dir: filepath.Join(d, "s"), Engine: os.Getenv("DRC_TEST_KOPIA"), Programs: bin})
+		a, err := openWindows(Options{Dir: filepath.Join(d, "s"), Engine: os.Getenv("DRC_TEST_KOPIA"), Programs: bin})
 		must(t, err)
 		must(t, a.plat.SaveSecret(passwordName, []byte("old")))
 		l, err := filepath.Glob(filepath.Join(d, "s", "secrets", "*"))
@@ -253,7 +253,7 @@ func winWorld(t *testing.T) *world {
 	t.Helper()
 	w := newWorld(t)
 	w.stop()
-	a, err := Open(Options{Dir: w.dir, Engine: os.Getenv("DRC_TEST_KOPIA"), Programs: bin, Now: func() time.Time { return w.now }})
+	a, err := openWindows(Options{Dir: w.dir, Engine: os.Getenv("DRC_TEST_KOPIA"), Programs: bin, Now: func() time.Time { return w.now }})
 	must(t, err)
 	c, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})

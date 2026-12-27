@@ -319,11 +319,17 @@ func (d *desk) serve(r *http.Request) (*kept, error) {
 		if q.Parent == "" {
 			q.Parent = who.Home()
 		}
+		if windows.ShareOf(filepath.Clean(q.Parent)) != "" { // 되살리는 엔진은 울타리 안에서 돌고, 울타리는 공유 폴더에 들어가지 못한다. 시작해 놓고 실패하지 않는다
+			return nil, errors.New("공유 폴더에는 바로 되살리지 못합니다. 이 PC나 외장 디스크의 폴더를 고르세요. 되살린 다음 옮기면 됩니다")
+		}
 		g, err := who.Writable(q.Parent)
 		if err != nil {
 			return nil, err
 		}
-		q.Parent = g.Path
+		if q.Parent = g.Path; windows.ShareOf(q.Parent) != "" {
+			_ = g.Close()
+			return nil, errors.New("이 폴더는 공유 폴더를 가리킵니다. 이 PC나 외장 디스크의 폴더를 고르세요")
+		}
 		if ok, err := windows.HasRights(g.Path); err != nil {
 			_ = g.Close()
 			return nil, err
@@ -369,6 +375,9 @@ func (d *desk) store(r *http.Request, who *windows.Caller, p *string, body func(
 	writable := who.Writable
 	if windows.ShareOf(at) != "" {
 		if err := d.a.joinShare(at); err != nil {
+			return nil, err
+		}
+		if err := d.a.lentBy(at, who.SID, who.Admin); err != nil {
 			return nil, err
 		}
 		if windows.IsSystem() { // 계정을 맡지 않은 공유 폴더는 위에서 이미 거절했다
@@ -423,7 +432,31 @@ func dirsFor(who *windows.Caller, p string) (map[string]any, error) {
 }
 
 // 공유 폴더(NAS)의 계정. 서비스는 사람이 Windows에 저장해 둔 계정을 쓸 수 없어서 따로 받아 DPAPI로 잠가 둔다.
-type shareKey struct{ User, Password string }
+type shareKey struct {
+	User, Password string
+	By             string // 맡긴 사람의 SID
+}
+
+// lentBy 는 공유 폴더를 쓰려는 사람이 그 계정을 맡긴 사람인지 본다. 서비스는 맡긴 계정의 권한으로 읽고 쓴다.
+// 관리자가 맡긴 센 계정으로, 관리자가 아닌 주인이 자기는 못 보는 폴더를 백업했다가 되살려 볼 수 있으면 안 된다.
+func (a *App) lentBy(p, sid string, admin bool) error {
+	share := windows.ShareOf(p)
+	if share == "" || admin || !windows.IsSystem() {
+		return nil
+	}
+	var k shareKey
+	b, err := a.plat.LoadSecret(shareName(share))
+	if err == nil {
+		err = json.Unmarshal(b, &k)
+	}
+	if err != nil {
+		return errors.New("공유 폴더의 계정을 읽지 못했습니다. drc share로 다시 넣어 주세요")
+	}
+	if k.By == "" || k.By != sid {
+		return errors.New("이 공유 폴더의 계정은 다른 사람이 맡겼습니다. 내 계정을 직접 맡겨 주세요. PowerShell에서 drc share " + share + " 계정이름")
+	}
+	return nil
+}
 
 func shareName(share string) string {
 	h := sha256.Sum256([]byte(strings.ToLower(share)))
@@ -466,12 +499,17 @@ func (d *desk) share(w http.ResponseWriter, r *http.Request) {
 		say(w, http.StatusBadRequest, errors.New(`공유 폴더(\\서버\이름)와 계정 이름을 적어 주세요`))
 		return
 	}
+	who, _ := r.Context().Value(callerKey{}).(*windows.Caller)
+	if who == nil {
+		say(w, http.StatusBadRequest, errors.New("누가 부탁했는지 알 수 없습니다"))
+		return
+	}
 	windows.LeaveShare(at)
 	if err := windows.JoinShare(at, q.User, q.Password); err != nil {
 		say(w, http.StatusBadRequest, err)
 		return
 	}
-	b, _ := json.Marshal(shareKey{q.User, q.Password})
+	b, _ := json.Marshal(shareKey{q.User, q.Password, who.SID})
 	if err := d.a.plat.SaveSecret(shareName(at), b); err != nil {
 		say(w, http.StatusBadRequest, err)
 		return

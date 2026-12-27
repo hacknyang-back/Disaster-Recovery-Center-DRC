@@ -37,10 +37,11 @@ import (
 // 공통에서 베껴 온 것들이다. 공통이 바뀌면 여기서 떨어진다. 바뀐 까닭을 보고 *_windows.go를 맞춘 다음 값을 고친다.
 func TestCopiedFromCommon(t *testing.T) {
 	want := map[string]string{
-		"backup.go Backup":       "dff5c9036b11aad5",
-		"backup.go backupFolder": "53a0a69ab39e6ff0",
-		"jobs.go Run":            "be675fb3dfd5b801",
-		"web.go Serve":           "b84acc1e5a406d56",
+		"backup.go Backup":                "dff5c9036b11aad5",
+		"backup.go backupFolder":          "53a0a69ab39e6ff0",
+		"../engine/kopia/kopia.go Backup": "38661cd48baa516f",
+		"jobs.go Run":                     "be675fb3dfd5b801",
+		"web.go Serve":                    "b84acc1e5a406d56",
 	}
 	for k, w := range want {
 		file, name, _ := strings.Cut(k, " ")
@@ -151,7 +152,7 @@ func newOffice(t *testing.T) *office {
 
 func (o *office) open() {
 	o.t.Helper()
-	a, err := Open(Options{Dir: o.dir, Engine: o.eng, Programs: bin})
+	a, err := openWindows(Options{Dir: o.dir, Engine: o.eng, Programs: bin})
 	must(o.t, err)
 	c, cancel := context.WithCancel(ctx)
 	done := make(chan struct{}, 2)
@@ -403,6 +404,11 @@ func TestDeskRefuses(t *testing.T) {
 	for _, p := range []string{filepath.Join(in, "노아"), drive, "E:", filepath.Join(d, "없음", "노아")} {
 		if err := o.web("POST", "/api/office", map[string]string{"path": p}, &ok); err == nil {
 			t.Errorf("보관할 곳으로 받았다: %q", p)
+		}
+	}
+	for _, p := range []string{`\\127.0.0.1\없는공유\폴더`, `//127.0.0.1/없는공유/폴더`} { // 울타리는 공유 폴더에 들어가지 못한다. 시작하기 전에 말한다
+		if err := o.web("POST", "/api/restore", map[string]string{"item": o.a.Target().Items[0].ID, "parent": p}, &ok); err == nil || !strings.Contains(err.Error(), "공유 폴더에는 바로") {
+			t.Errorf("공유 폴더로 되살리기: %v", err)
 		}
 	}
 	for _, path := range []string{"/api/own/ticket", "/api/own/stop", "/api/own/share"} { // 통로로만 되는 일

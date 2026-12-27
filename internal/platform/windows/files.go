@@ -58,7 +58,7 @@ func finalOf(h win.Handle) (string, error) {
 }
 
 // Written 은 파일의 진짜 크기와, 그 가운데 정말로 쓰인 데까지의 길이다. 뒤는 아직 아무것도 쓰지 않아 0으로 읽힌다.
-// 폴더 목록은 누가 열어 둔 파일의 크기를 옛 값으로 알려 주므로 파일을 열어서 묻는다. 묻는 기능이 없는 디스크(FAT, 공유 폴더)에서는 둘이 같다고 답한다.
+// 폴더 목록은 누가 열어 둔 파일의 크기를 옛 값으로 알려 주므로 파일을 열어서 묻는다. 물을 수 없으면 written은 -1이다(FAT, 공유 폴더에는 묻는 기능이 없다).
 func Written(p string) (size, written int64, err error) {
 	h, i, err := openSelf(p, win.FILE_READ_ATTRIBUTES, holdShare|win.FILE_SHARE_DELETE)
 	if err != nil {
@@ -79,8 +79,11 @@ func Written(p string) (size, written int64, err error) {
 		}
 	}
 	var got uint32
-	if size == 0 || win.DeviceIoControl(h, queryRegions, (*byte)(unsafe.Pointer(&ask)), uint32(unsafe.Sizeof(ask)), (*byte)(unsafe.Pointer(&out)), uint32(unsafe.Sizeof(out)), &got, nil) != nil {
-		return size, size, nil
+	if size == 0 {
+		return 0, 0, nil
+	}
+	if win.DeviceIoControl(h, queryRegions, (*byte)(unsafe.Pointer(&ask)), uint32(unsafe.Sizeof(ask)), (*byte)(unsafe.Pointer(&out)), uint32(unsafe.Sizeof(out)), &got, nil) != nil {
+		return size, -1, nil
 	}
 	for _, r := range out.at[:min(out.n, uint32(len(out.at)))] {
 		if r.usage&inUse != 0 {

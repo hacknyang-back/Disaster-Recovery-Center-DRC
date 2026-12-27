@@ -57,6 +57,9 @@ func (a *App) enter(folder string, c *windows.Caller) error {
 	if err := a.joinShare(folder); err != nil {
 		return err
 	}
+	if err := a.lentBy(folder, c.SID, c.Admin); err != nil {
+		return err
+	}
 	return a.putPerson(folder, c)
 }
 
@@ -100,6 +103,13 @@ func (a *App) freshen(c *windows.Caller) {
 
 // readerFor 는 이 폴더를 더한 사람이 읽을 수 있는지 답하는 것을 준다. nil이면 가리지 않는다: 관리자가 더했거나, 디스크에 권한이 없거나, 공유 폴더라 저쪽 서버가 가린다.
 func (a *App) readerFor(folder string) (*windows.Reader, error) {
+	if windows.ShareOf(folder) != "" && windows.IsSystem() { // 더한 뒤에 다른 사람이 더 센 계정을 맡겼을 수 있다
+		p, err := a.readPerson(a.personFile(folder))
+		if err != nil {
+			return nil, fmt.Errorf("누가 더한 폴더인지 알 수 없어 백업하지 않았습니다. 이 폴더를 빼고 다시 더해 주세요: %s\n%w", folder, err)
+		}
+		return nil, a.lentBy(folder, p.SID, p.Admin)
+	}
 	if ok, err := windows.HasRights(folder); err != nil || !ok {
 		return nil, err
 	}
@@ -174,7 +184,9 @@ func trueSizes(t *manifest.Table, from, root string) {
 			rel := `\` + filepath.FromSlash(manifest.Name(*e))
 			size, done, err := windows.Written(from + rel)
 			ok := err == nil && (frozen || size == e.Size)
-			if ok && frozen && done < size {
+			if ok && frozen && done < 0 { // 어디까지 쓰였는지 모르면 견줄 수 없다
+				ok = false
+			} else if ok && frozen && done < size {
 				_, now, err := windows.Written(root + rel)
 				ok = err == nil && now == done
 			}
@@ -186,6 +198,42 @@ func trueSizes(t *manifest.Table, from, root string) {
 		}
 		t.Head.Bytes += e.Size
 	}
+}
+
+// missing 은 공통의 Missing과 같되, 정션을 지나야 나오는 것은 없다고 한다. 정션은 담지 않으므로 사본에도 없다.
+// 정션 너머를 시스템의 힘으로 보고 "있다"고 하면, 남의 폴더에 무엇이 있는지 알려 주게 된다.
+func missing(root string, must []string) (out []string) {
+	for _, m := range must {
+		if throughJunction(root, filepath.FromSlash(m)) || len(manifest.Missing(root, []string{m})) > 0 {
+			out = append(out, m)
+		}
+	}
+	return
+}
+
+func throughJunction(root, rel string) bool {
+	if !filepath.IsLocal(rel) {
+		return true
+	}
+	at := filepath.Join(root, rel)
+	if p, err := filepath.EvalSymlinks(at); err == nil {
+		at = p
+	}
+	home, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return true
+	}
+	if rel, err = filepath.Rel(home, at); err != nil || !filepath.IsLocal(rel) {
+		return true
+	}
+	p := home
+	for _, n := range strings.Split(rel, `\`) {
+		p = filepath.Join(p, n)
+		if st, err := os.Lstat(p); err != nil || st.Mode()&fs.ModeIrregular != 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // nests 는 되살리는 동안 우리만 쓰는 폴더다: 경로 → 쥐고 있는 것.

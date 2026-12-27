@@ -7,12 +7,14 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"errors"
 	"flag"
 	"fmt"
 	"io/fs"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -578,7 +580,17 @@ func here(setup, out string) {
 		fmt.Println("  화면의 말:", err)
 		err = ask(me.pipe(), "", "POST", "http://drc/api/own/share", map[string]string{"share": `\\127.0.0.1\nas`, "user": "noah-nas", "password": "틀린 암호"}, nil)
 		check(refused(err), "틀린 암호는 받지 않는다")
-		need(ask(me.pipe(), "", "POST", "http://drc/api/own/share", map[string]string{"share": `\\127.0.0.1\nas`, "user": "noah-nas", "password": nas.pass}, nil), "계정 맡기기")
+		lend := map[string]string{"share": `\\127.0.0.1\nas`, "user": "noah-nas", "password": nas.pass}
+		boss := &http.Client{Transport: &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return windows.Windows{}.DialLocal(ctx, stateDir)
+		}}}
+		need(ask(boss, "", "POST", "http://drc/api/own/share", lend, nil), "관리자가 계정 맡기기")
+		err = me.web("POST", "/api/office/move", map[string]string{"path": `\\127.0.0.1\nas\노아`}, nil)
+		check(refused(err) && strings.Contains(err.Error(), "다른 사람이 맡겼습니다"), "관리자가 맡긴 계정을 관리자가 아닌 주인이 빌려 쓰지 못한다", err)
+		err = me.web("POST", "/api/folder", map[string]string{"path": `\\127.0.0.1\nas`}, nil)
+		check(refused(err), "관리자가 맡긴 계정으로 공유 폴더를 지킬 폴더에 넣지 못한다", err)
+		fmt.Println("  화면의 말:", err)
+		need(ask(me.pipe(), "", "POST", "http://drc/api/own/share", lend, nil), "계정 맡기기")
 		need(me.web("POST", "/api/office/move", map[string]string{"path": `\\127.0.0.1\nas\노아`}, nil), "공유 폴더로 옮기기")
 		s := me.state()
 		store = s.Target.Stores[len(s.Target.Stores)-1].ID
@@ -587,8 +599,18 @@ func here(setup, out string) {
 			need(err, string(b))
 		}() // 서비스가 다시 켜져도 스스로 들어가야 한다
 		need(me.enter())
+		copies := func() (l []map[string]any, err error) {
+			err = me.web("GET", "/api/copies?item="+item+"&store="+store, nil, &l)
+			return
+		}
+		_, err = copies() // 켠 뒤 처음 하는 일이 백업이 아니라 목록 보기여도 맡긴 계정으로 들어간다
+		check(err == nil, "서비스를 다시 켠 바로 뒤에 공유 폴더의 사본 목록이 열린다", err)
 		r, b := backupHere()
 		check(r.Snapshot != "" && r.Store == store, "공유 폴더에 백업된다", b.Error, " ", b.Detail)
+		l, err := copies()
+		check(err == nil && len(l) == 1, "공유 폴더의 사본이 목록에 나온다", err, len(l))
+		err = me.web("POST", "/api/restore", map[string]string{"item": item, "store": store, "snapshot": r.Snapshot, "parent": `\\127.0.0.1\nas`}, nil)
+		check(refused(err) && strings.Contains(err.Error(), "공유 폴더에는 바로"), "공유 폴더로 되살리기는 시작하기 전에 거절한다", err)
 		drill("공유 폴더의 사본을 되살려 본다", core.Partial)
 		x, j := restore(me, r.Snapshot, "")
 		g := key.Mark(x.Path)
