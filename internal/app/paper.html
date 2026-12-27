@@ -110,6 +110,10 @@ restore_command = 'cp $D/log/wal/%f "%p"'
 recovery_target_action = 'promote'
 END
 if [ -n "$T" ]; then echo "recovery_target_time = '$T'" >> postgresql.conf; fi
+# 두 단계 작업을 쓰던 DB는 이 값이 원본만큼 커야 켜집니다
+N=$(LC_ALL=C pg_controldata . | sed -n 's/^max_prepared_xacts setting: *//p')
+[ "${N:-0}" -gt 1000 ] || N=1000
+echo "max_prepared_transactions = $N" >> postgresql.conf
 grep -hs '^timezone *=' postgresql.conf.origin postgresql.auto.conf.origin \
   >> postgresql.conf || true
 pg_ctl -D . -l ../db.log -t 86400 -w start

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/db/pgtest"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/engine"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/rescue"
 )
@@ -21,9 +22,10 @@ const sumOf = `select count(*)||' '||sum("금액") from "주문"`
 
 // 새 컴퓨터에서 종이만으로 DB를 정한 시각까지 되돌린다. 노아가 있을 때와 없을 때를 모두 해 본다.
 func TestDBFromPaper(t *testing.T) {
-	w := newDB(t)
+	w := newDBOn(t, pgtest.New(t, "max_prepared_transactions=10\n"))
 	w.backup()
 	w.pg.SQL("shop", `insert into "주문"("손님","금액") select 9, i from generate_series(1,77) i`)
+	w.pg.SQL("shop", `begin;;insert into "주문"("손님","금액") values(9,1000);;prepare transaction '둘';;commit prepared '둘'`) // 이 기능을 쓰는 DB는 설정 하나가 없으면 켜지지 않는다
 	want := w.pg.One("shop", sumOf)
 	time.Sleep(50 * time.Millisecond)
 	before := time.Now()

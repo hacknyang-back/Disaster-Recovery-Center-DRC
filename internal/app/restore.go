@@ -331,7 +331,7 @@ func (a *App) restoreDB(ctx context.Context, j *Job, it core.Item, store, snap, 
 	}
 	hidden, _ := a.prod("")
 	hidden = slices.DeleteFunc(hidden, func(p string) bool { return inside(into.Path(), p) })
-	ctx, done := a.spare(ctx) // 사람이 부탁한 되살리기는 멈추지 않는다. 도는 동안 변경 기록 받기도 끊지 않는다
+	ctx, done := a.spare(ctx, "") // 사람이 부탁한 되살리기는 멈추지 않는다. 도는 동안 변경 기록 받기도 끊지 않는다
 	t0 := time.Now()
 	a.step(j, "새 폴더에 되살립니다")
 	r, err := dbrescue.Restore(ctx, x, dbrescue.Spec{Host: drill.Host{Plat: a.plat, Programs: a.o.Programs}, Item: it.ID, Into: into, Truth: drill.Truths(all)[base.ID], Base: base, Log: log,

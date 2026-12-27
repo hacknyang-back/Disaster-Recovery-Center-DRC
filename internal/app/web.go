@@ -361,8 +361,8 @@ func (a *App) api() http.Handler {
 		if err := body(r, &q); err != nil {
 			return nil, err
 		}
-		id, err := a.MoveOffice(r.Context(), q.Path)
-		return map[string]string{"id": id}, err
+		id, note, err := a.MoveOffice(r.Context(), q.Path)
+		return map[string]string{"id": id, "note": note}, err
 	})
 	type farq struct {
 		Endpoint, Bucket, Prefix, Region string

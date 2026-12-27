@@ -1,0 +1,9 @@
+{
+  "tool": "https://github.com/kopia/kopia",
+  "buildVersion": "0.23.1",
+  "buildInfo": "72ec08fd8edb86c67ed27099bf1b955e1f308ffa",
+  "uniqueID": "BGRjsdIcigS2dPtO7kXlKL6UXBcKhr8IbgGN7R77d2g=",
+  "keyAlgo": "scrypt-65536-8-1",
+  "encryption": "AES256_GCM",
+  "encryptedBlockFormat": "mKDEnqqo3+kSEX8Kv4TOHV5bdEUzFOTbU6OiIDf9UpO5SYPCRxST6yK/wY5WjSsQIn1zul9ERsaGrMfRN6Onn2Jteft9P3e54kQhHYfpJpwPN0iCU/q/aXbXKzunibw9t1tOPqnFNQQt1hr6H79UxS0rdFhzIBYZcoBC9fz3c4SU+K4pKeIJZLZ+SxXaMZvMHDkr60RDd1EJ1vVndyoB+NX80b8ilJXIwdIDcbR0zsMVHiUorxk1f0qej6DyuJ6yjAAJOhEi+iRtsh4soO1dNxuFCjTeRaSlO5Cj+vnL371QvgEwjuHqeF3ZX0GhK0CjatdWFUZ3uEFoaSpvnmF7EHIRP9LaDA/Ah6A7a12sT6hGg9ErPuFB2XhxJ3ZAgjP5erBo6R6R9b6Xc71a38IxXX9d+0SFnd1SUv7gPektES/eMFSsBrvbvS/6QZ9/7EUeNbEM3Hv8Q0GD9cUU4wHtnJE9D5gY24l1kk2jVjJWKi62E4VOQ30dMADPtF23B2bqwN/Hl94PDsdMUpyUvpSFTvNNUXfnnh9nBScKHanAlKDu3XnuPjwusB7O2+sd5mIyJh7shH8CEgkzVQWHdEZaRuD1DIxRt1Fuzc0kp6ZOC0If0vEFTc4VhrN6dbvZUsA+lMAGC4oxuBtkFDZJV6dr+bfSFg7pyy7/eunO6G6hUGI4bqRw7JXb4V4YgNGyUxIJy8H0Zw68C7uO2CCOIgaeiGdMqUjac8VEONoA4fcggI12ndfV48JVL9zMnDuaCsZYtCEzKtI6bVLv4GTLo/l6YqoLOs3VL9zqiaPvOCdhAQ=="
+}

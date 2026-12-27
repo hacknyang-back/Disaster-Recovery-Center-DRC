@@ -122,7 +122,7 @@ func (m Marks) Largest() map[string]DBSum {
 
 // Missing 은 꼭 있어야 하는데 없거나 빈 표다. 이번에 세지 못한 것은 없다고 하지 않는다. 견주지 못한 것이 있으므로 어차피 초록은 아니다.
 func (m Marks) Missing() (out []string) {
-	have, dark := map[string]bool{}, map[string]bool{}
+	have, bare, dark := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for _, d := range m.NoMark {
 		dark[d] = true
 	}
@@ -130,12 +130,14 @@ func (m Marks) Missing() (out []string) {
 		for _, t := range d.Tables {
 			if t.Rows > 0 || t.Why != "" {
 				have[t.Name], have[d.Name+"."+t.Name] = true, true
+			} else {
+				bare[t.Name] = true
 			}
 		}
 	}
 	for _, x := range m.Scope.Must {
 		db, _, _ := strings.Cut(x, ".")
-		if !have[x] && !dark[db] && (len(dark) == 0 || strings.Count(x, ".") > 1) { // DB 이름 없이 적은 표는 못 센 DB에 있을 수 있다
+		if !have[x] && !dark[db] && (len(dark) == 0 || bare[x] || strings.Count(x, ".") > 1) { // DB 이름 없이 적은 표는 못 센 DB에 있을 수 있다. 센 DB에 비어 있으면 빈 것이다
 			out = append(out, x)
 		}
 	}
