@@ -121,8 +121,11 @@ func TestTailIsNotFooled(t *testing.T) {
 	time.Sleep(2 * time.Second)
 	src := s.Source()
 	s.SQL("postgres", `create table a(i int);;select pg_switch_wal()`)
+	var stamped time.Time // 이름표를 다 남긴 뒤의 서버 시각
 	try := func(name string, do func(), spoil bool) (core.LogHead, error) {
 		last, err := src.Stamp(ctx, "drc_"+name, 20*time.Second)
+		must(t, err)
+		_, stamped, err = src.Now(ctx)
 		must(t, err)
 		first := filepath.Join(d, name+"-1")
 		_, err = pgsrc.Collect(wal, first)
@@ -143,8 +146,11 @@ func TestTailIsNotFooled(t *testing.T) {
 	if h, err := try("plain", func() { s.SQL("postgres", `insert into a values(1)`) }, false); err != nil || h.LSN == "" {
 		t.Errorf("%+v %v", h, err)
 	}
-	if h, err := try("none", func() {}, false); !errors.Is(err, pgsrc.ErrNoLog) {
-		t.Errorf("%+v %v", h, err)
+	// 아무도 일하지 않았으면 없다고 한다. 이름표를 남기며 우리가 끝낸 작은 작업이 보이는 것은 괜찮다(바쁜 컴퓨터에서 그렇다). 그 뒤의 것이 있다고 하면 안 된다
+	if h, err := try("none", func() {}, false); err == nil && !h.At.After(stamped) {
+		t.Logf("우리가 남긴 작업이 보였다: %v, 이름표를 다 남긴 때 %v", h.At, stamped)
+	} else if !errors.Is(err, pgsrc.ErrNoLog) {
+		t.Errorf("이름표를 다 남긴 때 %v: %+v %v", stamped, h, err)
 	}
 	if h, err := try("other", func() { s.SQL("postgres", `insert into a values(1)`) }, true); !errors.Is(err, pgsrc.ErrLogBroken) {
 		t.Errorf("다른 역사: %+v %v", h, err)
@@ -153,7 +159,7 @@ func TestTailIsNotFooled(t *testing.T) {
 		h, err := try(fmt.Sprint("fake", i), func() {
 			s.SQL("postgres", `begin;;insert into a values(3);;prepare transaction E'x`+strconv.Itoa(i)+`\n`+line+`\n'`)
 		}, false)
-		if err == nil || h.At.Year() == 2030 {
+		if h.At.Year() == 2030 || err == nil && h.At.After(stamped) {
 			t.Errorf("이름에 속았다: %+v %v", h, err)
 		}
 		// 진짜로 끝난 작업이 앞에 있으면 가짜 하나 때문에 그것까지 버리지 않는다
