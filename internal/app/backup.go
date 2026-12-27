@@ -90,7 +90,7 @@ func (a *App) present(store string, all []engine.Snapshot) error {
 			known = append(known, r.Snapshot)
 			seen[r.Snapshot] = true
 		}
-		if r := e.Run; r != nil && r.Job == "copy" && r.Store == store { // 다른 장소에서는 아무것도 지우지 않는다. 없으면 남이 건드린 것이다
+		if r := e.Run; r != nil && r.Job == "copy" && r.Store == store { // 다른 장소에 있다고 적은 것. 사무실에서 정리한 사본은 그 사실이 옮겨 가 여기서도 목록에서 빠진다
 			for _, h := range r.Holds {
 				known = append(known, h.Snapshot)
 				seen[h.Snapshot] = true

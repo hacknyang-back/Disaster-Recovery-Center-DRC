@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io/fs"
 	"net"
-	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -144,7 +143,7 @@ func (a *App) SetFar(ctx context.Context, q FarSpec) (id string, v core.CheckVal
 		a.dropKeys(old.ID)
 	}
 	seen := a.seen(office, s)
-	if _, e := os.Stat(seen); errors.Is(e, fs.ErrNotExist) { // 사람이 다시 정했으니, 견줄 목록이 사라졌으면 여기서부터 새로 본다
+	if _, e := engine.Sent(seen); e != nil { // 사람이 다시 정했으니, 견줄 목록이 사라졌거나 깨졌으면 여기서부터 새로 본다
 		if err = writeFile(seen, []byte("{}")); err != nil {
 			return
 		}
@@ -285,11 +284,54 @@ func (a *App) copy(ctx context.Context, j *Job, s core.Store, r *core.Run) (base
 	if t := a.touch(s.ID, func(*farTimes) {}); !base && st.Blobs == 0 || !base && a.now().Sub(t.mark) < logEvidence {
 		return base, nil
 	}
+	if base { // 보냈다는 것과 보인다는 것은 다르다. 다른 장소를 열어 정말 보이는지 본 뒤에 "있다"고 적는다
+		a.step(j, "다른 장소에서 새 사본이 보이는지 엽니다")
+		if err = a.visible(ctx, s, r.Holds); err != nil {
+			return
+		}
+	}
 	a.step(j, "다 올라갔다는 표시를 남깁니다")
 	if err = mark(ctx, repoOf(s), up, st.Heads, newest(there, r.Holds), a.now()); err == nil {
 		a.touch(s.ID, func(t *farTimes) { t.mark = a.now() })
 	}
 	return
+}
+
+func (a *App) visible(ctx context.Context, s core.Store, holds []core.SnapRef) error {
+	read, err := a.key(s, keyRead)
+	if err != nil {
+		return err
+	}
+	x, err := a.eng.Open(ctx, repoOf(s), read, engine.OpenOpts{ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer x.Close()
+	all, err := x.List(ctx)
+	if err != nil {
+		return err
+	}
+	for _, h := range holds {
+		if !slices.ContainsFunc(all, func(q engine.Snapshot) bool { return q.ID == h.Snapshot }) {
+			return engine.Detail(engine.ErrConflict, "다 올렸는데 다른 장소에서 보이지 않는 사본: "+h.Snapshot)
+		}
+	}
+	return nil
+}
+
+// expected 는 복사하는 사이에 끝난 백업을 뺀다. 조각은 함께 올라갔지만 아직 "보냈다"고 적지 않은 것이라, 남의 사본도 빠진 기록도 아니다.
+func (a *App) expected(all []engine.Snapshot, far string) []engine.Snapshot {
+	made, sent := map[string]bool{}, map[string]bool{}
+	for _, e := range a.Evidence() {
+		if r := e.Run; r != nil && r.Snapshot != "" {
+			made[r.Snapshot] = true
+		} else if r != nil && r.Job == "copy" && r.Store == far {
+			for _, h := range r.Holds {
+				sent[h.Snapshot] = true
+			}
+		}
+	}
+	return slices.DeleteFunc(slices.Clone(all), func(q engine.Snapshot) bool { return made[q.ID] && !sent[q.ID] })
 }
 
 // fromOffice 는 사무실 저장소를 열지 못한 것이 다른 장소의 탓으로 적히지 않게 한다.
@@ -398,14 +440,18 @@ func (a *App) KeepLocks(store string) *Job {
 		if err != nil {
 			return nil, err
 		}
+		var known map[string]bool
+		if office, err := a.store(""); err == nil { // 목록이 없거나 깨졌으면 복사가 그렇게 말한다
+			known, _ = engine.Sent(a.seen(office, s))
+		}
 		a.step(j, "잠금이 끝나 가는 조각을 다시 잠급니다")
-		v, err := s3.Keep(ctx, repoOf(s), read, lock, s.Lock.Days, s.Lock.ExtendBelow, a.now(), a.progress(j, 0))
+		v, err := s3.Keep(ctx, repoOf(s), read, lock, s.Lock.Days, s.Lock.ExtendBelow, a.now(), known, a.progress(j, 0))
 		if err != nil {
 			return nil, err
 		}
 		side := repoOf(s)
 		side.Prefix = s3.Beside(side.Prefix, "head")
-		if h, err := s3.Keep(ctx, side, read, lock, s.Lock.Days, s.Lock.ExtendBelow, a.now(), nil); err != nil {
+		if h, err := s3.Keep(ctx, side, read, lock, s.Lock.Days, s.Lock.ExtendBelow, a.now(), nil, nil); err != nil {
 			return nil, err
 		} else if h.Objects > 0 {
 			v.Unlocked, v.Unextended, v.Hidden, v.Second, v.OK = v.Unlocked+h.Unlocked, v.Unextended+h.Unextended, v.Hidden+h.Hidden, v.Second+h.Second, v.OK && h.OK
@@ -414,12 +460,14 @@ func (a *App) KeepLocks(store string) *Job {
 			}
 		}
 		a.step(j, "사본이 그대로 있는지 엽니다")
-		if err = a.look(ctx, s, read, &v); err != nil {
-			return nil, err
+		lerr := a.look(ctx, s, read, &v)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
 		}
-		if err = a.farCheck(s, "lock_floor", v); err == nil && !v.OK {
+		if err = a.farCheck(s, "lock_floor", v); err == nil && !v.OK { // 여는 데 실패해도 잠금에서 본 것은 남긴다
 			err = errors.New("잠금을 늘리지 못한 조각이 있습니다")
 		}
+		err = errors.Join(err, lerr)
 		return v, err
 	}})
 }
@@ -449,16 +497,30 @@ func (a *App) look(ctx context.Context, s core.Store, read engine.Secrets, v *co
 	if !had { // 첫 복사가 끝나기 전에는 열리지 않는 것이 맞다
 		return nil
 	}
-	there, err := ids(repoOf(s), read)
-	switch {
-	case ctx.Err() != nil:
-		return ctx.Err()
-	case errors.Is(err, engine.ErrUnreachable):
+	var there []engine.Snapshot
+	for try := 1; ; try++ {
+		if there, err = ids(repoOf(s), read); err == nil {
+			break
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if try < 3 {
+			select {
+			case <-time.After(time.Duration(try) * 5 * time.Second):
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			continue
+		}
+		// 저장소가 망가졌다고 할 수 있는 것만 적는다. 잠깐 바쁘거나 이 컴퓨터의 디스크가 찬 것은 남의 탓이 아니다
+		if errors.Is(err, engine.ErrCorrupt) || errors.Is(err, engine.ErrNoRepo) || errors.Is(err, engine.ErrWrongPassword) {
+			v.Shut = problemCode(err)
+			return nil
+		}
 		return err
-	case err != nil:
-		v.Shut = problemCode(err)
-		return nil
 	}
+	there = a.expected(there, s.ID)
 	if err = a.present(s.ID, there); err != nil {
 		return err
 	}

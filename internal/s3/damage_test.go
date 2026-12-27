@@ -68,14 +68,14 @@ func TestSeeEveryKindOfDamage(t *testing.T) {
 	if off := d.Before.Sub(clean); off < -2*time.Second || off > 2*time.Second {
 		t.Errorf("처음 건드리기 전이 아니다: %s 차이", off)
 	}
-	v, err := s3.Keep(ctx, r, s.Read.Secrets(""), s.Lock.Secrets(""), 30, 20, time.Now(), nil)
+	v, err := s3.Keep(ctx, r, s.Read.Secrets(""), s.Lock.Secrets(""), 30, 20, time.Now(), nil, nil)
 	if err != nil || v.Touched.IsZero() || v.Hidden != 1 || v.Second != 2 {
 		t.Fatalf("%v %+v", err, v)
 	}
 	// 같은 조각을 또 덮으면 개수는 그대로지만 때가 바뀐다
 	pause()
 	cover("p1", "쓰레기 셋")
-	w, err := s3.Keep(ctx, r, s.Read.Secrets(""), s.Lock.Secrets(""), 30, 20, time.Now(), nil)
+	w, err := s3.Keep(ctx, r, s.Read.Secrets(""), s.Lock.Secrets(""), 30, 20, time.Now(), nil, nil)
 	if err != nil || w.Second != v.Second || !w.Touched.After(v.Touched) {
 		t.Fatalf("또 덮은 것을 모른다: %v %+v %+v", err, v, w)
 	}
@@ -94,7 +94,7 @@ func TestKeeperSaysWhatIsNotLocked(t *testing.T) {
 	if err := up.Put(ctx, "p1", strings.NewReader("p1")); err != nil {
 		t.Fatal(err)
 	}
-	v, err := s3.Keep(ctx, r, s.Read.Secrets(""), s.Lock.Secrets(""), 30, 20, time.Now(), nil)
+	v, err := s3.Keep(ctx, r, s.Read.Secrets(""), s.Lock.Secrets(""), 30, 20, time.Now(), nil, nil)
 	if err == nil && (v.OK || v.Unlocked == 0) {
 		t.Fatalf("잠그지 않은 통인데 됐다고 한다: %+v", v)
 	}

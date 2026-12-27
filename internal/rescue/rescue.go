@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -19,7 +20,6 @@ import (
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/engine"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/manifest"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/paper"
-	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/s3"
 )
 
 type Options struct {
@@ -56,6 +56,7 @@ type Result struct {
 
 	taken time.Time // 이 사본을 뜬 때
 	nth   string
+	rank  int
 	again bool // 다른 때의 모습으로 열면 될 수도 있다
 }
 
@@ -69,75 +70,146 @@ func Run(ctx context.Context, o Options) (out []Result, err error) {
 		return nil, err
 	}
 	o.Say("종이에 적힌 곳을 엽니다")
-	p, err := plan(ctx, o)
+	p, err := newSearch(ctx, o)
 	if err != nil {
 		return nil, err
 	}
 	defer p.close()
-	at := map[string]int{}
-	for i, m := range p.moments { // 처음 고른 모습에서 안 된 것만 다음 모습에서 다시 해 본다
-		if i > 0 && !slices.ContainsFunc(out, func(r Result) bool { return r.again }) {
-			break
+	pick, err := p.choose(ctx)
+	if err != nil {
+		return nil, err
+	}
+	groups := map[int]bool{0: len(pick) == 0} // 아무것도 안 보여도 지금 모습은 해 본다. 끝까지 저장되지 않은 사본이라도 없는 것보다는 낫다
+	for _, i := range pick {
+		groups[i] = true
+	}
+	var known []core.Item
+	for _, it := range o.Paper.Items {
+		known = append(known, core.Item{ID: it.ID, Name: it.Name, Kind: it.Kind})
+	}
+	round := 0
+	look := func(i int, need func(id string) bool) ([]Result, error) {
+		x, all, err := p.open(ctx, p.times[i])
+		if err != nil {
+			return nil, err
 		}
-		x, all, err := p.open(ctx, m.at)
-		var l []Result
-		if err == nil {
-			if i > 0 {
-				o.Say("되살리지 못한 것이 있어 " + core.Stamp(m.at) + "의 모습으로 다시 해 봅니다")
+		l, items, err := pass(ctx, x, all, round, o, into, need)
+		if round++; err != nil && len(l) == 0 {
+			return nil, err
+		}
+		known = append(known, items...)
+		for k := range l {
+			if why := p.why(i); why != "" {
+				l[k].Notes = append(l[k].Notes, why)
 			}
-			l, err = pass(ctx, x, all, i, o, into, func(id string) bool { k, ok := at[id]; return !ok || out[k].again })
 		}
+		return l, nil
+	}
+	var first error
+	from := map[string]int{}
+	for _, i := range slices.Sorted(maps.Keys(groups)) {
+		if !groups[i] {
+			continue
+		}
+		l, err := look(i, func(id string) bool { k, ok := pick[id]; return ok && k == i || !ok && i == 0 })
 		if ctx.Err() != nil {
 			return out, ctx.Err()
 		}
-		if err != nil {
-			if last := i == len(p.moments)-1; last && len(out) == 0 {
-				if m.why != "" {
-					err = fmt.Errorf("%w\n%s. --before로 다른 시각을 적어 보세요", err, m.why)
-				}
-				return nil, err
-			}
-			continue
+		if err != nil && first == nil {
+			first = err
 		}
 		for _, r := range l {
-			if m.why != "" {
-				r.Notes = append(r.Notes, m.why)
+			from[r.Item] = i
+		}
+		out = append(out, l...)
+	}
+	slices.SortStableFunc(out, func(a, b Result) int { return a.rank - b.rank })
+	for k := range out { // 되살아나지 않은 것은 앞의 모습에서 다시 해 본다
+		id := out[k].Item
+		if !out[k].again || len(p.times) == 1 {
+			continue
+		}
+		o.Say(out[k].Name + ": 되살아나지 않아 저장소의 앞선 모습을 찾습니다")
+		p.retry(ctx, id, from[id], func(i int) bool {
+			l, _ := look(i, func(x string) bool { return x == id })
+			if len(l) != 1 {
+				return false
 			}
-			k, ok := at[r.Item]
-			switch {
-			case !ok:
-				at[r.Item] = len(out)
-				out = append(out, r)
-			case !r.again || out[k].Path == "":
-				if out[k].Path != "" {
-					r.Notes = append(r.Notes, "먼저 해 본 모습에서는 되살아나지 않았습니다. 이 폴더는 지워도 됩니다: "+out[k].Path)
+			r, old := l[0], out[k]
+			if r.again && old.Path != "" {
+				r, old = old, r
+			}
+			out[k] = r
+			if old.Path != "" && old.Path != r.Path { // 우리가 방금 만든 폴더다. 되살리지 못한 것을 남겨 두면 디스크가 모자라고, 어느 것을 쓸지 헷갈린다
+				_ = os.RemoveAll(old.Path)
+				if old.nth != "" {
+					_ = os.RemoveAll(filepath.Join(into.Path(), "노아-기록"+old.nth))
 				}
-				out[k] = r
+			}
+			return !l[0].again
+		})
+		if ctx.Err() != nil {
+			return out, ctx.Err()
+		}
+	}
+	if len(out) == 0 {
+		if first == nil {
+			first = errors.New("되살릴 사본이 없습니다")
+		}
+		if p.d.Any() {
+			first = fmt.Errorf("%w\n%s. --before로 다른 시각을 적어 보세요", first, p.why(0))
+		}
+		return nil, first
+	}
+	p.finish(out)
+	for _, m := range p.marks { // 완료 표시에만 남은 항목도 있다
+		for _, q := range m.Copies {
+			if kind := q.Kind; kind != engine.KindLog && !slices.ContainsFunc(known, func(x core.Item) bool { return x.ID == q.Item }) {
+				if kind == "base" {
+					kind = "postgres"
+				}
+				known = append(known, core.Item{ID: q.Item, Kind: kind})
 			}
 		}
 	}
-	claim := p.claim(time.Time{})
-	for i := range out {
-		r := &out[i]
-		if p.blind != "" {
-			r.Notes = append(r.Notes, p.blind)
-		}
-		if p.flood && r.OK {
-			r.OK, r.Text = false, r.Text+". 그러나 "+s3.ErrFlood.Error()+". 더 새 자료가 있었는지 알 수 없습니다"
-		}
-		got := r.AsOf
-		if r.Kind == "folder" && r.taken.After(got) {
-			got = r.taken
-		}
-		if t := claim[r.Item]; r.OK && got.Before(t.Add(-slack)) { // 되살린 것끼리 같아도, 더 새 것이 있었으면 다 살린 것이 아니다
-			r.OK, r.Text = false, r.Text+fmt.Sprintf(". 그러나 %s까지의 더 새 자료가 다른 장소에 있었다고 적혀 있는데 찾지 못했습니다", core.Stamp(t))
+	for _, it := range known { // 받은 것만 보여 주면 모두 살린 줄 안다
+		if (o.Item == "" || o.Item == it.ID) && !slices.ContainsFunc(out, func(r Result) bool { return r.Item == it.ID }) {
+			out = append(out, Result{Item: it.ID, Name: it.Label(), Kind: it.Kind, Text: "사본이 없습니다. 되살리지 못했습니다"})
 		}
 	}
 	return out, nil
 }
 
+// finish 는 되살린 것끼리 같아도 "됐다"고 하면 안 되는 때를 가린다. 더 새 것이 있었으면 다 살린 것이 아니다.
+func (p *search) finish(out []Result) {
+	for i := range out {
+		r := &out[i]
+		if p.doubt != "" {
+			if r.Notes = append(r.Notes, p.doubt); r.OK {
+				r.OK, r.Text = false, r.Text+". 그러나 더 새 자료가 있었는지는 알 수 없습니다"
+			}
+			continue
+		}
+		got := r.AsOf
+		if r.Kind == "folder" && r.taken.After(got) {
+			got = r.taken
+		}
+		var t time.Time
+		for _, m := range p.marks {
+			for _, q := range m.Copies {
+				if q.Item == r.Item && q.Snapshot != r.Snapshot && got.Before(q.AsOf.Add(-slack)) && q.AsOf.After(t) && (q.Kind == "folder" || p.o.At.IsZero()) {
+					t = q.AsOf
+				}
+			}
+		}
+		if r.OK && !t.IsZero() {
+			r.OK, r.Text = false, r.Text+fmt.Sprintf(". 그러나 %s까지의 더 새 자료가 다른 장소에 있었다고 적힌 표시가 있는데 찾지 못했습니다. 누가 올린 거짓 표시일 수도 있습니다", core.Stamp(t))
+		}
+	}
+}
+
 // pass 는 저장소를 연 모습 하나에서 되살린다. n은 몇 번째 모습인가다.
-func pass(ctx context.Context, x engine.Session, all []engine.Snapshot, n int, o Options, into engine.EmptyDir, need func(id string) bool) (out []Result, err error) {
+func pass(ctx context.Context, x engine.Session, all []engine.Snapshot, n int, o Options, into engine.EmptyDir, need func(id string) bool) (out []Result, known []core.Item, err error) {
 	// 시계가 앞으로 갔을 때 뜬 사본은 언제나 가장 새 것처럼 보인다. 지금보다 뒤의 사본은 다른 것이 없을 때만 쓴다
 	limit := time.Now().Add(5 * time.Minute)
 	truth := drill.Truths(all)
@@ -158,7 +230,7 @@ func pass(ctx context.Context, x engine.Session, all []engine.Snapshot, n int, o
 	var folders []engine.Snapshot
 	for _, s := range all {
 		id := s.Tags["item"]
-		if !core.ValidID(id) || s.Tags["kind"] != "folder" && s.Tags["kind"] != "base" || s.Tags["kind"] == "base" && !o.At.IsZero() && !s.DBAt().Before(o.At) || o.Item != "" && o.Item != id || !o.Before.IsZero() && s.Start.After(o.Before) {
+		if !core.ValidID(id) || !need(id) || s.Tags["kind"] != "folder" && s.Tags["kind"] != "base" || s.Tags["kind"] == "base" && !o.At.IsZero() && !s.DBAt().Before(o.At) || o.Item != "" && o.Item != id || !o.Before.IsZero() && s.Start.After(o.Before) {
 			continue
 		}
 		if folders = append(folders, s); better(s, last[id]) {
@@ -176,14 +248,14 @@ func pass(ctx context.Context, x engine.Session, all []engine.Snapshot, n int, o
 		}
 	}
 	if len(last) == 0 && !o.At.IsZero() {
-		return nil, errors.New("그 시각보다 앞서 뜬 DB 전체 사본이 없습니다. 더 늦은 시각을 고르거나 --at을 빼 보세요")
+		return nil, nil, errors.New("그 시각보다 앞서 뜬 DB 전체 사본이 없습니다. 더 늦은 시각을 고르거나 --at을 빼 보세요")
 	}
 	if len(last) == 0 {
-		return nil, errors.New("되살릴 사본이 없습니다")
+		return nil, nil, errors.New("되살릴 사본이 없습니다")
 	}
 	notes := filepath.Join(into.Path(), "노아-기록"+nth(n))
 	if err := os.Mkdir(notes, 0o700); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	// 종이를 만든 뒤에 더한 항목도 있을 수 있다. 저장소에 있는 것을 모두 되살린다
 	info := map[string]core.Item{}
@@ -202,7 +274,7 @@ func pass(ctx context.Context, x engine.Session, all []engine.Snapshot, n int, o
 			_, err = x.Restore(ctx, truth[s.ID], "", d, nil)
 		}
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			return nil, nil, ctx.Err()
 		}
 		if err != nil {
 			lost[id] = err
@@ -226,10 +298,7 @@ func pass(ctx context.Context, x engine.Session, all []engine.Snapshot, n int, o
 		return strings.Compare(a, b)
 	})
 	for _, id := range ids {
-		if !need(id) {
-			continue
-		}
-		r := Result{Item: id, Name: id, Kind: "folder", Snapshot: last[id].ID, AsOf: last[id].Start, taken: last[id].Start, nth: nth(n)}
+		r := Result{Item: id, Name: id, Kind: "folder", Snapshot: last[id].ID, AsOf: last[id].Start, taken: last[id].Start, nth: nth(n), rank: info[id].Rank}
 		if it, ok := info[id]; ok {
 			r.Name = it.Label()
 		}
@@ -240,27 +309,17 @@ func pass(ctx context.Context, x engine.Session, all []engine.Snapshot, n int, o
 		}
 		if err := do(); err != nil {
 			if ctx.Err() != nil {
-				return out, ctx.Err()
+				return out, nil, ctx.Err()
 			}
-			r.OK, r.Text = false, "되살리지 못했습니다: "+err.Error()
+			r.OK, r.Text, r.again = false, "되살리지 못했습니다: "+err.Error(), r.Kind == "folder" || o.Host.Plat != nil
 		}
-		r.again = !r.OK && (r.Kind == "folder" || o.Host.Plat != nil)
+		r.again = r.again || lost[id] != nil // 원본 기록표를 못 읽는 것도 다친 것이다
 		for _, p := range passed[id] {
 			r.OK, r.Text = false, r.Text+". "+p
 		}
 		out = append(out, r)
 	}
-	for _, it := range o.Paper.Items { // 종이에 적힌 이름으로도 본다
-		if !slices.ContainsFunc(newest.Items, func(x core.Item) bool { return x.ID == it.ID }) {
-			newest.Items = append(newest.Items, core.Item{ID: it.ID, Name: it.Name, Kind: it.Kind})
-		}
-	}
-	for _, it := range newest.Items { // 받은 것만 보여 주면 모두 살린 줄 안다
-		if _, ok := last[it.ID]; !ok && need(it.ID) && (o.Item == "" || o.Item == it.ID) {
-			out = append(out, Result{Item: it.ID, Name: it.Label(), Kind: it.Kind, Text: "사본이 없습니다. 되살리지 못했습니다", again: true})
-		}
-	}
-	return out, nil
+	return out, newest.Items, nil
 }
 
 func nth(n int) string {

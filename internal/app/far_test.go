@@ -132,7 +132,9 @@ func TestFarPlace(t *testing.T) {
 	if d := j.Result.(core.Drill); d.Result != core.ResOK || d.From.OpenedAt.IsZero() {
 		t.Fatalf("공격 전으로 열지 못했다: %+v", d)
 	}
-	t.Logf("공격 전으로 연 뒤: %+v", w.farCell())
+	if c := w.farCell(); c.State == core.Proven { // 지금 모습은 여전히 망가져 있다. 지난 모습이 되살아난 것으로 초록을 켜지 않는다
+		t.Fatalf("지난 모습으로 연 시험이 지금의 초록이 됐다: %+v", c)
+	}
 
 	// 노아 없이 종이의 명령만으로도 같은 일이 된다. 그냥 열면 안 열리고, 종이를 만든 때로 열면 사본이 보인다
 	home := t.TempDir()

@@ -19,6 +19,7 @@ type Damage struct {
 	Hidden, Covered int
 	Before          time.Time   // 가장 많이 건드린 무렵의 바로 앞. 저장소의 시계
 	Times           []time.Time // 건드린 무렵마다 그 바로 앞. 새것부터. 쓸모없는 이름 하나를 일찍 덮어 두어 옛날로 되돌리는 장난이 있으므로 하나로 정하지 않는다
+	Indexed         []time.Time // 색인이 올라온 때들. 새것부터. 저장소의 모습은 이때만 바뀐다
 }
 
 func (d Damage) Any() bool { return d.Hidden+d.Covered > 0 }
@@ -29,15 +30,24 @@ func See(ctx context.Context, r engine.Repo, read engine.Secrets) (d Damage, err
 	c := New(r, read)
 	defer c.Close()
 	all := map[string][]Object{}
-	err = c.Versions(ctx, "", func(o Object) error {
-		if ours.MatchString(o.Name) {
-			all[o.Name] = append(all[o.Name], o)
-		}
-		return nil
-	})
-	if err != nil {
+	if _, err = again(ctx, func() (int, error) {
+		clear(all)
+		return 0, c.Versions(ctx, "", func(o Object) error {
+			if ours.MatchString(o.Name) {
+				all[o.Name] = append(all[o.Name], o)
+			}
+			return nil
+		})
+	}); err != nil {
 		return
 	}
+	for n, l := range all {
+		if n[0] == 'x' {
+			d.Indexed = append(d.Indexed, oldFirst(l)[0].Mod)
+		}
+	}
+	slices.SortFunc(d.Indexed, func(a, b time.Time) int { return b.Compare(a) })
+	d.Indexed = slices.CompactFunc(d.Indexed, time.Time.Equal)
 	var hurt []time.Time
 	for _, l := range all {
 		at, hidden := broken(l)
@@ -57,7 +67,7 @@ func See(ctx context.Context, r engine.Repo, read engine.Secrets) (d Damage, err
 		for j < len(hurt) && hurt[j].Sub(hurt[j-1]) <= together {
 			j++
 		}
-		at := hurt[i].Add(-time.Second)
+		at := hurt[i].Add(-time.Millisecond)
 		if d.Times = append(d.Times, at); j-i > most {
 			most, d.Before = j-i, at
 		}

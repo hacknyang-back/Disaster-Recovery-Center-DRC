@@ -350,8 +350,9 @@ type CheckValue struct {
 	Unlocked   int       `json:"unlocked,omitempty"`
 	Hidden     int       `json:"hidden,omitempty"`
 	Second     int       `json:"second,omitempty"`
-	Touched    time.Time `json:"touched,omitzero"` // 남이 숨기거나 덮은 때 가운데 가장 늦은 것. 저장소의 시계
-	Shut       string    `json:"shut,omitempty"`   // 지금의 모습이 열리지 않는 까닭
+	Touched    time.Time `json:"touched,omitzero"`  // 남이 숨기거나 덮은 때 가운데 가장 늦은 것. 저장소의 시계
+	Strange    int       `json:"strange,omitempty"` // 우리가 올리지 않은 조각
+	Shut       string    `json:"shut,omitempty"`    // 지금의 모습이 열리지 않는 까닭
 	OK         bool      `json:"ok,omitempty"`
 
 	PaperID    string `json:"paper_id,omitempty"` // paper

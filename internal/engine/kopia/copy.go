@@ -2,6 +2,7 @@ package kopia
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -32,6 +33,10 @@ type blob struct {
 
 func (b blob) index() bool { return b.name[0] == 'x' }
 
+// epoch 은 엔진이 시대를 넘겼다는 표시(xe)와 지운 것을 정리했다는 표시(xw)다. 이름이 짧아 폴더로 나누지 않고 맨 위에 둔다.
+// 읽는 쪽은 이것으로 어느 색인을 볼지 정한다. 안 보내면 다른 장소에서는 그 뒤의 사본이 보이지 않는다.
+func (b blob) epoch() bool { return strings.HasPrefix(b.name, "xe") || strings.HasPrefix(b.name, "xw") }
+
 // session 은 조각을 쓴 엔진 한 번의 번호다. 이름 끝에 적혀 있다. 없으면(색인을 합친 것) 비어 있다.
 func (b blob) session() string {
 	_, s, ok := strings.Cut(b.name, "-s")
@@ -44,8 +49,8 @@ func (b blob) session() string {
 
 // scan 은 사무실 저장소의 자료 조각을 모두 본다. 색인을 먼저 본다: 뒤에 본 자료 조각에는 그 색인이 말하는 것이 모두 들어 있다.
 func scan(ctx context.Context, root *os.Root) (out []blob, err error) {
-	for _, top := range []string{"x", "p", "q"} {
-		err := fs.WalkDir(root.FS(), top, func(p string, d fs.DirEntry, err error) error {
+	for _, top := range []string{"", "x", "p", "q"} {
+		err := fs.WalkDir(root.FS(), cmp.Or(top, "."), func(p string, d fs.DirEntry, err error) error {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -56,7 +61,16 @@ func scan(ctx context.Context, root *os.Root) (out []blob, err error) {
 				return err
 			}
 			name, ok := strings.CutSuffix(strings.ReplaceAll(p, "/", ""), suffix)
+			if top == "" && p != "." && (d.IsDir() || !strings.ContainsRune("xpq", rune(p[0]))) { // 맨 위에서는 바로 놓인 조각만 본다
+				if d.IsDir() {
+					return fs.SkipDir
+				}
+				return nil
+			}
 			if d.IsDir() {
+				if d.Name() == "@eaDir" { // NAS가 폴더마다 만든다
+					return fs.SkipDir
+				}
 				return nil
 			}
 			if !ok {
@@ -92,38 +106,38 @@ type stat struct {
 
 // same 은 지난번에 본 조각이 그대로인지 본다. 랜섬웨어가 사무실 저장소를 망가뜨린 뒤 복사가 돌면 다른 장소까지 망가진다.
 // first는 다른 장소에 아직 한 벌이 다 올라가지 않았다는 뜻이다. 그때만 목록이 없어도 된다. 목록을 지우면 막는 것이 풀려서는 안 된다.
-func same(file string, now []blob, first bool) error {
+func same(file string, now []blob, first bool) (old map[string]stat, err error) {
+	old = map[string]stat{}
 	if file == "" {
-		return nil
+		return
 	}
 	b, err := os.ReadFile(file)
 	if errors.Is(err, fs.ErrNotExist) && first {
-		return nil
+		return old, nil
 	}
-	old := map[string]stat{}
 	if err == nil {
 		err = json.Unmarshal(b, &old)
 	}
 	if err != nil {
-		return fmt.Errorf("지난 복사 때 본 조각의 목록을 읽지 못했습니다. 저장소가 멀쩡하면 다른 장소를 다시 정하세요: %w", err)
+		return nil, fmt.Errorf("지난 복사 때 본 조각의 목록을 읽지 못했습니다. 저장소가 멀쩡하면 다른 장소를 다시 정하세요: %w", err)
 	}
 	var bad []string
 	for _, b := range now {
-		if o, ok := old[b.name]; ok && (o.Size != b.size || o.Mod != b.mod.UnixNano()) {
+		if o, ok := old[b.name]; ok && (o.Size != b.size || o.Mod != 0 && o.Mod != b.mod.UnixNano() && !b.epoch()) {
 			bad = append(bad, b.name)
 		}
 	}
 	if len(bad) > 0 {
-		return engine.Detail(engine.ErrSource, fmt.Sprintf("%d개: %s", len(bad), strings.Join(bad[:min(len(bad), 10)], ", ")))
+		return nil, engine.Detail(engine.ErrSource, fmt.Sprintf("%d개: %s", len(bad), strings.Join(bad[:min(len(bad), 10)], ", ")))
 	}
-	return nil
+	return
 }
 
-func remember(file string, now []blob) error {
+// remember 는 본 것을 더해 적는다. 사무실에서 정리한 것도 남긴다. 다른 장소에는 그대로 있기 때문이다(engine.Sent).
+func remember(file string, m map[string]stat, now []blob) error {
 	if file == "" {
 		return nil
 	}
-	m := map[string]stat{}
 	for _, b := range now {
 		m[b.name] = stat{b.size, b.mod.UnixNano()}
 	}
@@ -131,13 +145,26 @@ func remember(file string, now []blob) error {
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(file+".new", b, 0o600); err != nil {
+	f, err := os.OpenFile(file+".new", os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(b)
+	if err = errors.Join(err, f.Sync(), f.Close()); err != nil { // 정전 뒤에 빈 목록이 남으면 다시 보내지 못한다
 		return err
 	}
 	return os.Rename(file+".new", file)
 }
 
 const senders = 4
+
+// late 는 시대 표시를 색인 가운데서도 뒤로 보낸다. 표시가 먼저 가면, 도중에 끊겼을 때 앞의 색인이 있어야 할 자리를 엔진이 비었다고 본다.
+func late(b blob) int {
+	if b.epoch() {
+		return 1
+	}
+	return 0
+}
 
 // CopyTo 는 폴더 저장소의 조각을 다른 장소에 올린다. 있는 것은 덮지 않고, 아무것도 지우지 않는다. 끊기면 다음에 빠진 것부터 이어진다.
 func (x *session) CopyTo(ctx context.Context, dst engine.Repo, sec engine.Secrets, lim engine.Limits, p engine.Progress) (st engine.CopyStats, err error) {
@@ -187,11 +214,17 @@ func (x *session) CopyTo(ctx context.Context, dst engine.Repo, sec engine.Secret
 	}
 	_, full := there[heads[0]]
 	check := func() error { // 본 것은 올리기 전에 적어 둔다. 첫 복사가 며칠 걸려도 그사이에 바뀐 것을 안다
-		if err := same(lim.Seen, all, !full); err != nil {
+		old, err := same(lim.Seen, all, !full)
+		if err != nil {
 			return err
 		}
+		if len(old) == 0 { // 처음이거나, 사람이 다른 장소를 다시 정했다. 이미 있는 것은 우리 것으로 친다
+			for n, size := range there {
+				old[n] = stat{Size: size}
+			}
+		}
 		full = true
-		return remember(lim.Seen, all)
+		return remember(lim.Seen, old, all)
 	}
 	if err = check(); err != nil {
 		return
@@ -267,6 +300,7 @@ func (x *session) CopyTo(ctx context.Context, dst engine.Repo, sec engine.Secret
 				data = append(data, b)
 			}
 		}
+		slices.SortStableFunc(index, func(a, b blob) int { return cmp.Compare(late(a), late(b)) })
 		return
 	}
 

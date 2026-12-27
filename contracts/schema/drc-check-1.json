@@ -148,6 +148,9 @@
     "skew_sec": {
      "type": "integer"
     },
+    "strange": {
+     "type": "integer"
+    },
     "touched": {
      "format": "date-time",
      "type": "string"

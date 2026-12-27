@@ -177,7 +177,7 @@ func (e Engine) Open(ctx context.Context, r engine.Repo, s engine.Secrets, o eng
 			args = append(args, "--disable-tls")
 		}
 		if !o.At.IsZero() {
-			args = append(args, "--point-in-time="+o.At.UTC().Format(time.RFC3339))
+			args = append(args, "--point-in-time="+o.At.UTC().Format(time.RFC3339Nano)) // 초를 자르면 그 초에 올라온 마지막 조각이 빠진다
 		}
 	} else {
 		args = append(args, "filesystem", "--path="+r.Path)

@@ -121,7 +121,7 @@ func Judge(t Target, evs []Evidence, now time.Time) Verdict {
 		if s.Place == PlaceFar {
 			v.Locks[s.ID] = b.lock(s)
 			if b.tampered(s.ID).After(time.Time{}) {
-				v.Alarms = append(v.Alarms, Reason{Fail, "tampered", "누가 다른 장소의 사본을 숨기거나 덮거나 지우려 했습니다. 열쇠를 바꾸세요", nil})
+				v.Alarms = append(v.Alarms, Reason{Fail, "tampered", "누가 다른 장소의 저장소를 건드렸습니다(덮기, 숨기기, 지우기, 낯선 조각 올리기 가운데 하나). 열쇠를 바꾸세요", nil})
 			}
 		}
 	}
@@ -1023,7 +1023,7 @@ func (b *book) lock(s Store) Axis {
 	return Axis{"ok", fmt.Sprintf("가장 먼저 풀리는 잠금까지 %d일. %s", int(min(left, time.Duration(fit.Value.Days)*24*time.Hour).Hours()/24), how), ""}
 }
 
-// tampered 는 누가 다른 장소의 조각을 숨기거나 덮거나, 사본을 지우거나, 열리지 않게 한 것을 마지막으로 안 시각이다.
+// tampered 는 누가 다른 장소의 조각을 숨기거나 덮거나, 낯선 조각을 올리거나, 사본을 지우거나, 열리지 않게 한 것을 마지막으로 안 시각이다.
 // 사람이 확인해도 사실은 사라지지 않으므로, 그 뒤에 되살려 봐야 풀린다. 개수가 아니라 때를 본다. 같은 조각을 또 덮으면 개수는 그대로다.
 func (b *book) tampered(store string) (at time.Time) {
 	var touched time.Time

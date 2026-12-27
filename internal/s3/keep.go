@@ -15,25 +15,28 @@ func whole(err error) bool {
 	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, engine.ErrUnreachable) || errors.Is(err, ErrKey) || errors.Is(err, ErrClock)
 }
 
-// patient 는 잠깐 바쁘거나 끊긴 것을 몇 번 다시 해 본다.
-func patient(ctx context.Context, f func() (Lock, error)) (l Lock, err error) {
+// again 은 잠깐 바쁘거나 끊긴 것을 몇 번 다시 해 본다.
+func again[T any](ctx context.Context, f func() (T, error)) (v T, err error) {
 	for try := 1; ; try++ {
-		if l, err = f(); !errors.Is(err, engine.ErrUnreachable) || try >= 4 {
+		if v, err = f(); !errors.Is(err, engine.ErrUnreachable) || try >= 4 {
 			return
 		}
 		select {
 		case <-time.After(time.Duration(try) * time.Second):
 		case <-ctx.Done():
-			return l, ctx.Err()
+			return v, ctx.Err()
 		}
 	}
 }
 
+// known은 우리가 올린 이름들이다(engine.Sent). 그 밖의 조각이 섞여 있으면 남이 손댄 것이다. 엔진은 새 색인을 보면 믿는다.
+// 올리는 열쇠만 훔쳐도, 덮거나 숨기지 않고 가짜 색인을 더해 진짜를 못 찾게 할 수 있다. nil이면 보지 않는다.
+//
 // Keep 은 잠금 지기다(DESIGN 7.4). 모든 조각의 처음 판을 보고, 남은 날이 below보다 적으면 days로 늘린다.
 //
 // 처음 판을 지키는 까닭: 남이 같은 이름으로 쓰레기를 덮으면 가장 새 판은 쓰레기다. 새 판만 늘리면 진짜가 먼저 풀린다.
 // 숨겨진 것도 늘린다. 안 늘리면 모두 숨기고 잠금이 끝나기를 기다릴 수 있다.
-func Keep(ctx context.Context, r engine.Repo, read, lock engine.Secrets, days, below int, now time.Time, p engine.Progress) (v core.CheckValue, err error) {
+func Keep(ctx context.Context, r engine.Repo, read, lock engine.Secrets, days, below int, now time.Time, known map[string]bool, p engine.Progress) (v core.CheckValue, err error) {
 	type piece struct {
 		first  Object
 		vers   []Object
@@ -81,7 +84,7 @@ func Keep(ctx context.Context, r engine.Repo, read, lock engine.Secrets, days, b
 		go func() {
 			defer wg.Done()
 			for o := range work {
-				l, err := patient(ctx, func() (Lock, error) { return k.Lock(ctx, o.Name, o.Version) })
+				l, err := again(ctx, func() (Lock, error) { return k.Lock(ctx, o.Name, o.Version) })
 				if whole(err) {
 					stop(err)
 					return
@@ -89,7 +92,7 @@ func Keep(ctx context.Context, r engine.Repo, read, lock engine.Secrets, days, b
 				open := l.Mode != "COMPLIANCE" || !l.Until.After(now)
 				short := open || l.Until.Sub(now) < time.Duration(below)*24*time.Hour
 				if short {
-					l, err = patient(ctx, func() (Lock, error) {
+					l, err = again(ctx, func() (Lock, error) {
 						if err := k.Extend(ctx, o.Name, o.Version, want); err != nil {
 							return l, err
 						}
@@ -120,7 +123,12 @@ func Keep(ctx context.Context, r engine.Repo, read, lock engine.Secrets, days, b
 		}()
 	}
 feed:
-	for _, q := range all {
+	for n, q := range all {
+		if known != nil && !known[n] && len(q.vers) > 0 && q.vers[0].Mod.After(v.Touched) {
+			v.Touched, v.Strange = q.vers[0].Mod, v.Strange+1
+		} else if known != nil && !known[n] {
+			v.Strange++
+		}
 		if at := foreign(q.all); at.After(v.Touched) {
 			v.Touched = at
 		}

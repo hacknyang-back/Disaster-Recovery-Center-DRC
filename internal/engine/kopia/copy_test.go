@@ -306,3 +306,82 @@ func TestCopyRefusesAnotherRepo(t *testing.T) {
 		t.Fatalf("다른 저장소를 섞었다: %v", err)
 	}
 }
+
+// 엔진은 색인이 쌓이면 시대를 넘기고, 그 표시(xe1, xe2)를 저장소 맨 위에 둔다. 표시가 안 가면 다른 장소에서는 그 뒤의 사본이 통째로 안 보인다.
+// 시대는 하루가 지나야 넘어가므로 표시만 흉내 낸다. 엔진은 이름만 본다.
+func TestCopyCrossesEpochs(t *testing.T) {
+	p := newPlace(t)
+	p.write("a", 1000)
+	p.backup("folder")
+	if _, err := p.copy(t.Context(), nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"xe1", "xe2", "xe3"} {
+		if err := os.WriteFile(filepath.Join(p.office.Path, n+".f"), []byte("표시"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p.write("b", 1000)
+	s, _ := p.backup("folder")
+	if _, err := p.copy(t.Context(), nil); err != nil {
+		t.Fatal(err)
+	}
+	x, l, err := p.open(time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range l {
+		if q.ID == s.ID {
+			p.same(x, s.ID)
+			return
+		}
+	}
+	t.Fatalf("시대가 바뀐 뒤의 사본이 다른 장소에 보이지 않는다: %d개만 보인다", len(l))
+}
+
+// 견줄 목록에는 사무실에서 정리한 조각도 남는다. 그래야 다른 장소에 있는 것 가운데 우리가 올리지 않은 것을 안다.
+func TestSeenListRemembersWhatWePruned(t *testing.T) {
+	p := newPlace(t)
+	p.write("a", 1000)
+	p.backup("folder")
+	if _, err := p.copy(t.Context(), nil); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(p.lim.Seen)
+	x, err := p.e.Open(t.Context(), p.office, p.sec, engine.OpenOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.write("a", 2000)
+	p.backup("folder")
+	l, _ := x.List(t.Context())
+	for _, s := range l[:1] {
+		if _, err := x.(*session).run(t.Context(), "snapshot", "delete", s.ID, "--delete"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := x.(*session).run(t.Context(), "maintenance", "run", "--full", "--safety=none"); err != nil {
+		t.Fatal(err)
+	}
+	_ = x.Close()
+	if _, err := p.copy(t.Context(), nil); err != nil {
+		t.Fatal(err)
+	}
+	known, err := engine.Sent(p.lim.Seen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := s3.New(p.srv.Repo(far), p.srv.Read.Secrets(""))
+	defer c.Close()
+	if err := c.List(t.Context(), "", func(o s3.Object) error {
+		if !known[o.Name] {
+			t.Errorf("우리가 올린 %s가 목록에 없다", o.Name)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(b) == 0 {
+		t.Fatal("목록이 비었다")
+	}
+}

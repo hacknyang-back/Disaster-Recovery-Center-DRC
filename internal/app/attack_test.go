@@ -5,14 +5,17 @@ package app
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/core"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/drill"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/engine"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/paper"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/rescue"
@@ -107,26 +110,13 @@ func TestSnapshotsDeletedWithTheEngine(t *testing.T) {
 	if c := v.farCell(); c.State != core.Proven {
 		t.Fatalf("%+v", c)
 	}
-	d := t.TempDir()
-	run := func(args ...string) string {
-		t.Helper()
-		x := exec.Command(os.Getenv("DRC_TEST_KOPIA"), args...)
-		x.Env = []string{"HOME=" + d, "PATH=/usr/bin:/bin", "KOPIA_CONFIG_PATH=" + d + "/c", "KOPIA_CHECK_FOR_UPDATES=false", "KOPIA_PASSWORD=" + v.sheet.Password}
-		out, err := x.CombinedOutput()
-		if err != nil && !strings.Contains(string(out), "failed to delete session marker") { // 임시 표시를 못 지웠을 뿐, 사본은 이미 목록에서 빠졌다
-			t.Fatalf("%v: %v\n%s", args[:2], err, out)
-		}
-		return string(out)
-	}
-	run("repository", "connect", "s3", "--endpoint="+v.srv.Endpoint, "--disable-tls", "--bucket="+v.srv.Bucket, "--prefix="+farPrefix, "--region=us-east-1", "--access-key="+v.srv.Up.Access, "--secret-access-key="+v.srv.Up.Secret)
+	run := engineOf(t, v.srv, v.sheet.Password)
 	newest := v.a.runs(v.item)
 	last := newest[len(newest)-1].Snapshot
 	// 옛 사본이 가장 새것이라고 적은 거짓 표시를 진짜 바로 뒤에 올린다
 	old := newest[0]
 	lie, _ := json.Marshal(s3.Done{Format: "drc.done/1", At: time.Now(), Copies: []core.SnapRef{{Item: v.item, Snapshot: old.Snapshot, AsOf: old.AsOf, Kind: "folder"}}})
-	c := s3.New(engine.Repo{Endpoint: v.srv.Endpoint, Bucket: v.srv.Bucket, Prefix: s3.Beside(farPrefix, "done"), Region: "us-east-1", Insecure: true}, v.srv.Up.Secrets(""))
-	defer c.Close()
-	must(t, c.Put(ctx, "zz-lie.json", bytes.NewReader(lie)))
+	v.putMark(string(lie))
 	v.gap()
 	run("snapshot", "delete", last, "--delete")
 	if out := run("snapshot", "list", "--all", "--no-incomplete"); strings.Contains(out, last) {
@@ -194,4 +184,134 @@ func TestForgottenListStopsTheCopy(t *testing.T) {
 		t.Error("같은 자리인데 번호가 바뀌었다")
 	}
 	v.ok(v.a.Copy(v.id))
+}
+
+// engineOf 는 도둑의 엔진이다. 종이의 암호와 올리는 열쇠로 다른 장소에 바로 붙는다.
+func engineOf(t *testing.T, srv *s3test.Server, password string) func(args ...string) string {
+	d := t.TempDir()
+	run := func(args ...string) string {
+		t.Helper()
+		x := exec.Command(os.Getenv("DRC_TEST_KOPIA"), args...)
+		x.Env = []string{"HOME=" + d, "PATH=/usr/bin:/bin", "KOPIA_CONFIG_PATH=" + d + "/c", "KOPIA_CHECK_FOR_UPDATES=false", "KOPIA_PASSWORD=" + password}
+		out, err := x.CombinedOutput()
+		if err != nil && !strings.Contains(string(out), "failed to delete session marker") { // 임시 표시를 못 지웠을 뿐, 사본은 이미 목록에서 빠졌다
+			t.Fatalf("%v: %v\n%s", args[:2], err, out)
+		}
+		return string(out)
+	}
+	run("repository", "connect", "s3", "--endpoint="+srv.Endpoint, "--disable-tls", "--bucket="+srv.Bucket, "--prefix="+farPrefix, "--region=us-east-1", "--access-key="+srv.Up.Access, "--secret-access-key="+srv.Up.Secret)
+	return run
+}
+
+func (v *victim) putMark(body string) {
+	v.t.Helper()
+	c := s3.New(v.srv.Repo(s3.Beside(farPrefix, "done")), v.srv.Up.Secrets(""))
+	defer c.Close()
+	must(v.t, c.Put(ctx, "zz-"+core.NewID("d")+".json", strings.NewReader(body)))
+}
+
+// 올리는 열쇠만으로 가짜 색인을 더한다. 덮은 것도 숨긴 것도 없다. 무엇을 빼느냐에 따라 목록은 멀쩡한데 되살아나지 않거나, 새 사본의 기록표만 사라진다.
+// 지킴이가 알아채야 하고, 종이로는 그 앞의 모습을 찾아 가장 새 사본을 되살려야 한다.
+func TestFakeIndexIsSeenAndPassed(t *testing.T) {
+	worked := 0
+	for k := 1; k <= 2; k++ {
+		v := newVictim(t)
+		rd, up := s3.New(v.srv.Repo(farPrefix), v.srv.Read.Secrets("")), s3.New(v.srv.Repo(farPrefix), v.srv.Up.Secrets(""))
+		defer rd.Close()
+		defer up.Close()
+		var l []s3.Object
+		must(t, rd.List(ctx, "xn0_", func(o s3.Object) error { l = append(l, o); return nil }))
+		slices.SortFunc(l, func(a, b s3.Object) int { return int(b.Size - a.Size) })
+		l = slices.Delete(l, k-1, k) // 큰 것 하나를 빼고 "이 시대의 색인을 합친 것"이라고 올린다
+		for _, o := range l {
+			b, err := rd.Get(ctx, o.Name, "", 1<<20)
+			must(t, err)
+			hash, _, _ := strings.Cut(strings.TrimPrefix(o.Name, "xn0_"), "-s")
+			must(t, up.Put(ctx, fmt.Sprintf("xs0_%s-s0123456789abcdef-c%d", hash, len(l)), bytes.NewReader(b)))
+		}
+		for _, n := range []string{"xe1", "xe2"} {
+			must(t, up.Put(ctx, n, strings.NewReader("표시")))
+		}
+		runs := v.a.runs(v.item)
+		r := v.rescue("처음")
+		if !r.OK || r.Snapshot != runs[len(runs)-1].Snapshot {
+			t.Errorf("%+v", r)
+		}
+		if strings.Contains(strings.Join(r.Notes, " "), "모습으로 열었습니다") {
+			worked++
+		}
+		_, _ = v.a.Wait(ctx, v.a.KeepLocks(v.id).ID)
+		if len(v.a.Verdict().Alarms) == 0 {
+			t.Error("우리가 올리지 않은 색인이 있는데 아무 말이 없다")
+		}
+	}
+	if worked == 0 {
+		t.Fatal("공격이 흉내 나지 않았다")
+	}
+}
+
+// 거짓 표시를 아무리 올려도 옛날 것을 되살리게 하지 못한다. 다만 "됐다"고는 하지 않는다.
+func TestForgedMarksDoNotChooseThePast(t *testing.T) {
+	v := newVictim(t)
+	for i := range 30 {
+		b, _ := json.Marshal(s3.Done{Format: "drc.done/1", At: time.Now(), Copies: []core.SnapRef{{Item: v.item, Snapshot: fmt.Sprint("없는 것", i), AsOf: time.Now().Add(20 * time.Hour), Kind: "folder"}}})
+		v.putMark(string(b))
+	}
+	v.gap()
+	v.next("나중")
+	runs := v.a.runs(v.item)
+	last := runs[len(runs)-1].Snapshot
+	if r := v.rescue("처음", "나중"); r.OK || r.Snapshot != last || !strings.Contains(r.Text, "거짓 표시일 수도") {
+		t.Errorf("%+v", r)
+	}
+	v = newVictim(t)
+	v.putMark("읽을 수 없는 표시")
+	if r := v.rescue("처음"); r.OK || !strings.Contains(r.Text, "알 수 없습니다") {
+		t.Errorf("다 보지 못했는데 됐다고 한다: %+v", r)
+	}
+}
+
+// 변경 기록은 표시보다 자주 간다. 마지막 표시 뒤에 간 것을 엔진으로 지워도 알아채고 찾아온다.
+func TestLogsDeletedAfterTheLastMark(t *testing.T) {
+	w := newDB(t)
+	w.real = true
+	srv := s3test.New(t, 30, farPrefix)
+	w.backup()
+	id, _ := w.far(srv, false)
+	w.ok(w.a.Copy(id))
+	for range 2 {
+		time.Sleep(3 * time.Second)
+		w.pg.SQL("shop", `insert into "주문"("손님","금액") select 9, i from generate_series(1,77) i`)
+		w.log()
+		w.ok(w.a.Copy(id))
+	}
+	want := w.pg.One("shop", sumOf)
+	_, sheet, err := w.a.MakePaper("")
+	must(t, err)
+	w.pg.Stop()
+	time.Sleep(3 * time.Second)
+	run := engineOf(t, srv, sheet.Password)
+	x, err := w.a.eng.Open(ctx, sheet.Store.Repo(), sheet.Secrets(), engine.OpenOpts{ReadOnly: true})
+	must(t, err)
+	all, err := x.List(ctx)
+	must(t, err)
+	_ = x.Close()
+	n := 0
+	for _, s := range all {
+		if s.Tags["kind"] == engine.KindLog {
+			if n++; n > 1 { // 전체 사본과 함께 간 첫 기록만 남긴다
+				run("snapshot", "delete", s.ID, "--delete")
+			}
+		}
+	}
+	if n < 3 {
+		t.Fatalf("변경 기록이 %d개뿐이다", n)
+	}
+	l, err := rescue.Run(ctx, rescue.Options{Paper: sheet, Engine: w.a.eng, Into: filepath.Join(t.TempDir(), "새"), Host: drill.Host{Plat: w.a.plat, Programs: bin}, PG: w.pg.Bin})
+	if err != nil || len(l) != 1 || !l[0].OK || !strings.Contains(strings.Join(l[0].Notes, " "), "모습으로 열었습니다") {
+		t.Fatalf("%v %+v", err, l)
+	}
+	if got := w.query(filepath.Join(l[0].Path, "data"), sumOf); got != want {
+		t.Errorf("%s, 원본 %s", got, want)
+	}
 }
