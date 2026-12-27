@@ -117,7 +117,7 @@ func (a *App) handOver(dir string) (open bool, err error) {
 
 // reach 는 보관하는 곳에 쓰기 전에 본다. 공유 폴더면 저장해 둔 계정으로 먼저 잇는다. 보관하는 폴더가 링크로 바뀌어 있으면 쓰지 않는다.
 func (a *App) reach(p string) error {
-	if err := a.joinShare(p); err != nil {
+	if err := a.joinStore(p); err != nil {
 		return err
 	}
 	if _, err := os.Lstat(p); err != nil {
@@ -165,7 +165,7 @@ func (a *App) backupJob(ctx context.Context, j *Job) (any, error) {
 func (a *App) backupWindows(ctx context.Context, j *Job, it core.Item, s core.Store, r *core.Run) ([]engine.Snapshot, error) {
 	root := it.Scope.Path
 	past := a.runs(it.ID)
-	if err := a.joinShare(root); err != nil {
+	if err := a.joinSource(root); err != nil {
 		return nil, err
 	}
 	if st, err := os.Stat(root); err != nil || !st.IsDir() {

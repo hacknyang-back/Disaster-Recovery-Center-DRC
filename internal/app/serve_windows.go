@@ -381,7 +381,7 @@ func (d *desk) store(r *http.Request, who *windows.Caller, p *string, body func(
 	}
 	writable := who.Writable
 	if windows.ShareOf(at) != "" {
-		if err := d.a.joinShare(at); err != nil {
+		if err := d.a.joinStore(at); err != nil {
 			return nil, err
 		}
 		if err := d.a.lentBy(at, who.SID, who.Admin); err != nil {
@@ -470,7 +470,19 @@ func shareName(share string) string {
 	return "share." + hex.EncodeToString(h[:12])
 }
 
-func (a *App) joinShare(p string) error {
+// joinStore 는 보관하는 곳이 공유 폴더면 맡긴 계정으로 잇는다. joinSource 는 지킬 폴더가 그럴 때다. 못 들어간 곳이 어디인지 바르게 말하려고 나눈다.
+func (a *App) joinStore(p string) error  { return a.joinShare(p, engine.ErrUnreachable) }
+func (a *App) joinSource(p string) error { return a.joinShare(p, noSource{}) }
+
+// noSource 는 지킬 폴더가 없을 때와 같은 갈래(os.ErrNotExist)다. 보관하는 곳은 멀쩡할 수 있다.
+type noSource struct{}
+
+func (noSource) Error() string {
+	return "지킬 폴더가 있는 공유 폴더에 들어가지 못했습니다"
+}
+func (noSource) Is(target error) bool { return target == fs.ErrNotExist }
+
+func (a *App) joinShare(p string, what error) error {
 	share := windows.ShareOf(p)
 	if share == "" {
 		return nil
@@ -490,7 +502,7 @@ func (a *App) joinShare(p string) error {
 		return errors.New("공유 폴더의 계정을 읽지 못했습니다. drc share로 다시 넣어 주세요")
 	}
 	if err := windows.JoinShare(share, k.User, k.Password); err != nil {
-		return fmt.Errorf("%w\n%w", engine.ErrUnreachable, err)
+		return fmt.Errorf("%w\n%w", what, err)
 	}
 	return nil
 }

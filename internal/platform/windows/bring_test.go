@@ -31,3 +31,18 @@ func TestBringStopsAtMeasuredSize(t *testing.T) {
 		t.Errorf("재어 둔 크기보다 크면 멈춰야 한다: %v", err)
 	}
 }
+
+// 공유 폴더의 맨 위는 끝에 \가 붙기도 하고 안 붙기도 한다. filepath.Rel로 견주면 끝나지 않는다.
+func TestInside(t *testing.T) {
+	for _, c := range []struct {
+		p, dir string
+		want   bool
+	}{
+		{`\\nas\s\`, `\\nas\s`, true}, {`\\nas\s`, `\\nas\s\`, true}, {`\\nas\s\안`, `\\nas\s`, true}, {`\\nas\s2`, `\\nas\s`, false},
+		{`C:\`, `C:\`, true}, {`c:\회사\문서`, `C:\회사`, true}, {`C:\회사`, `C:\`, true}, {`C:\회사2`, `C:\회사`, false}, {`C:\회사`, `C:\회사\문서`, false}, {`D:\회사`, `C:\회사`, false}, {`C:\회사\..\남`, `C:\회사`, false},
+	} {
+		if got := Inside(c.p, c.dir); got != c.want {
+			t.Errorf("%s 안에 %s: %v", c.dir, c.p, got)
+		}
+	}
+}

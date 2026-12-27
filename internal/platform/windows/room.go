@@ -192,10 +192,15 @@ func renamed(s string, binds []platform.Bind) string {
 	return s
 }
 
+// inside 는 p가 dir이거나 그 안인지다. 둘 다 진짜 경로(Final)여야 한다. filepath.Rel은 쓰지 않는다:
+// 공유 폴더의 맨 위는 끝에 \가 붙기도 하고 안 붙기도 하는데, Rel(`\\서버\이름`, `\\서버\이름\`)은 끝나지 않는다(Go 1.27.5).
 func inside(p, dir string) bool {
-	rel, err := filepath.Rel(dir, p)
-	return err == nil && (rel == "." || filepath.IsLocal(rel))
+	p, dir = strings.TrimRight(filepath.Clean(p), `\`)+`\`, strings.TrimRight(filepath.Clean(dir), `\`)+`\`
+	return len(p) >= len(dir) && strings.EqualFold(p[:len(dir)], dir)
 }
+
+// Inside 는 화면의 부탁을 확인하는 쪽이 쓴다.
+func Inside(p, dir string) bool { return inside(p, dir) }
 
 // Sandbox 는 떼어 놓은 칸에서 프로그램을 켠다. 칸을 만들지 못했으면 ErrNoIsolation이다.
 func (w Windows) Sandbox(ctx context.Context, s platform.SandboxSpec) (proc.Result, error) {

@@ -56,7 +56,7 @@ func (a *App) putPerson(folder string, c *windows.Caller) error {
 
 // enter 는 지킬 폴더를 받아들이기 바로 앞에서 부른다.
 func (a *App) enter(folder string, c *windows.Caller) error {
-	if err := a.joinShare(folder); err != nil {
+	if err := a.joinSource(folder); err != nil {
 		return err
 	}
 	if err := a.lentBy(folder, c.SID, c.Admin); err != nil {
@@ -223,11 +223,16 @@ func (a *App) rulesStay(body []byte, who *windows.Caller) error {
 	if len(rules) == 0 {
 		return nil
 	}
+	for _, r := range slices.Concat(q.Scope.Exclude, q.Scope.Must) { // 받아 놓으면 "뺄 것"은 말없이 빠지지 않고, "꼭 있어야 하는 것"은 늘 거짓 빨강이 된다
+		if strings.ContainsAny(r, "*?") {
+			return fmt.Errorf("*나 ?로 적은 무늬는 \"늘 바뀌는 파일\"에만 쓸 수 있습니다. 뺄 것과 꼭 있어야 하는 것은 폴더나 파일의 이름을 그대로 적어 주세요: %s", r)
+		}
+	}
 	if windows.ShareOf(root) != "" { // 부탁한 사람의 로그인이 아니라 맡긴 계정으로 본다. 맡긴 사람이 아니면 볼 수 없다
 		if err := a.lentBy(root, who.SID, who.Admin); err != nil {
 			return err
 		}
-		if err := a.joinShare(root); err != nil {
+		if err := a.joinSource(root); err != nil {
 			return err
 		}
 		return stay(root, rules)
@@ -244,8 +249,7 @@ func stay(root string, rules []string) error {
 		at := filepath.Join(root, rel)
 		_, err := os.ReadDir(at)
 		if err == nil {
-			var in string
-			if in, err = filepath.Rel(root, windows.Final(at)); err != nil || !filepath.IsLocal(in) {
+			if !windows.Inside(windows.Final(at), root) {
 				err = errOutside
 			}
 		}
@@ -266,6 +270,9 @@ func stay(root string, rules []string) error {
 				break // 없는 폴더다. 저장하는 쪽도 여기서 멈춘다
 			}
 			if errors.Is(err, errOutside) {
+				if at == "" {
+					return fmt.Errorf("지킬 폴더가 이제 다른 곳을 가리켜서 규칙을 정할 수 없습니다: %s", root)
+				}
 				return fmt.Errorf("%s 은(는) 다른 곳을 가리키는 링크라서 그 안의 것은 정할 수 없습니다: %s", at, rule)
 			}
 			if err != nil {

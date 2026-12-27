@@ -44,7 +44,8 @@
 27. `CHANGELOG.md`에 0.3.0 칸: "Windows판이 나왔다. 폴더와 외장 디스크를 고르면 백업하고 날짜별로 되살린다. 설치 파일에는 서명이 없다. PostgreSQL은 아직 리눅스에서만"
 28. `kopia.go`의 `Backup`: 뺄 것(`--add-ignore`)을 한 명령줄로 넘긴다. Windows에서는 32,767자를 넘으면 백업이 통째로 실패해서, 많을 때만 나눠 거는 `LongBackup`(`long_windows.go`)을 따로 두었다. 공통이 나눠 걸게 되면 지운다
 29. `manifest.Missing`은 Windows의 정션을 링크로 보지 않는다(Go의 `EvalSymlinks`가 그렇다). Windows는 앞에서 따로 거른다(`missing`)
-30. 좁은 폭(휴대폰)에서 되살리기 표가 옆으로 넘친다
+30. `internal/app/app.go`의 `inside`: `filepath.Rel`은 `\\서버\이름`과 `\\서버\이름\`를 견주면 끝나지 않는다(Go 1.27.5). Windows에서는 글자를 직접 견주는 것이 안전하다. 리눅스에는 영향이 없다
+31. 좁은 폭(휴대폰)에서 되살리기 표가 옆으로 넘친다
 
 ## 3. 뜻이 부딪힌 것
 

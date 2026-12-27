@@ -10,7 +10,7 @@
 | GitHub의 다른 Windows Server 2025 (다른 작업) | 사본과 복구 종이의 값만 받아 되살리기. 노아로 한 번, 종이의 명령만으로 한 번 |
 | Windows 11 한 대 | 빌드, 관리자 권한이 필요 없는 단위 시험 |
 
-만든 Windows 11에서는 공통 시험 둘(`TestEmptyIsMissing`, `TestDBFoldersAreNotCopied`)이 **떨어집니다.** 심볼릭 링크를 만드는 시험인데 보통 권한으로는 링크를 만들 수 없어서입니다. 링크를 만들 수 있는 GitHub의 Windows에서는 통과합니다.
+공통 시험 둘(`TestEmptyIsMissing`, `TestDBFoldersAreNotCopied`)은 심볼릭 링크를 만듭니다. 보통 권한의 Windows에서는 "개발자 모드"를 켜야 통과합니다. 만든 Windows 11에서도 켜고 돌렸습니다.
 
 외장 디스크는 가상 디스크(VHDX)로, 공유 폴더는 같은 컴퓨터의 공유 폴더(`\\127.0.0.1`)로 대신했습니다.
 

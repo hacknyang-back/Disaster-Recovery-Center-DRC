@@ -264,8 +264,8 @@ func TestRulesDoNotLookThroughJunctions(t *testing.T) {
 	save := func(rule string) error {
 		return o.web("POST", "/api/item", map[string]any{"id": it.ID, "name": it.Name, "scope": map[string]any{"must": []string{rule}}, "goal": it.Goal, "schedule": it.Schedule}, &ok)
 	}
-	for _, r := range []string{"문/" + norm.NFD.String("비밀.txt"), "문/비밀.txt", "문/없다.txt", norm.NFD.String("문") + "/비밀.txt", "문./" + norm.NFD.String("비밀.txt"), "문 /비밀.txt", "문::$INDEX_ALLOCATION/비밀.txt", "막힘/" + norm.NFD.String("있다.txt"), "막힘/없다.txt"} {
-		if err := save(r); err == nil || !strings.Contains(err.Error(), "정할 수 없습니다") && !strings.Contains(err.Error(), "폴더 밖을 가리키거나") {
+	for _, r := range []string{"문/" + norm.NFD.String("비밀.txt"), "문/비밀.txt", "문/없다.txt", norm.NFD.String("문") + "/비밀.txt", "문./" + norm.NFD.String("비밀.txt"), "문 /비밀.txt", "문::$INDEX_ALLOCATION/비밀.txt", "막힘/" + norm.NFD.String("있다.txt"), "막힘/없다.txt", "안/*.txt", "한글?.txt"} {
+		if err := save(r); err == nil || !strings.Contains(err.Error(), "정할 수 없습니다") && !strings.Contains(err.Error(), "에만 쓸 수 있습니다") && !strings.Contains(err.Error(), "폴더 밖을 가리키거나") {
 			t.Errorf("%q: 있든 없든 똑같이 거절해야 한다: %v", r, err)
 		}
 	}
@@ -278,6 +278,15 @@ func TestRulesDoNotLookThroughJunctions(t *testing.T) {
 		if got := o.a.Target().Items[0].Scope.Volatile; !slices.Equal(got, []string{r}) {
 			t.Errorf("무늬가 그대로 저장돼야 한다: %q", got)
 		}
+	}
+	for _, r := range []string{"문/*.log", "막힘/*.log"} { // 무늬여도 앞의 폴더는 본다
+		err := o.web("POST", "/api/item", map[string]any{"id": it.ID, "name": it.Name, "scope": map[string]any{"volatile": []string{r}}, "goal": it.Goal, "schedule": it.Schedule}, &ok)
+		if err == nil || !strings.Contains(err.Error(), "정할 수 없습니다") {
+			t.Errorf("%q: %v", r, err)
+		}
+	}
+	if err := o.web("POST", "/api/item", map[string]any{"id": it.ID, "name": it.Name, "scope": map[string]any{"exclude": []string{"임시*/x"}}, "goal": it.Goal, "schedule": it.Schedule}, &ok); err == nil || !strings.Contains(err.Error(), "에만 쓸 수 있습니다") {
+		t.Errorf("빼지도 않을 무늬를 받았다: %v", err)
 	}
 	must(t, save("없는 폴더/아직 없는 것.txt")) // 나중에 생길 것도 정할 수 있다
 	must(t, os.Rename(src, src+" 옮김")) // 더한 다음에 폴더를 남의 폴더로 가는 정션으로 바꿔도 따라가지 않는다

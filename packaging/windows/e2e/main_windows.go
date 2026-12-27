@@ -648,6 +648,52 @@ func here(setup, out string) {
 		err = me.web("POST", "/api/restore", map[string]string{"item": item, "store": store, "snapshot": r.Snapshot, "parent": `\\127.0.0.1\nas`}, nil)
 		check(refused(err) && strings.Contains(err.Error(), "공유 폴더에는 바로"), "공유 폴더로 되살리기는 시작하기 전에 거절한다", err)
 		drill("공유 폴더의 사본을 되살려 본다", core.Partial)
+
+		// 공유 폴더의 맨 위를 지킨다
+		before := map[string]bool{}
+		for _, i := range me.state().Target.Items {
+			before[i.ID] = true
+		}
+		need(os.MkdirAll(`C:\noah-src\안`, 0o755))
+		need(os.WriteFile(`C:\noah-src\안\장부.txt`, []byte("공유 폴더의 장부"), 0o644))
+		must("icacls", `C:\noah-src`, "/grant", "*"+nas.sid+":(OI)(CI)(RX)")
+		func() {
+			b, err := powershell("-Command", "New-SmbShare -Name src -Path C:\\noah-src -FullAccess noah-nas | Out-Null").CombinedOutput()
+			need(err, string(b))
+		}()
+		need(ask(me.pipe(), "", "POST", "http://drc/api/own/share", map[string]string{"share": `\\127.0.0.1\src`, "user": "noah-nas", "password": nas.pass}, nil), "지킬 공유 폴더의 계정 맡기기")
+		need(me.web("POST", "/api/folder", map[string]string{"path": `\\127.0.0.1\src`}, nil), "공유 폴더를 지킬 폴더로")
+		var shared core.Item
+		for _, i := range me.state().Target.Items {
+			if !before[i.ID] {
+				shared = i
+			}
+		}
+		fmt.Println("  지킬 공유 폴더:", shared.Scope.Path)
+		rule := func() error {
+			s := shared.Scope
+			s.Must, s.Volatile = []string{"안/장부.txt"}, []string{"안/*.log"}
+			return me.web("POST", "/api/item", map[string]any{"id": shared.ID, "name": shared.Name, "scope": s, "goal": shared.Goal, "schedule": shared.Schedule}, nil)
+		}
+		err = rule()
+		check(shared.ID != "" && err == nil, "공유 폴더의 맨 위를 지키고 규칙을 정한다", err)
+		sj := me.job("/api/backup", map[string]string{"item": shared.ID})
+		sr := as[core.Run](sj.Result)
+		check(sr.Snapshot != "" && len(sr.Problems) == 0, "공유 폴더의 자료가 백업되고, 있는 것을 없다고 하지 않는다", sj.Error, " ", sj.Detail, fmt.Sprintf("%+v", sr))
+		sx := as[app.Restored](me.job("/api/restore", map[string]string{"item": shared.ID, "store": store, "snapshot": sr.Snapshot, "parent": taken}).Result)
+		sb, err := os.ReadFile(filepath.Join(sx.Path, "안", "장부.txt"))
+		check(err == nil && string(sb) == "공유 폴더의 장부", "공유 폴더에서 담은 것이 그대로 되살아난다", err)
+		func() {
+			b, err := powershell("-Command", "Remove-SmbShare -Name src -Force; Restart-Service Noah").CombinedOutput()
+			need(err, string(b))
+		}() // 이제 지킬 공유 폴더에 닿지 못한다. 보관하는 곳은 멀쩡하다
+		need(me.enter())
+		err = rule()
+		check(refused(err) && strings.Contains(err.Error(), "지킬 폴더가 있는 공유 폴더") && !strings.Contains(err.Error(), "보관하는 곳"), "지킬 공유 폴더에 못 들어가면 규칙을 저장할 때 그렇게 말한다", err)
+		sj = me.job("/api/backup", map[string]string{"item": shared.ID})
+		check(strings.Contains(sj.Error, "지킬 폴더가 있는 공유 폴더") && !strings.Contains(sj.Error, "보관하는 곳"), "백업도 보관하는 곳을 탓하지 않는다", sj.Error)
+		need(me.web("POST", "/api/item/remove", map[string]string{"id": shared.ID}, nil))
+
 		x, j := restore(me, r.Snapshot, "")
 		g := key.Mark(x.Path)
 		check(j.Error == "" && g.Perfect(), "공유 폴더에서 되살린 것이 정답지와 같다", j.Error, g)
