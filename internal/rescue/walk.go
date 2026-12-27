@@ -17,6 +17,7 @@ const (
 	back   tried = iota // 되살아났고 원본과 같다
 	stuck               // 여기의 탈이다(디스크가 찼다, PostgreSQL이 없다). 더 해 봐도 소용없다
 	broken              // 이 사본은 못 쓴다
+	odd                 // 켜지지 않거나 부탁한 데까지 가지 않는다. 변경 기록의 탈일 수도, 이 컴퓨터의 탈일 수도 있다
 	base                // 못 쓰는 것이 DB의 전체 사본이다. 거기에 이어지는 변경 기록을 바꿔 봐야 같다
 )
 
@@ -31,7 +32,6 @@ type walk struct {
 	id   string
 	in   []int // 들춰 본 자리들. 새것부터
 	done map[string]bool
-	bad  map[string]bool // 못 쓰는 전체 사본
 	stop bool
 	n    int // 되살려 본 횟수
 }
@@ -67,8 +67,7 @@ func (w *walk) best(lo, hi time.Time, from int) int {
 		if i < from || !under(i) || !lo.IsZero() && !w.seen(i).After(lo.Add(slack)) {
 			return false
 		}
-		k := w.key(i)
-		return !w.done[k] && !w.bad[strings.Fields(k)[0]]
+		return !w.done[w.key(i)]
 	}
 	// 들춰 본 두 자리 사이에 가장 새것이 바뀌는 곳을 찾는다. 위로는 hi 바로 아래까지, 지워진 곳에서는 지워지기 바로 앞까지
 	l := slices.Clone(w.in)
@@ -112,6 +111,30 @@ func (w *walk) best(lo, hi time.Time, from int) int {
 	return g
 }
 
+// forget 은 못 쓰는 전체 사본을 빼고 다시 고르게 한다. 빈 이름이면 뺐던 것을 되돌린다.
+func (w *walk) forget(main string) {
+	if main == "" {
+		clear(w.skip)
+	} else {
+		w.skip[main] = true
+	}
+	for _, v := range w.views {
+		v.pick(w.id, w.skip)
+	}
+	clear(w.fine)
+}
+
+// denser 는 들춰 본 자리들의 가운데를 더 들춰 본다. 더 볼 것이 없으면 거짓이다.
+func (w *walk) denser() bool {
+	n := len(w.in)
+	for k, l := 1, slices.Clone(w.in); k < len(l) && len(w.views) < w.limit && w.down == nil; k++ {
+		if l[k]-l[k-1] > 1 {
+			w.at((l[k] + l[k-1]) / 2)
+		}
+	}
+	return len(w.in) > n
+}
+
 // clean 은 g에서 쓰는 사본의 조각이 다 모인 가장 이른 자리다. 색인은 여러 조각으로 나뉘어 올라가므로, 목록에 처음 보인 때에는 아직 모자랄 수 있다.
 func (w *walk) clean(g int) int {
 	k, end := w.key(g), g
@@ -129,12 +152,16 @@ func (w *walk) clean(g int) int {
 			end = first(last, end, func(i int) bool { return w.key(i) == k })
 		}
 	}
-	for step := 0; ; step = max(step*2, 1) {
-		if i := end - step; i <= g {
+	ok := func(i int) bool { return w.key(i) == k && w.whole(w.ctx, w.id, i, false) }
+	for step, no := 0, end; ; step = max(step*2, 1) {
+		i := end - step
+		if i <= g {
 			return g
-		} else if w.key(i) == k && w.whole(w.ctx, w.id, i, false) {
-			return i
 		}
+		if ok(i) {
+			return first(no, i, ok)
+		}
+		no = i
 	}
 }
 
@@ -143,7 +170,7 @@ func (w *walk) clean(g int) int {
 func (p *search) retry(ctx context.Context, id string, from int, was tried, have func() bool, restore func(i int) tried) (short string) {
 	clear(p.fine)
 	p.limit, p.down = len(p.views)+moreViews, nil
-	w := &walk{search: p, ctx: ctx, id: id, done: map[string]bool{}, bad: map[string]bool{}}
+	w := &walk{search: p, ctx: ctx, id: id, done: map[string]bool{}}
 	hurt := slices.Clone(p.d.Times) // 누가 덮거나 숨긴 때들. 새것부터
 	if !p.d.Before.IsZero() && !slices.ContainsFunc(hurt, p.d.Before.Equal) {
 		hurt = append(hurt, p.d.Before)
@@ -159,6 +186,7 @@ func (p *search) retry(ctx context.Context, id string, from int, was tried, have
 	w.in = slices.Compact(w.in)
 
 	var tops []time.Time // 해 보고 안 된 자료의 때들
+	odds := 0
 	try := func(g int) tried {
 		i := w.clean(g)
 		k := w.key(i)
@@ -175,6 +203,10 @@ func (p *search) retry(ctx context.Context, id string, from int, was tried, have
 			w.stop = true
 		case back:
 			return back
+		case odd:
+			if odds++; odds > 2 { // 세 번 다 그러면 자료의 탈이 아니기 쉽다. 큰 자료를 더 받지 않는다
+				w.stop = true
+			}
 		}
 		tops = append(tops, w.seen(i))
 		return got
@@ -183,13 +215,56 @@ func (p *search) retry(ctx context.Context, id string, from int, was tried, have
 	good := -1
 	var hi time.Time
 	since := 0
-	for n, all := 0, false; !w.over(); n++ { // 새 자료부터 간다. 안 되는 까닭이 이어지면 성큼 건너뛰고, 끝에 닿으면 건너뛴 것도 해 본다
-		g := w.best(time.Time{}, hi, since)
+	jumps, spare := 0, "" // 덮은 흔적을 거슬러 간 횟수, 앞의 전체 사본으로 바꿔 보는 중이면 뺀 사본
+	all, rounds := false, 0
+	var planHi time.Time // 앞의 전체 사본도 안 되면 갈 곳
+	planSince := 0
+	var lo time.Time             // 앞의 전체 사본으로는 같은 자료가 나올 때만 해 본다
+	for n := 0; !w.over(); n++ { // 새 자료부터 간다. 안 되는 까닭이 이어지면 성큼 건너뛰고, 끝에 닿으면 건너뛴 것도 해 본다
+		g := w.best(lo, hi, since)
 		if g < 0 {
-			if all || hi.IsZero() && since == 0 {
+			switch {
+			case spare != "": // 앞의 전체 사본이 없거나 조각이 모자란다
+				w.forget("")
+				spare, lo, hi, since = "", time.Time{}, planHi, planSince
+			case !hi.IsZero() && !all && rounds < 6: // 너무 멀리 뛰었다. 가장 옛것과 마지막에 안 된 것의 가운데로 간다
+				var low, top time.Time
+				shown := func(i int) bool { return !w.seen(i).IsZero() }
+				for k := len(w.in) - 1; k > 0; k-- { // 처음 올라온 때까지 간다
+					if shown(w.in[k-1]) {
+						if !shown(w.in[k]) {
+							first(w.in[k], w.in[k-1], shown)
+						}
+						break
+					}
+				}
+				for _, i := range w.in {
+					if t := w.seen(i); !t.IsZero() && (low.IsZero() || t.Before(low)) {
+						low = t
+					}
+				}
+				for _, t := range tops {
+					if top.IsZero() || t.Before(top) {
+						top = t
+					}
+				}
+				if low.IsZero() || top.Sub(low) <= slack {
+					all, hi, since = true, time.Time{}, 0
+					continue
+				}
+				hi, since = low.Add(top.Sub(low)>>(rounds+1)+2*slack), 0
+				if rounds++; hi.After(top) {
+					hi = top
+				}
+			case !all && (!hi.IsZero() || since > 0):
+				all, hi, since = true, time.Time{}, 0
+			case !w.denser():
+				all = true
+				n = -1
+			}
+			if n < 0 {
 				break
 			}
-			all, hi, since = true, time.Time{}, 0
 			continue
 		}
 		i := w.clean(g)
@@ -199,28 +274,45 @@ func (p *search) retry(ctx context.Context, id string, from int, was tried, have
 			good = i
 			break
 		}
-		cover := slices.IndexFunc(hurt, func(t time.Time) bool { return (when.IsZero() || t.Before(when)) && p.index(t) > i })
-		if got == base && cover < 0 { // 누가 덮은 흔적도 없이 못 쓴다. 처음부터 그랬다
-			w.bad[main] = true
+		var covers []time.Time // 그때보다 앞에 덮은 흔적들. 새것부터
+		for _, t := range hurt {
+			if (when.IsZero() || t.Before(when)) && p.index(t) > i {
+				covers = append(covers, t)
+			}
+		}
+		if got == base && spare != "" {
+			w.forget("")
+			spare, lo, hi, since = "", time.Time{}, planHi, planSince
+			continue
+		}
+		if got == base && len(covers) == 0 { // 누가 덮은 흔적도 없이 못 쓴다. 처음부터 그랬다
+			w.forget(main)
 			continue
 		}
 		if all {
 			continue
 		}
 		switch {
-		case cover >= 0 && (got == base || n == 1): // 덮은 흔적이 있으면 그 바로 앞이 가장 그럴듯하다. 거짓 흔적일 수도 있어 하나는 그냥 가 본다
-			hi, since = time.Time{}, p.index(hurt[cover])
+		case len(covers) > 0 && (got == base || n == 1): // 덮은 흔적이 있으면 그 바로 앞이 가장 그럴듯하다. 거짓 흔적일 수도 있어 하나는 그냥 가 본다
+			hi, since = time.Time{}, p.index(covers[min(1<<jumps-1, len(covers)-1)])
+			jumps++
 		case n < 4:
 			hi, since = top, 0
 		default:
-			gap := 6 * time.Hour
-			if got == broken && len(p.view(ctx, p.times[i]).use[id]) > 2 {
-				gap = 10 * time.Minute
+			gap := 24 * time.Hour
+			if len(p.view(ctx, p.times[i]).use[id]) > 2 {
+				gap = time.Hour
 			}
 			hi, since = top.Add(-gap<<(n-4)), 0
 		}
+		if got == base { // 새 변경 기록은 앞의 전체 사본에도 이어진다. 그쪽이 성하면 자료는 그대로이니 먼저 해 본다
+			w.forget(main)
+			spare, planHi, planSince = main, hi, since
+			lo, hi, since = top.Add(-3*slack), time.Time{}, 0
+		}
 	}
-	for step := 0; good >= 0 && !w.over(); step++ { // 건너뛴 것이 있으면, 되살린 것보다 더 새것도 해 본다. 바로 다음 것이 안 되면 거기가 끝이다
+	miss := 0
+	for step := 0; good >= 0 && !w.over(); step++ { // 건너뛴 것이 있으면, 되살린 것보다 더 새것도 해 본다
 		t := w.seen(good)
 		var top time.Time
 		for _, x := range tops {
@@ -240,7 +332,7 @@ func (p *search) retry(ctx context.Context, id string, from int, was tried, have
 					break
 				}
 			}
-			if g >= 0 && (w.done[w.key(g)] || w.bad[strings.Fields(w.key(g))[0]]) {
+			if g >= 0 && w.done[w.key(g)] {
 				break
 			}
 			for k, d := g, 1; g >= 0 && !w.whole(ctx, id, g, false); k, d = k-d, d*2 { // 막 올라온 때에는 조각이 모자랄 수 있다
@@ -259,8 +351,8 @@ func (p *search) retry(ctx context.Context, id string, from int, was tried, have
 		}
 		i := w.clean(g)
 		if got := try(g); got == back {
-			good = i
-		} else if step == 0 {
+			good, miss = i, 0
+		} else if miss++; miss > 3 { // 바로 위도, 그 사이도 안 된다
 			break
 		}
 	}
@@ -268,9 +360,8 @@ func (p *search) retry(ctx context.Context, id string, from int, was tried, have
 		l := slices.DeleteFunc(slices.Clone(w.in), func(i int) bool { return w.key(i) == "" || w.done[w.key(i)] })
 		slices.SortStableFunc(l, func(a, b int) int { return w.seen(b).Compare(w.seen(a)) })
 		for _, i := range l[:min(len(l), 10)] {
-			if p.whole(ctx, id, i, true) {
+			if !have() && p.whole(ctx, id, i, true) {
 				_ = restore(i)
-				break
 			}
 		}
 	}

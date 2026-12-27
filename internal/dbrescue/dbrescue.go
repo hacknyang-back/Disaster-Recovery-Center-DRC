@@ -39,6 +39,7 @@ type Result struct {
 	Major int
 	Data  string // 되살린 데이터 폴더
 	Base  bool   // 안 됐을 때, 전체 사본 쪽이 탈인가
+	Odd   bool   // 다 받았는데 켜지지 않거나 부탁한 데까지 가지 않는다. 변경 기록의 탈일 수 있다
 }
 
 // Restore 는 끝까지 한다. 오류로 끝나도 받은 자료는 지우지 않는다.
@@ -77,12 +78,12 @@ func Restore(ctx context.Context, x engine.Session, s Spec) (r Result, err error
 		}
 	}
 	for _, p := range []struct{ id, dir string }{{s.Log.ID, drill.LogDir}, {s.Base.ID, drill.DataDir}} {
-		r.Base = p.id == s.Base.ID // 여기부터는 전체 사본의 탈로 본다
+		r.Base = p.id == s.Base.ID
 		if err := fetch(p.id, p.dir); err != nil {
 			return r, err
 		}
 	}
-	r.Fetch = time.Since(t0).Seconds()
+	r.Base, r.Fetch = false, time.Since(t0).Seconds()
 	in, ro, err := drill.BindPG(r.Bin)
 	if err != nil {
 		return r, err
@@ -100,6 +101,7 @@ func Restore(ctx context.Context, x engine.Session, s Spec) (r Result, err error
 	}
 	if r.Problem != "" {
 		text := core.ProblemText([]core.Problem{{Code: r.Problem}}) + "\n" + r.Detail
+		r.Base, r.Odd = r.BadBase, r.Problem == core.ProbNotReached || r.Problem == "db_not_started"
 		if r.Problem == "corrupt" { // 받은 것이 깨져 있다. 앞의 사본이면 될 수도 있다
 			return r, engine.Detail(engine.ErrCorrupt, text)
 		}

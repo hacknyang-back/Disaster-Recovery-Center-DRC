@@ -64,6 +64,7 @@ type Result struct {
 	lost  error // 기록표를 못 읽은 까닭
 	part  tried // DB에서 못 쓰는 것이 전체 사본인가
 	err   error
+	where time.Time // 어느 때의 모습에서 되살렸나
 	seen  time.Time // 이것을 되살린 모습에서 보이던 가장 새 자료의 때
 }
 
@@ -112,12 +113,13 @@ func run(ctx context.Context, o Options, p *search, into engine.EmptyDir) (out [
 		if err != nil {
 			return nil, err
 		}
-		l, items, err := pass(ctx, x, all, round, o, into, need)
+		l, items, err := pass(ctx, x, all, round, o, into, need, p.skip)
 		if round++; err != nil && len(l) == 0 {
 			return nil, err
 		}
 		known = append(known, items...)
 		for k := range l {
+			l[k].where = p.times[i]
 			l[k].seen = p.view(ctx, p.times[i]).newest[l[k].Item]
 			if why := p.why(i); why != "" {
 				l[k].Notes = append(l[k].Notes, why)
@@ -248,7 +250,9 @@ func run(ctx context.Context, o Options, p *search, into engine.EmptyDir) (out [
 			}
 			return r.part
 		})
-		if spare != nil {
+		if spare != nil && !spare.newer(out[k]) {
+			drop(*spare)
+		} else if spare != nil {
 			out[k].Notes = append(out[k].Notes, fmt.Sprintf("더 새 사본(%s)도 되살렸지만 원본 기록표가 없어 맞는지 확인하지 못했습니다: %s", core.Stamp(spare.taken), spare.Path))
 		}
 		if ctx.Err() != nil {
@@ -296,6 +300,9 @@ func (p *search) finish(out []Result) {
 	for i := range out {
 		r := &out[i]
 		doubt := p.doubt
+		for _, v := range p.views {
+			p.blind[r.Item] = p.blind[r.Item] || p.dark(v, r.where)
+		}
 		if doubt == "" && p.blind[r.Item] {
 			doubt = "더 새 자료가 있었는지는 다 보지 못했습니다: 저장소의 지난 모습 가운데 열지 못한 것이 있습니다"
 		}
@@ -335,7 +342,7 @@ func (p *search) finish(out []Result) {
 }
 
 // pass 는 저장소를 연 모습 하나에서 되살린다. n은 몇 번째 모습인가다.
-func pass(ctx context.Context, x engine.Session, all []engine.Snapshot, n int, o Options, into engine.EmptyDir, need func(id string) bool) (out []Result, known []core.Item, err error) {
+func pass(ctx context.Context, x engine.Session, all []engine.Snapshot, n int, o Options, into engine.EmptyDir, need func(id string) bool, skip map[string]bool) (out []Result, known []core.Item, err error) {
 	// 시계가 앞으로 갔을 때 뜬 사본은 언제나 가장 새 것처럼 보인다. 지금보다 뒤의 사본은 다른 것이 없을 때만 쓴다
 	limit := time.Now().Add(5 * time.Minute)
 	truth := drill.Truths(all)
@@ -362,7 +369,7 @@ func pass(ctx context.Context, x engine.Session, all []engine.Snapshot, n int, o
 		if !core.ValidID(id) || !need(id) || s.Tags["kind"] != "folder" && s.Tags["kind"] != "base" || s.Tags["kind"] == "base" && !o.At.IsZero() && !s.DBAt().Before(o.At) || o.Item != "" && o.Item != id || !o.Before.IsZero() && s.Start.After(o.Before) {
 			continue
 		}
-		if folders = append(folders, s); better(s, last[id]) {
+		if folders = append(folders, s); !skip[s.ID] && better(s, last[id]) {
 			last[id] = s
 		}
 	}
@@ -371,6 +378,8 @@ func pass(ctx context.Context, x engine.Session, all []engine.Snapshot, n int, o
 		if s.Start.After(last[id].Start) {
 			why := "끝까지 저장되지 않아"
 			switch {
+			case skip[s.ID]:
+				why = "되살려 보니 못 쓰는 것이라"
 			case truth[s.ID] != "" && !sound(all, truth, s, o.At):
 				why = "이어지는 변경 기록이 없어"
 			case truth[s.ID] != "":
@@ -443,10 +452,10 @@ func pass(ctx context.Context, x engine.Session, all []engine.Snapshot, n int, o
 			if ctx.Err() != nil {
 				return out, nil, ctx.Err()
 			}
-			r.OK, r.Text, r.again = false, "되살리지 못했습니다: "+err.Error(), errors.Is(err, engine.ErrCorrupt)
+			r.OK, r.Text, r.again = false, "되살리지 못했습니다: "+err.Error(), hurt(err) || r.part == odd
 			r.err = err
 		}
-		if errors.Is(r.lost, engine.ErrCorrupt) && r.err == nil { // 원본 기록표를 못 읽는 것도 다친 것이다
+		if hurt(r.lost) && r.err == nil { // 원본 기록표를 못 읽는 것도 다친 것이다
 			r.again = true
 		}
 		for _, p := range passed[id] {
@@ -455,6 +464,12 @@ func pass(ctx context.Context, x engine.Session, all []engine.Snapshot, n int, o
 		out = append(out, r)
 	}
 	return out, newest.Items, nil
+}
+
+// hurt 는 저장소가 다친 탓인가다. 도둑이 제 열쇠로 잠가 덮거나 꺼내기 어려운 곳으로 옮겨 놓으면, 깨졌다는 말이 아니라 권한이 없다거나 모르는 말이 나온다.
+// 여기의 탈(디스크, PostgreSQL)과 끊긴 줄은 아니다.
+func hurt(err error) bool {
+	return errors.Is(err, engine.ErrCorrupt) || errors.Is(err, engine.ErrUnknown) || errors.Is(err, engine.ErrDenied)
 }
 
 func nth(n int) string {
@@ -548,8 +563,11 @@ func db(ctx context.Context, x engine.Session, into string, all []engine.Snapsho
 		Say: func(t string) { o.Say(r.Name + ": " + t) }})
 	r.Fetch, r.Replay, r.Compare, r.Rows, r.Bytes, r.DB, r.Notes, r.Missing = q.Fetch, q.Start+q.Replay, q.Compare, q.Rows, whole.Bytes, &q.DB, q.Notes, q.Missing
 	if err != nil {
-		if q.Base {
+		switch {
+		case q.Base:
 			r.part = base
+		case q.Odd:
+			r.part = odd
 		}
 		return err
 	}

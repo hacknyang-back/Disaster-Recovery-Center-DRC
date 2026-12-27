@@ -171,7 +171,7 @@ func (p *past) run() []Result {
 	slices.SortStableFunc(p.events, func(a, b event) int { return a.at.Compare(b.at) })
 	slices.SortStableFunc(p.marks, func(a, b s3.Mark) int { return b.At.Compare(a.At) })
 	o := Options{Engine: p, Paper: paper.Paper{Password: "x", Store: paper.Place{Kind: "s3", Bucket: "b"}}, Say: func(string) {}}
-	q := &search{o: o, marks: p.marks, d: p.d, times: []time.Time{{}}, views: map[int64]*view{}, fine: map[int]bool{}, blind: map[string]bool{}, doubt: p.doubt}
+	q := &search{o: o, marks: p.marks, d: p.d, times: []time.Time{{}}, skip: map[string]bool{}, views: map[int64]*view{}, fine: map[int]bool{}, blind: map[string]bool{}, doubt: p.doubt}
 	var l []time.Time
 	for _, e := range p.events {
 		l = append(l, e.at)
@@ -359,7 +359,7 @@ func TestDBMomentNeedsBaseAndLog(t *testing.T) {
 			p.marks = append(p.marks, s3.Mark{At: day(36.1)}) // 빈 거짓 표시
 			p.junk(day(36.2), 5000)
 			slices.SortStableFunc(p.events, func(a, b event) int { return a.at.Compare(b.at) })
-			q := &search{o: Options{Engine: p, Say: func(string) {}}, marks: p.marks, times: []time.Time{{}}, views: map[int64]*view{}, fine: map[int]bool{}, blind: map[string]bool{}}
+			q := &search{o: Options{Engine: p, Say: func(string) {}}, marks: p.marks, times: []time.Time{{}}, skip: map[string]bool{}, views: map[int64]*view{}, fine: map[int]bool{}, blind: map[string]bool{}}
 			for _, e := range slices.Backward(p.events) {
 				q.times = append(q.times, e.at)
 			}
@@ -656,7 +656,7 @@ func TestUnseenPastIsDoubt(t *testing.T) {
 		p.events = append(p.events, event{at: at, add: []engine.Snapshot{{ID: fmt.Sprint("log", n), Start: at, Tags: tags("log", n, at)}}})
 	}
 	q := func() *search {
-		s := &search{o: Options{Engine: p, Say: func(string) {}}, times: []time.Time{{}}, views: map[int64]*view{}, fine: map[int]bool{}, blind: map[string]bool{}}
+		s := &search{o: Options{Engine: p, Say: func(string) {}}, times: []time.Time{{}}, skip: map[string]bool{}, views: map[int64]*view{}, fine: map[int]bool{}, blind: map[string]bool{}}
 		for _, e := range slices.Backward(p.events) {
 			s.times = append(s.times, e.at)
 		}
@@ -768,15 +768,17 @@ func TestRandomDamage(t *testing.T) {
 		isDB, days := r.IntN(2) == 1, 5+r.IntN(25)
 		item := a
 		var ids, bases []string
+		back := r.IntN(2) // 새 변경 기록이 앞의 전체 사본에도 이어지는가
 		if isDB {
 			item = b
 			k := 0
 			for w := 0; w*7 < days; w++ {
+				from := w * 1000
 				for h := 0; h < 7*24 && w*24*7+h < days*24; h++ {
 					k++
 					at := day(float64(w*7) + float64(h)/24)
 					tags := func(kind string) map[string]string {
-						return map[string]string{"item": b, "kind": kind, "system": "s", "line": "l", "from": fmt.Sprintf("%024X", w*1000), "end": fmt.Sprintf("%016X", k), "at": fmt.Sprint(at.UnixMilli())}
+						return map[string]string{"item": b, "kind": kind, "system": "s", "line": "l", "from": fmt.Sprintf("%024X", map[string]int{"base": from, "log": max(from-1000*back, 0)}[kind]), "end": fmt.Sprintf("%016X", k), "at": fmt.Sprint(at.UnixMilli())}
 					}
 					e := event{at: at.Add(time.Minute), add: []engine.Snapshot{{ID: fmt.Sprint("log", k), Start: at, Tags: tags("log")}}}
 					ids = append(ids, fmt.Sprint("log", k))
@@ -798,7 +800,7 @@ func TestRandomDamage(t *testing.T) {
 			bases = ids
 		}
 		end := float64(days) + 1
-		what := r.IntN(6)
+		what := r.IntN(7)
 		when := day(1 + r.Float64()*(end-1))
 		switch what {
 		case 1: // 가짜 색인
@@ -809,9 +811,15 @@ func TestRandomDamage(t *testing.T) {
 			if r.IntN(2) == 1 { // 일찍 덮어 둔 쓸모없는 이름
 				p.d.Times = append(p.d.Times, day(0.5+r.Float64()*0.4))
 			}
-			p.d.Before = p.d.Times[len(p.d.Times)-1]
+			for range r.IntN(3) * r.IntN(20) { // 그 뒤로도 이것저것 덮었다
+				p.d.Times = append(p.d.Times, when.Add(time.Duration(r.Float64()*float64(day(end).Sub(when)))))
+			}
+			slices.SortFunc(p.d.Times, func(a, b time.Time) int { return b.Compare(a) })
+			p.d.Before = p.d.Times[r.IntN(len(p.d.Times))]
 		case 3: // 엔진으로 뒤의 것을 지움
 			p.events = append(p.events, event{at: day(end), del: slices.Clone(ids[r.IntN(len(ids)):])})
+		case 6: // 맨 뒤 전체 사본만 처음부터 못 쓴다
+			p.events = append(p.events, event{at: began, rot: slices.Clone(bases[len(bases)-1:])})
 		case 4: // 뒤의 몇 개는 처음부터 못 쓴다
 			p.events = append(p.events, event{at: began, rot: slices.Clone(ids[len(ids)-min(len(ids)-1, r.IntN(9)):])})
 		case 5: // 지우고 덮기
@@ -821,17 +829,19 @@ func TestRandomDamage(t *testing.T) {
 		got := p.run()
 
 		// 답: 모든 모습에서, 되살아나는 것 가운데 가장 새것
-		q := &search{o: Options{Engine: p}, views: map[int64]*view{}, limit: 1 << 30}
+		q := &search{o: Options{Engine: p}, skip: map[string]bool{}, views: map[int64]*view{}, limit: 1 << 30}
 		var best, shown time.Time
 		for _, e := range append([]event{{}}, p.events...) {
 			v := q.view(t.Context(), e.at)
 			s, _ := p.Open(t.Context(), engine.Repo{}, engine.Secrets{}, engine.OpenOpts{At: e.at})
-			ok := len(v.use[item]) > 0
-			for _, id := range v.use[item] {
-				ok = ok && !s.(*session).harm[id] && !s.(*session).rot[id]
-			}
-			if ok && v.newest[item].After(best) {
-				best = v.newest[item]
+			for _, way := range v.ways[item] {
+				ok := true
+				for _, id := range way.use {
+					ok = ok && !s.(*session).harm[id] && !s.(*session).rot[id]
+				}
+				if ok && way.t.After(best) {
+					best = way.t
+				}
 			}
 			if v.any[item].After(shown) {
 				shown = v.any[item]
@@ -858,5 +868,96 @@ func TestRandomDamage(t *testing.T) {
 	}
 	if behind > n/50 {
 		t.Errorf("%d번 가운데 %d번은 가장 새것이 아니었다", n, behind)
+	}
+}
+
+// 저장소의 첫 장(kopia.repository)이 숨겨진 뒤에도 색인이 계속 올라왔으면, "저장소가 없다"를 "아무것도 없었다"로 읽지 않는다.
+func TestHiddenHeadIsNotAnEmptyPast(t *testing.T) {
+	p := &past{T: t}
+	for n := 1; n <= 10; n++ {
+		p.backup(a, n)
+	}
+	p.marks = p.marks[:5]
+	for _, e := range p.events {
+		p.d.Indexed = append([]time.Time{e.at}, p.d.Indexed...)
+	}
+	p.d.Hidden, p.d.Before, p.d.Times = 1, day(5.5), []time.Time{day(5.5)}
+	p.events = append(p.events, event{at: day(5.5)})
+	p.cut = func(at time.Time) error {
+		if at.IsZero() || !at.Before(day(5.5)) || at.Before(day(1)) {
+			return engine.ErrNoRepo
+		}
+		return nil
+	}
+	if r := p.run(); len(r) != 1 || r[0].OK || r[0].Snapshot != a+"@5" || !r[0].same {
+		t.Errorf("%+v", r)
+	}
+}
+
+// 도둑이 제 열쇠로 잠가 덮으면 "깨졌다"가 아니라 "권한이 없다", "모르는 오류"가 나온다. 그래도 앞의 모습에서 살린다.
+func TestCoveredWithTheThiefsKey(t *testing.T) {
+	for _, e := range []error{engine.ErrUnknown, engine.ErrDenied} {
+		for _, head := range []bool{false, true} {
+			p := &past{T: t}
+			for n := 1; n <= 10; n++ {
+				p.backup(a, n)
+			}
+			p.d.Covered, p.d.Before, p.d.Times = 9, day(10.5), []time.Time{day(10.5)}
+			p.events = append(p.events, event{at: day(10.6)})
+			if head {
+				p.cut = func(at time.Time) error {
+					if at.IsZero() || at.After(day(10.5)) {
+						return e
+					}
+					return nil
+				}
+			} else {
+				p.events[len(p.events)-1].harm = []string{a + "@10", a + "@9"}
+				n := 0
+				p.fail = func(*past, string) error {
+					if n++; n == 1 {
+						return e
+					}
+					return nil
+				}
+			}
+			if r := p.run(); len(r) != 1 || !r[0].OK || r[0].Snapshot != a+"@10" {
+				t.Errorf("%v 첫 장 %v: %+v", e, head, r)
+			}
+		}
+	}
+}
+
+// 오래전에 덮였고 그 뒤의 사본이 모두 거기에 기대고 있어도, 덮기 앞의 것까지 간다.
+func TestLongRottenTail(t *testing.T) {
+	for _, n := range []int{20, 30, 60, 90} {
+		for _, left := range []int{1, 2, 3, 5, n / 3} {
+			for _, covers := range []int{0, 1, 3, 40} {
+				p := &past{T: t}
+				bad := map[string]bool{}
+				for k := 1; k <= n; k++ {
+					if id := p.backup(a, k); k > left {
+						bad[id] = true
+					}
+				}
+				for k := range covers {
+					p.d.Times = append(p.d.Times, day(float64(n)-float64(k)*float64(n-left-1)/float64(max(covers-1, 1))-0.5))
+				}
+				if covers > 0 {
+					p.d.Covered, p.d.Before = covers, p.d.Times[0]
+				}
+				p.fail = func(_ *past, id string) error {
+					if bad[id] {
+						return engine.ErrCorrupt
+					}
+					return nil
+				}
+				if r := p.run(); !r[0].same || r[0].OK {
+					t.Errorf("%d개 가운데 %d개만 성하고 덮은 흔적 %d개: %s %v\n%v", n, left, covers, r[0].Text, r[0].Notes, p.restores)
+				} else if r[0].Snapshot != fmt.Sprintf("%s@%d", a, left) {
+					t.Logf("%d개 가운데 %d개만 성하고 덮은 흔적 %d개: %s", n, left, covers, r[0].Snapshot)
+				}
+			}
+		}
 	}
 }

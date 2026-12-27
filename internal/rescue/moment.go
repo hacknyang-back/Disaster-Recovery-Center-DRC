@@ -24,14 +24,35 @@ import (
 
 // view 는 저장소를 그때로 열어 본 것이다.
 type view struct {
+	at     time.Time
 	err    error
+	ways   map[string][]way
 	ids    map[string]bool
 	newest map[string]time.Time // 항목마다 되살릴 수 있는 가장 새 자료의 때
 	use    map[string][]string  // 그것을 되살릴 때 쓰는 사본들. 둘째가 원본 기록표다
 	any    map[string]time.Time // 쓸 수 있든 없든, 눈에 띈 가장 새 자료의 때
 }
 
+// way 는 항목 하나를 되살리는 길 하나다. DB는 새 변경 기록이 앞의 전체 사본에도 이어지므로 길이 여럿이다.
+type way struct {
+	t   time.Time
+	use []string
+}
+
+// pick 은 못 쓰는 것으로 밝혀진 사본을 빼고, 가장 새 전체 사본의 길을 고른다. pass가 고르는 것과 같다.
+func (v *view) pick(id string, skip map[string]bool) {
+	delete(v.newest, id)
+	delete(v.use, id)
+	for _, w := range v.ways[id] {
+		if !skip[w.use[0]] {
+			v.newest[id], v.use[id] = w.t, w.use
+			return
+		}
+	}
+}
+
 type search struct {
+	skip  map[string]bool // 못 쓰는 것으로 밝혀진 사본
 	o     Options
 	marks []s3.Mark
 	d     s3.Damage
@@ -55,7 +76,7 @@ const (
 	mostViews = 600
 	moreViews = 150 // 되살아나지 않은 항목마다 더 열어 볼 수 있는 횟수
 	maxFine   = 120 // 조각이 다 있는지 보는 횟수의 한도
-	maxTries  = 16  // 한 항목을 되살려 보는 횟수의 한도
+	maxTries  = 20  // 한 항목을 되살려 보는 횟수의 한도
 )
 
 func (p *search) close() {
@@ -118,7 +139,7 @@ func (p *search) view(ctx context.Context, at time.Time) *view {
 	if len(p.views) >= max(p.limit, maxViews) || p.down != nil {
 		return &view{err: errEnough}
 	}
-	v := &view{ids: map[string]bool{}, newest: map[string]time.Time{}, use: map[string][]string{}, any: map[string]time.Time{}}
+	v := &view{at: at, ways: map[string][]way{}, ids: map[string]bool{}, newest: map[string]time.Time{}, use: map[string][]string{}, any: map[string]time.Time{}}
 	p.views[at.UnixNano()] = v
 	_, all, err := p.open(ctx, at)
 	if err != nil {
@@ -129,7 +150,7 @@ func (p *search) view(ctx context.Context, at time.Time) *view {
 		return v
 	}
 	truth, limit := drill.Truths(all), time.Now().Add(5*time.Minute)
-	full := map[string]engine.Snapshot{} // pass가 고르는 것과 같다
+	full := map[string][]engine.Snapshot{}
 	for _, s := range all {
 		id, kind := s.Tags["item"], s.Tags["kind"]
 		v.ids[s.ID] = kind == engine.KindLog || truth[s.ID] != "" // 기록표가 안 보이면 없는 것과 같다
@@ -154,30 +175,34 @@ func (p *search) view(ctx context.Context, at time.Time) *view {
 		if kind == "base" && !p.o.At.IsZero() && !s.DBAt().Before(p.o.At) { // 부탁한 시각보다 뒤의 전체 사본은 쓸모없다
 			continue
 		}
-		if old, ok := full[id]; !ok || !s.Start.Before(old.Start) {
-			full[id] = s
-		}
+		full[id] = append(full[id], s)
 	}
-	for id, s := range full {
-		t, use := s.Start, []string{s.ID, truth[s.ID]}
-		if s.Tags["kind"] == "base" {
-			log, err := drill.PickLog(all, s, p.o.At)
-			if err != nil {
-				continue
-			}
-			use = append(use, log.ID)
-			for _, d := range []time.Time{s.DBAt(), log.DBAt()} {
-				if d.After(t) {
-					t = d
-				}
-			}
-			if !p.o.At.IsZero() && t.After(p.o.At) {
-				t = p.o.At
-			}
+	for id, l := range full {
+		slices.Reverse(l) // 때가 같으면 뒤에 나온 것
+		slices.SortStableFunc(l, func(a, b engine.Snapshot) int { return b.Start.Compare(a.Start) })
+		for _, s := range l[:min(len(l), 5)] {
+			v.ways[id] = append(v.ways[id], p.way(all, s, truth[s.ID]))
 		}
-		v.newest[id], v.use[id] = t, use
+		v.pick(id, p.skip)
 	}
 	return v
+}
+
+func (p *search) way(all []engine.Snapshot, s engine.Snapshot, truth string) way {
+	t, use := s.Start, []string{s.ID, truth}
+	if s.Tags["kind"] == "base" {
+		log, _ := drill.PickLog(all, s, p.o.At) // 있는 것만 여기에 온다(sound)
+		use = append(use, log.ID)
+		for _, d := range []time.Time{s.DBAt(), log.DBAt()} {
+			if d.After(t) {
+				t = d
+			}
+		}
+		if !p.o.At.IsZero() && t.After(p.o.At) {
+			t = p.o.At
+		}
+	}
+	return way{t, use}
 }
 
 // sound 는 되살리는 데 필요한 것이 다 있는 사본인가다. 이어지는 변경 기록이 없는 전체 사본은 쓸모가 없다. 그것까지 세면 전체 사본만 지운 것을 모른다.
@@ -210,7 +235,7 @@ func (p *search) unmet(v *view) (out []time.Time) {
 }
 
 func newSearch(ctx context.Context, o Options) (p *search, err error) {
-	p = &search{o: o, times: []time.Time{{}}, views: map[int64]*view{}, fine: map[int]bool{}, blind: map[string]bool{}}
+	p = &search{o: o, times: []time.Time{{}}, skip: map[string]bool{}, views: map[int64]*view{}, fine: map[int]bool{}, blind: map[string]bool{}}
 	repo, key := o.Paper.Store.Repo(), o.Paper.Secrets()
 	if !o.Before.IsZero() && repo.S3() { // 사람이 정했다
 		if !o.Before.After(time.Now()) {
@@ -263,6 +288,18 @@ func strides(from, to int) (out []int) {
 	return append(out, to)
 }
 
+// dark 는 열지 못한 모습 v에, when의 모습보다 더 새 자료가 있었을지 모르는가다.
+func (p *search) dark(v *view, when time.Time) bool {
+	switch older := !v.at.IsZero() && (when.IsZero() || v.at.Before(when)); {
+	case v.err == nil || v.at.Equal(when):
+		return false
+	case older:
+		return !errors.Is(v.err, engine.ErrNoRepo) // 저장소를 만들기 앞이면 없는 것이 맞다
+	}
+	// 그 뒤로 색인이 더 올라왔으면 거기에 무엇이 있었는지 모른다. 덮이기만 한 것이면 올라온 색인이 없다
+	return len(p.d.Indexed) > 0 && p.d.Indexed[0].After(when)
+}
+
 // choose 는 항목마다 어느 때의 모습을 쓸지 고른다. 멀쩡하면 모두 지금(0)이다.
 func (p *search) choose(ctx context.Context) (pick map[string]int, err error) {
 	pick = map[string]int{}
@@ -270,7 +307,7 @@ func (p *search) choose(ctx context.Context) (pick map[string]int, err error) {
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	if now.err != nil && (len(p.times) == 1 || errors.Is(now.err, engine.ErrUnreachable) || errors.Is(now.err, engine.ErrDenied)) {
+	if now.err != nil && (len(p.times) == 1 || errors.Is(now.err, engine.ErrUnreachable) || errors.Is(now.err, engine.ErrDenied) && p.doubt != "") {
 		return nil, now.err
 	}
 	for id := range now.newest {
@@ -309,13 +346,7 @@ func (p *search) choose(ctx context.Context) (pick map[string]int, err error) {
 		p.seenAt = look
 		for id := range pick {
 			for _, i := range look {
-				e := p.view(ctx, p.times[i]).err
-				if e == nil || errors.Is(e, engine.ErrNoRepo) {
-					continue
-				}
-				// 열리지 않는 새 모습이 있고 그사이에 색인이 더 올라왔으면, 거기에 무엇이 있었는지 모른다. 덮이기만 한 것이면 올라온 색인이 없다
-				later := i < pick[id] && len(p.d.Indexed) > 0 && p.d.Indexed[0].After(p.times[pick[id]])
-				if i > pick[id] || later || p.down != nil || errors.Is(e, errEnough) {
+				if v := p.view(ctx, p.times[i]); p.dark(v, p.times[pick[id]]) || p.down != nil || errors.Is(v.err, errEnough) {
 					p.blind[id] = true
 				}
 			}
