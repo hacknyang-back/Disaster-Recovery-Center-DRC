@@ -163,7 +163,7 @@ func showExercise(s app.State) {
 		}
 		fmt.Fprintf(out1, "  저장소: %s을 %s으로 엽니다\n", e.Where, at)
 		if e.Choice.Auto && e.Real {
-			fmt.Fprintln(out1, "  되살아나지 않으면 저장소의 앞선 모습도 찾아봅니다")
+			fmt.Fprintln(out1, "  되살릴 때 저장소의 가장 새 자료부터 다시 찾고, 되살아나지 않으면 앞선 모습도 찾아봅니다. 정말로 연 때는 보고서에 적습니다")
 		} else if e.Choice.Auto && slices.ContainsFunc(e.Found, func(s core.Seen) bool { return !s.At.Equal(e.Best) }) {
 			fmt.Fprintln(out1, "  항목마다 가장 새 자료가 보이는 때가 달라, 저마다 그때의 모습으로 엽니다")
 		}

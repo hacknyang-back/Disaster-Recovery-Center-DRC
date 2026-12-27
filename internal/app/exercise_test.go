@@ -3,6 +3,7 @@
 package app
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/core"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/engine"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/paper"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/s3/s3test"
 )
@@ -226,5 +228,137 @@ func TestDrillOfTheWreckAfterExercise(t *testing.T) {
 	t.Log(d.Problems)
 	if c := w.farCell(); c.State != core.Proven {
 		t.Fatalf("지금 모습이 열리지 않는다고 답이 뒤집혔다: %s %+v", c.State, c.Reasons)
+	}
+}
+
+// 0.5의 점검이 찾은 길들이다.
+
+// 승인한 저장소가 아닌 곳에서 되살리면 안 된다. 노아가 꺼졌다 켜진 사이에 보관할 곳을 바꾸면 새 종이로 다른 곳이 열렸다.
+func TestApprovalSticksToTheStore(t *testing.T) {
+	w := newWorld(t)
+	w.now = time.Now()
+	w.ok(w.a.Backup(w.item))
+	_, p, err := w.a.MakePaper("")
+	must(t, err)
+	id, pw := w.words(p)
+	_, err = w.a.StartExercise(true, time.Time{})
+	must(t, err)
+	must(t, w.a.OpenExercise(ctx, id, pw, "", ""))
+	w.stop()
+	w.open()
+	hash, err := w.a.ChooseExercise(core.Choice{Into: t.TempDir()})
+	must(t, err)
+	must(t, w.a.ApproveExercise(hash))
+	_, _, err = w.a.MoveOffice(ctx, filepath.Join(t.TempDir(), "새 자리"))
+	must(t, err)
+	w.ok(w.a.Backup(w.item))
+	_, p, err = w.a.MakePaper("")
+	must(t, err)
+	id, pw = w.words(p)
+	if err := w.a.OpenExercise(ctx, id, pw, "", ""); err == nil || !strings.Contains(err.Error(), "보관하는 곳이 바뀌었습니다") {
+		t.Fatalf("승인하지 않은 저장소로 이어 간다: %v", err)
+	}
+	if e, open := w.a.Exercise(); open || e.Steps[3].State != "waiting" {
+		t.Fatalf("되살리기를 시작했다: %+v", e.Steps[3])
+	}
+}
+
+// 승인한 뒤 다시 열어 보니 누가 저장소를 건드렸으면, 앞의 승인은 통하지 않는다.
+func TestTouchedAfterApproval(t *testing.T) {
+	w := newWorld(t)
+	w.now = time.Now()
+	srv := s3test.New(t, 30, farPrefix)
+	w.ok(w.a.Backup(w.item))
+	far, _ := w.far(srv, true)
+	w.ok(w.a.Copy(far))
+	_, p, err := w.a.MakePaper("")
+	must(t, err)
+	id, pw := w.words(p)
+	_, err = w.a.StartExercise(false, time.Time{})
+	must(t, err)
+	must(t, w.a.OpenExercise(ctx, id, pw, p.AccessKey, p.SecretKey))
+	w.stop()
+	w.open()
+	e, _ := w.a.Exercise()
+	must(t, w.a.ApproveExercise(e.Hash()))
+	time.Sleep(2100 * time.Millisecond)
+	srv.Wreck(farPrefix)
+	time.Sleep(1100 * time.Millisecond)
+	w.now = time.Now()
+	must(t, w.a.OpenExercise(ctx, id, pw, p.AccessKey, p.SecretKey))
+	e, _ = w.a.Exercise()
+	if e.Approved != nil || e.Steps[2].State != "doing" || e.Steps[3].State != "waiting" || e.Best.IsZero() || len(e.Hints) == 0 {
+		t.Fatalf("건드려지기 전의 승인으로 되살린다: %+v %+v", e.Approved, e.Steps)
+	}
+	hash, err := w.a.ChooseExercise(core.Choice{At: e.Best})
+	must(t, err)
+	must(t, w.a.ApproveExercise(hash))
+	if l := w.restored().Items[0]; !l.OK {
+		t.Fatalf("%+v", l)
+	}
+}
+
+type panicEng struct{ engine.Engine }
+
+func (panicEng) Open(context.Context, engine.Repo, engine.Secrets, engine.OpenOpts) (engine.Session, error) {
+	panic("남이 건드린 저장소")
+}
+
+// 여는 도중의 패닉은 그 부탁만 실패시킨다. 자물쇠의 짝이 어긋나면 일꾼이 통째로 죽는다.
+func TestPanicWhileOpening(t *testing.T) {
+	w := newWorld(t)
+	w.ok(w.a.Backup(w.item))
+	_, p, err := w.a.MakePaper("")
+	must(t, err)
+	id, pw := w.words(p)
+	_, err = w.a.StartExercise(false, time.Time{})
+	must(t, err)
+	good := w.a.eng
+	w.a.eng = panicEng{good}
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("패닉이 나지 않았다")
+			}
+		}()
+		_ = w.a.OpenExercise(ctx, id, pw, "", "")
+	}()
+	w.a.eng = good
+	must(t, w.a.OpenExercise(ctx, id, pw, "", ""))
+}
+
+// 줄에 서 있던 되살리기를 멈추면 그 단계는 실패다. "하는 중"에 갇히지 않고 다시 할 수 있다.
+func TestCancelQueuedRestore(t *testing.T) {
+	w := newWorld(t)
+	w.ok(w.a.Backup(w.item))
+	_, p, err := w.a.MakePaper("")
+	must(t, err)
+	id, pw := w.words(p)
+	_, err = w.a.StartExercise(false, time.Time{})
+	must(t, err)
+	must(t, w.a.OpenExercise(ctx, id, pw, "", ""))
+	free, began := make(chan struct{}), make(chan struct{})
+	big := w.a.enqueue(&Job{Kind: "big", do: func(context.Context, *Job) (any, error) { close(began); <-free; return nil, nil }})
+	<-began
+	e, _ := w.a.Exercise()
+	must(t, w.a.ApproveExercise(e.Hash()))
+	w.a.mu.Lock()
+	n := ""
+	for _, j := range w.a.jobs {
+		if j.Kind == "exercise" {
+			n = j.ID
+		}
+	}
+	w.a.mu.Unlock()
+	must(t, w.a.Cancel(n))
+	e, _ = w.a.Exercise()
+	if l := e.Steps[3]; l.State != "failed" || l.Note == "" {
+		t.Fatalf("갇혔다: %+v", l)
+	}
+	must(t, w.a.StepExercise(e.Steps[3].ID, "retry", ""))
+	close(free)
+	w.ok(big)
+	if l := w.restored().Items[0]; !l.OK {
+		t.Fatalf("%+v", l)
 	}
 }

@@ -64,3 +64,26 @@ func TestNamesAreNotCode(t *testing.T) {
 		}
 	}
 }
+
+// 글 방향을 뒤집는 글자는 눈에 보이게 나오고, 전각 수식 글자도 글로 읽힌다.
+func TestTrickyLetters(t *testing.T) {
+	e := sample()
+	e.Items = []core.ItemLog{{Item: "i_db", Name: "급여\u202exslx.exe", Text: "a"}}
+	h, err := HTML(e, "0.5.0", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{h, CSV(e, "")} {
+		if strings.ContainsRune(s, '\u202e') || !strings.Contains(s, "‹202e›") {
+			t.Error("글 방향을 뒤집는 글자가 그대로 나온다")
+		}
+	}
+	for _, s := range []string{"=1", "＝1", "＋1", "－1", "＠x", "\n=1", "\t=1"} {
+		if c := strings.TrimPrefix(safe(s), `"`); !strings.HasPrefix(c, "'") {
+			t.Errorf("%q가 수식으로 읽힐 수 있다", s)
+		}
+	}
+	if safe("") != "" || safe("주문 DB") != "주문 DB" {
+		t.Error("멀쩡한 칸이 바뀐다")
+	}
+}

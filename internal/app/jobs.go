@@ -79,6 +79,15 @@ func (a *App) Wait(ctx context.Context, id string) (Job, error) {
 }
 
 func (a *App) Cancel(id string) error {
+	j, err := a.cancel(id)
+	if j != nil && j.Kind == "exercise" {
+		a.dropped(j)
+	}
+	return err
+}
+
+// cancel 은 시작하기 전에 뺀 일이면 그 일을 준다.
+func (a *App) cancel(id string) (*Job, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	for i, j := range a.jobs {
@@ -87,14 +96,14 @@ func (a *App) Cancel(id string) error {
 		}
 		if j.cancel != nil {
 			j.cancel()
-			return nil
+			return nil, nil
 		}
 		a.jobs = slices.Delete(a.jobs, i, i+1)
 		j.Error, j.End = "시작하기 전에 멈췄습니다", a.now()
 		a.finish(j)
-		return nil
+		return j, nil
 	}
-	return errors.New("그런 일이 없습니다")
+	return nil, errors.New("그런 일이 없습니다")
 }
 
 func (a *App) finish(j *Job) {

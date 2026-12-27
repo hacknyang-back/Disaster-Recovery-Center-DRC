@@ -24,7 +24,8 @@ import (
 )
 
 // 재해 훈련. 훈련과 진짜 재해가 같은 순서표를 쓴다. 다른 것은 되살리는 자리뿐이다: 훈련은 시험 칸에서 견주고 지우고, 진짜는 새 폴더에 남긴다.
-// 저장소는 사람이 종이를 보고 친 값으로만 연다. 그 값은 메모리에만 있고, 일꾼이 꺼지면 다시 쳐야 한다.
+// 저장소는 사람이 종이를 보고 친 값으로만 연다. 그 값은 적어 두지 않으므로 일꾼이 꺼지면 다시 쳐야 한다.
+// 저장소를 여는 동안에는 엔진의 임시 설정(0600)에 열쇠가 들어 있고, 닫으면 지운다. 평소의 열쇠와 같다.
 
 var errNoExercise = errors.New("지금 하고 있는 훈련이 없습니다")
 
@@ -35,7 +36,7 @@ func (a *App) loadExercise() {
 	l, _ := os.ReadDir(a.path("exercises"))
 	for i := len(l) - 1; i >= 0; i-- {
 		id, ok := strings.CutSuffix(l[i].Name(), ".json")
-		if e, _, err := a.readExercise(id); ok && err == nil && e.End.IsZero() && (a.ex == nil || e.Start.After(a.ex.Start)) {
+		if e, _, err := a.readExercise(id); ok && err == nil && e.End.IsZero() && e.Whole() && (a.ex == nil || e.Start.After(a.ex.Start)) {
 			a.ex = &e
 		}
 	}
@@ -246,12 +247,10 @@ func (a *App) OpenExercise(ctx context.Context, id, password, access, secret str
 		p.Items = append(p.Items, paper.Item{ID: it.ID, Name: it.Label(), Kind: it.Kind, Rank: it.Rank})
 	}
 	was := a.ex.ID
-	a.exMu.Unlock() // 찾는 동안에도 화면은 움직인다
-	look, stop := context.WithTimeout(ctx, lookFor)
-	m, err := rescue.Look(look, rescue.Options{Paper: p, Engine: a.eng})
-	late := look.Err() != nil && ctx.Err() == nil
-	stop()
-	a.exMu.Lock()
+	if e := a.ex; e.Store != "" && (e.Store != s.ID || e.Where != s.Where()) { // 앞에서 연 곳에 승인이 묶여 있다
+		return errors.New("이 훈련을 시작한 뒤로 보관하는 곳이 바뀌었습니다. 그만두고 새로 시작하세요")
+	}
+	m, late, err := a.lookAt(ctx, p)
 	e := a.ex
 	switch {
 	case ctx.Err() != nil:
@@ -277,6 +276,12 @@ func (a *App) OpenExercise(ctx context.Context, id, password, access, secret str
 	i := slices.IndexFunc(e.Plan.Steps, func(s core.Step) bool { return s.Action == core.ActOpen })
 	l := &e.Steps[i]
 	if a.exPaper = &p; l.State != "doing" { // 노아가 꺼졌다 켜져서 다시 연 것이다
+		if !m.Best.Equal(e.Best) || !slices.EqualFunc(m.Found, e.Found, func(x, y core.Seen) bool { return x.Item == y.Item && x.At.Equal(y.At) }) {
+			// 그사이 누가 저장소를 건드렸다. 앞에서 승인한 것은 그 전의 모습이므로 다시 고르고 승인한다
+			e.Hints, e.Best, e.Found, e.Choice.At, e.Choice.Auto, e.Approved = hints, m.Best, m.Found, m.Best, true, nil
+			c := slices.IndexFunc(e.Plan.Steps, func(s core.Step) bool { return s.Action == core.ActChoose })
+			e.Steps[c].State, e.Steps[c].End = "doing", time.Time{}
+		}
 		return a.advance()
 	}
 	e.Store, e.Place, e.Where, e.PaperID, e.Hints, e.Choice.At = s.ID, s.Place, s.Where(), t.PaperID, hints, m.Best
@@ -284,6 +289,16 @@ func (a *App) OpenExercise(ctx context.Context, id, password, access, secret str
 	l.State, l.End, l.By = "done", a.now().UTC(), who()
 	c := core.Check{Target: t.ID, What: "paper", At: a.now(), Value: core.CheckValue{PaperID: t.PaperID, Opened: true, Confirmed: true}}
 	return errors.Join(a.advance(), a.record(core.Evidence{Check: &c}))
+}
+
+// lookAt 은 a.exMu를 놓고 찾는다. 찾는 동안에도 화면은 움직인다. 남이 건드린 저장소를 읽다 패닉이 나도 자물쇠의 짝은 맞는다.
+func (a *App) lookAt(ctx context.Context, p paper.Paper) (m rescue.Moment, late bool, err error) {
+	a.exMu.Unlock()
+	defer a.exMu.Lock()
+	look, stop := context.WithTimeout(ctx, lookFor)
+	defer stop()
+	m, err = rescue.Look(look, rescue.Options{Paper: p, Engine: a.eng})
+	return m, look.Err() != nil && ctx.Err() == nil, err
 }
 
 // sudden 은 갑자기 바뀌었는데 사람이 확인하지 않은 백업들이다.
@@ -314,8 +329,9 @@ func (a *App) ChooseExercise(q core.Choice) (hash string, err error) {
 	if e.Store == "" {
 		return "", errors.New("먼저 종이로 저장소를 여세요")
 	}
-	for i, s := range e.Plan.Steps {
-		if s.Action == core.ActRestore && e.Steps[i].State != "waiting" {
+	i := slices.IndexFunc(e.Plan.Steps, func(s core.Step) bool { return s.Action == core.ActChoose })
+	for k, s := range e.Plan.Steps {
+		if s.Action == core.ActRestore && (e.Steps[k].State == "doing" || e.Steps[k].State != "waiting" && e.Steps[i].State != "doing") { // 다시 열어 승인이 풀렸으면 남은 것을 다시 고른다
 			return "", errors.New("되살리기를 이미 시작했습니다. 다른 때로 하려면 그만두고 새로 시작하세요")
 		}
 	}
@@ -340,7 +356,6 @@ func (a *App) ChooseExercise(q core.Choice) (hash string, err error) {
 	q.At, q.DBAt = utc(q.At), utc(q.DBAt)
 	q.Auto = q.At.Equal(e.Best)
 	e.Choice, e.Approved = q, nil
-	i := slices.IndexFunc(e.Plan.Steps, func(s core.Step) bool { return s.Action == core.ActChoose })
 	e.Steps[i].State, e.Steps[i].End = "doing", time.Time{}
 	_, err = a.saveExercise(e)
 	return e.Hash(), err
@@ -468,9 +483,24 @@ func (a *App) StopExercise(note string) error {
 	return a.seal(core.ResInterrupted)
 }
 
+// dropped 는 줄에 서 있던 되살리기를 사람이 멈췄을 때 그 단계를 실패로 돌린다. 그대로 두면 "하는 중"에 갇혀 다시 할 수도 건너뛸 수도 없다.
+func (a *App) dropped(j *Job) {
+	a.exMu.Lock()
+	defer a.exMu.Unlock()
+	if a.ex == nil || a.ex.ID != j.Snap {
+		return
+	}
+	for i, s := range a.ex.Plan.Steps {
+		if l := &a.ex.Steps[i]; s.Action == core.ActRestore && s.Item == j.Item && l.State == "doing" {
+			l.State, l.End, l.Note = "failed", a.now().UTC(), j.Error
+			_ = a.advance()
+		}
+	}
+}
+
 // restoreStep 은 항목 하나를 되살려 견주는 일이다. 종이의 값만 쓴다.
 func (a *App) restoreStep(e core.Exercise, p paper.Paper, s core.Step) *Job {
-	return &Job{Kind: "exercise", Item: s.Item, Store: e.Store, Snap: e.ID, do: func(ctx context.Context, j *Job) (any, error) {
+	return &Job{Kind: "exercise", Item: s.Item, Store: e.Store, Snap: e.ID, anew: true, do: func(ctx context.Context, j *Job) (any, error) {
 		a.exMu.Lock()
 		first := a.exLock
 		a.exMu.Unlock()
@@ -527,6 +557,9 @@ func (a *App) exerciseDrill(ctx context.Context, j *Job, it core.Item, e core.Ex
 // realRestore 는 진짜 재해다. drc rescue와 같은 길로, 새 폴더에 되살려 남긴다. 켜는 것은 사람이 한다.
 func (a *App) realRestore(ctx context.Context, j *Job, e core.Exercise, p paper.Paper, it core.Item) (core.ItemLog, error) {
 	l := core.ItemLog{Item: it.ID, Name: it.Label(), Goal: it.Goal}
+	if at, err := real(e.Choice.Into); err != nil || at != e.Choice.Into { // 승인한 뒤에 링크로 바뀌었다
+		return l, errors.New("승인한 자리가 없어졌거나 이제 다른 곳을 가리킵니다")
+	}
 	into, err := a.freshDir(e.Choice.Into, "재해 복구 "+it.Label(), a.now())
 	if err != nil {
 		return l, err

@@ -1,6 +1,8 @@
 package core
 
 import (
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -29,14 +31,15 @@ func TestPlanCheck(t *testing.T) {
 		"승인을 기다리지 않는 되살리기":  func(p *Plan) { p.Steps[3].After = []string{"open"} },
 		"아무것도 기다리지 않는 되살리기": func(p *Plan) { p.Steps[3].After = nil },
 		"종이로 열지 않고 고르기":     func(p *Plan) { p.Steps[2].After = []string{"tell"} },
-		"없는 항목":             func(p *Plan) { p.Steps[3].Item = "i_no" },
-		"같은 번호":             func(p *Plan) { p.Steps[4].ID = p.Steps[3].ID },
-		"뒤의 단계를 기다림":        func(p *Plan) { p.Steps[3].After = append(p.Steps[3].After, "look") },
-		"모르는 일":             func(p *Plan) { p.Steps[5].Action = "rm" },
-		"사람이 한다는 되살리기":      func(p *Plan) { p.Steps[3].Who = "person" },
-		"보고서 없음":            func(p *Plan) { p.Steps = p.Steps[:len(p.Steps)-1] },
-		"음수 목표":             func(p *Plan) { p.Steps[0].GoalMin = -1 },
-		"이름 없음":             func(p *Plan) { p.Steps[6].Title = " " },
+		"되살리기를 기다리지 않는 보고서": func(p *Plan) { p.Steps[len(p.Steps)-1].After = []string{"choose"} },
+		"없는 항목":        func(p *Plan) { p.Steps[3].Item = "i_no" },
+		"같은 번호":        func(p *Plan) { p.Steps[4].ID = p.Steps[3].ID },
+		"뒤의 단계를 기다림":   func(p *Plan) { p.Steps[3].After = append(p.Steps[3].After, "look") },
+		"모르는 일":        func(p *Plan) { p.Steps[5].Action = "rm" },
+		"사람이 한다는 되살리기": func(p *Plan) { p.Steps[3].Who = "person" },
+		"보고서 없음":       func(p *Plan) { p.Steps = p.Steps[:len(p.Steps)-1] },
+		"음수 목표":        func(p *Plan) { p.Steps[0].GoalMin = -1 },
+		"이름 없음":        func(p *Plan) { p.Steps[6].Title = " " },
 	} {
 		p := DefaultPlan(planTarget())
 		if spoil(&p); p.Check(planTarget()) == nil {
@@ -127,6 +130,47 @@ func TestApprovalIsBound(t *testing.T) {
 		}
 		if change(&e); e.Allowed() {
 			t.Errorf("%s이(가) 바뀌었는데 전의 승인이 통한다", name)
+		}
+	}
+}
+
+// 단계가 앞의 것을 모두 기다리게 적으면, 하나마다 두 배씩 느려졌다.
+func TestPlanCheckIsQuick(t *testing.T) {
+	p := DefaultPlan(planTarget())
+	last := p.Steps[len(p.Steps)-1]
+	p.Steps = p.Steps[:len(p.Steps)-1]
+	var all []string
+	for _, s := range p.Steps {
+		all = append(all, s.ID)
+	}
+	for i := len(p.Steps); i < 99; i++ {
+		s := Step{ID: fmt.Sprintf("p%d", i), Title: "사람의 일", Who: "person", Action: ActPerson, After: slices.Clone(all)}
+		p.Steps, all = append(p.Steps, s), append(all, s.ID)
+	}
+	last.After = all
+	p.Steps = append(p.Steps, last)
+	t0 := time.Now()
+	if err := p.Check(planTarget()); err != nil || time.Since(t0) > 5*time.Second {
+		t.Fatalf("%s %v", time.Since(t0), err)
+	}
+}
+
+func TestWholeExercise(t *testing.T) {
+	if e := done(t); !e.Whole() {
+		t.Fatal("멀쩡한 기록을 잇지 않는다")
+	}
+	for name, spoil := range map[string]func(e *Exercise){
+		"번호가 어긋남": func(e *Exercise) { e.Steps[3].ID, e.Steps[4].ID = e.Steps[4].ID, e.Steps[3].ID },
+		"단계가 모자람": func(e *Exercise) { e.Steps = e.Steps[:3] },
+		"고르기가 없음": func(e *Exercise) {
+			e.Plan.Steps = slices.Delete(e.Plan.Steps, 2, 3)
+			e.Steps = slices.Delete(e.Steps, 2, 3)
+		},
+	} {
+		e := done(t)
+		e.Plan.Steps = slices.Clone(e.Plan.Steps)
+		if spoil(&e); e.Whole() {
+			t.Errorf("%s: 상한 기록을 잇는다", name)
 		}
 	}
 }

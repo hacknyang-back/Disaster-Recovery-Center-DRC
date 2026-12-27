@@ -333,7 +333,7 @@ function running(body, e) {
 }
 function openForm(e) {
   const id = input('', { maxlength: '4' }), pw = [input('', { type: 'password' }), input('', { type: 'password' })], far = state.target.stores.some(s => s.place === 'far'), acc = input(''), sec = input('', { type: 'password' });
-  return panel(e.store ? '노아가 다시 켜졌습니다. 종이의 값을 다시 넣으세요' : '복구 종이로 저장소를 엽니다', h('p.drc-note', '종이를 보고 칩니다. 이 값은 저장하지 않고, 훈련이 끝나면 잊습니다.'), field('종이 번호의 끝 네 글자', id), field('자료 암호 1줄 (확인 글자까지)', pw[0]), field('자료 암호 2줄 (확인 글자까지)', pw[1]), far ? [field('열쇠 이름', acc), field('열쇠 비밀값', sec)] : h('p.drc-note', '다른 장소가 없어 가까운 사본으로 합니다. 사무실이 사라진 경우의 훈련은 아닙니다.'),
+  return panel(e.store ? '노아가 다시 켜졌습니다. 종이의 값을 다시 넣으세요' : '복구 종이로 저장소를 엽니다', h('p.drc-note', '종이를 보고 칩니다. 이 값은 적어 두지 않습니다. 저장소를 여는 동안만 쓰고 지웁니다.'), field('종이 번호의 끝 네 글자', id), field('자료 암호 1줄 (확인 글자까지)', pw[0]), field('자료 암호 2줄 (확인 글자까지)', pw[1]), far ? [field('열쇠 이름', acc), field('열쇠 비밀값', sec)] : h('p.drc-note', '다른 장소가 없어 가까운 사본으로 합니다. 사무실이 사라진 경우의 훈련은 아닙니다.'),
     h('div.drc-row', button('열기', () => post('/api/exercise/open', { id: id.value, password: pw.map(x => x.value).join(' '), access: acc.value, secret: sec.value }).then(again), '.primary')));
 }
 function chooseForm(e) {
@@ -345,7 +345,7 @@ function chooseForm(e) {
   const look = button('이대로 하면 어떻게 되나 보기', async () => {
     const c = { ...(at.value ? { at: exactAt(at.value) } : {}), ...(e.real ? { into: into.value.trim(), ...(dbAt.value ? { dbat: fromInput(dbAt) } : {}) } : {}) };
     const r = await post('/api/exercise/choose', c); await refresh(false); const n = state.exercise;
-    ok.replaceChildren(h('div.drc-stack', h('h3', '승인할 내용'), h('ul', h('li', `${plain(n.where)}: ${n.choice.at ? exact(n.choice.at) + '의 모습으로' : '지금 모습으로'} 엽니다`), n.choice.auto && n.real ? h('li', '되살아나지 않으면 저장소의 앞선 모습도 찾아봅니다') : n.choice.auto && (n.found || []).some(s => s.at !== n.best) ? h('li', '항목마다 가장 새 자료가 보이는 때가 달라, 저마다 그때의 모습으로 엽니다') : null, n.choice.db_at ? h('li', `DB는 ${exact(n.choice.db_at)}까지 되돌립니다`) : null, h('li', n.real ? `${plain(n.choice.into)} 안의 새 폴더에 되살려 남깁니다. 있던 것은 덮지 않습니다` : '시험 칸에 되살려 견준 다음 지웁니다'), n.plan.steps.filter(s => s.action === 'restore').map(s => h('li', plain(s.title)))),
+    ok.replaceChildren(h('div.drc-stack', h('h3', '승인할 내용'), h('ul', h('li', `${plain(n.where)}: ${n.choice.at ? exact(n.choice.at) + '의 모습으로' : '지금 모습으로'} 엽니다`), n.choice.auto && n.real ? h('li', '되살릴 때 저장소의 가장 새 자료부터 다시 찾고, 되살아나지 않으면 앞선 모습도 찾아봅니다. 정말로 연 때는 보고서에 적습니다') : n.choice.auto && (n.found || []).some(s => s.at !== n.best) ? h('li', '항목마다 가장 새 자료가 보이는 때가 달라, 저마다 그때의 모습으로 엽니다') : null, n.choice.db_at ? h('li', `DB는 ${exact(n.choice.db_at)}까지 되돌립니다`) : null, h('li', n.real ? `${plain(n.choice.into)} 안의 새 폴더에 되살려 남깁니다. 있던 것은 덮지 않습니다` : '시험 칸에 되살려 견준 다음 지웁니다'), n.plan.steps.filter(s => s.action === 'restore').map(s => h('li', plain(s.title)))),
       h('p.drc-note', `승인은 이 내용에만 통합니다. 하나라도 바뀌면 다시 승인해야 합니다. (${r.hash.slice(0, 12)})`), h('div.drc-row', button('승인하고 되살리기', () => post('/api/exercise/approve', { hash: r.hash }).then(again), '.primary'))));
   });
   return panel('어느 때의 모습으로 되살릴까요?', (e.hints || []).map(x => h('div.drc-row', h('p.grow', `${x.at ? exact(x.at) : '지금'}: ${plain(x.why)}`), far ? button('이때로', () => { at.value = x.at ? toInput(x.at) : ''; ok.replaceChildren(); }) : null)),

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -69,7 +70,7 @@ func (p Plan) Check(t Target) error {
 	if len(p.Steps) < 5 || len(p.Steps) > 100 {
 		return errors.New("순서표의 단계는 5개에서 100개까지입니다")
 	}
-	at, seen := map[string]int{}, map[string]string{} // 한 번만 나와야 하는 일
+	at, seen, waits := map[string]int{}, map[string]string{}, p.waits() // 한 번만 나와야 하는 일
 	for i, s := range p.Steps {
 		if !ValidID(s.ID) || strings.TrimSpace(s.Title) == "" || utf8.RuneCountInString(s.Title) > 200 || s.GoalMin < 0 || s.GoalMin > 60*24*30 {
 			return fmt.Errorf("%d번째 단계의 번호, 이름, 목표 시간을 다시 보세요", i+1)
@@ -89,7 +90,7 @@ func (p Plan) Check(t Target) error {
 			if !slices.ContainsFunc(t.Items, func(it Item) bool { return it.ID == s.Item }) {
 				return fmt.Errorf("%d번째 단계가 되살릴 항목이 없습니다", i+1)
 			}
-			if c, ok := seen[ActChoose]; !ok || !p.after(s, c) {
+			if c, ok := seen[ActChoose]; !ok || !waits[s.ID][c] {
 				return fmt.Errorf("%d번째 단계: 되살리기는 되살릴 때를 고르고 승인한 뒤에 와야 합니다", i+1)
 			}
 		case ActPerson:
@@ -108,23 +109,27 @@ func (p Plan) Check(t Target) error {
 	}
 	n := len(p.Steps)
 	if p.Steps[0].Action != ActTell || p.Steps[1].Action != ActOpen || p.Steps[2].Action != ActChoose || p.Steps[n-1].Action != ActReport ||
-		!p.after(p.Steps[1], p.Steps[0].ID) || !p.after(p.Steps[2], p.Steps[1].ID) {
+		!waits[p.Steps[1].ID][p.Steps[0].ID] || !waits[p.Steps[2].ID][p.Steps[1].ID] {
 		return errors.New("알리기, 종이로 열기, 때 고르기로 시작하고 보고서로 끝나야 합니다")
+	}
+	if len(waits[p.Steps[n-1].ID]) != n-1 { // 되살리기가 도는데 보고서가 나오면 안 된다
+		return errors.New("보고서는 다른 단계가 모두 끝난 뒤에 만들어야 합니다")
 	}
 	return nil
 }
 
-// after 는 s가 id를 (건너서라도) 기다리는지다.
-func (p Plan) after(s Step, id string) bool {
-	for _, a := range s.After {
-		if a == id {
-			return true
+// waits 는 단계마다, 건너서라도 기다리는 단계들이다. 앞에 있는 단계만 기다릴 수 있으므로 한 번에 채운다.
+func (p Plan) waits() map[string]map[string]bool {
+	all := map[string]map[string]bool{}
+	for _, s := range p.Steps {
+		w := map[string]bool{}
+		for _, a := range s.After {
+			w[a] = true
+			maps.Copy(w, all[a])
 		}
-		if i := slices.IndexFunc(p.Steps, func(x Step) bool { return x.ID == a }); i >= 0 && p.after(p.Steps[i], id) {
-			return true
-		}
+		all[s.ID] = w
 	}
-	return false
+	return all
 }
 
 // Lacks 는 순서표에 없는 항목이다. 지킬 것을 더한 뒤 순서표를 고치지 않으면 생긴다.
@@ -224,6 +229,17 @@ type ItemLog struct {
 	Run   string    `json:"run,omitempty"`  // 진짜 재해: DB를 켜는 명령
 	Notes []string  `json:"notes,omitempty"`
 	Drill *Drill    `json:"drill,omitempty"`
+}
+
+// Whole 은 이어서 할 수 있는 기록인지다. 파일이 상했거나 누가 고쳤으면, 단계의 짝이 어긋나 엉뚱한 것을 되살린다.
+func (e Exercise) Whole() bool {
+	t := Target{}
+	for _, s := range e.Plan.Steps { // 그사이 없앤 항목은 되살릴 때 말한다. 여기서는 모양만 본다
+		if s.Action == ActRestore {
+			t.Items = append(t.Items, Item{ID: s.Item})
+		}
+	}
+	return e.Plan.Check(t) == nil && slices.EqualFunc(e.Plan.Steps, e.Steps, func(s Step, l StepLog) bool { return s.ID == l.ID })
 }
 
 // Hash 는 승인이 묶이는 값이다. 순서표, 고른 때, 저장소, 훈련인지 진짜인지 가운데 하나만 달라져도 달라진다.

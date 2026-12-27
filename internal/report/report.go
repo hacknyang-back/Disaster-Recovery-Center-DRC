@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/core"
 )
@@ -175,7 +177,20 @@ func HTML(e core.Exercise, version, note string) (string, error) {
 		link = "모름"
 	}
 	err := tmpl.Execute(&b, map[string]any{"E": e, "Head": e.Headline(), "Word": resultWord[e.Result], "Note": note, "Rows": rows(e), "Items": items(e), "Left": left(e), "Link": link, "Version": version})
-	return b.String(), err
+	return shown(b.String()), err
+}
+
+// shown 은 글 방향을 뒤집는 글자와 제어 글자를 눈에 보이게 바꾼다. 이름은 남이 지었을 수 있다.
+func shown(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if unicode.IsControl(r) && r != '\n' && r != '\r' && r != '\t' || unicode.Is(unicode.Bidi_Control, r) {
+			fmt.Fprintf(&b, "‹%x›", r)
+		} else {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 // CSV 는 표로 받는 것이다. 엑셀이 한글로 읽게 앞에 표시를 붙인다.
@@ -224,7 +239,7 @@ func CSV(e core.Exercise, note string) string {
 		put(x.Name, x.Word, stamp(d.From.AsOf), e.RPO(x.ItemLog).Text, e.RTO(x.ItemLog).Text, f(d.Seconds.Fetch), f(d.Seconds.Start+d.Seconds.Replay), f(d.Seconds.Compare), f(d.Seconds.Total),
 			strconv.FormatInt(d.Data.Bytes, 10), strconv.FormatInt(d.Data.Rows, 10), strconv.FormatInt(d.Data.Files, 10), compared(d), x.Text)
 	}
-	return b.String()
+	return shown(b.String())
 }
 
 func kind(e core.Exercise) string {
@@ -241,9 +256,9 @@ func stamp(t time.Time) string {
 	return core.Stamp(t)
 }
 
-// safe 는 칸 하나다. 엑셀은 =, +, -, @로 시작하는 칸을 수식으로 돌린다. 항목 이름은 남이 지었을 수 있다.
+// safe 는 칸 하나다. 엑셀은 =, +, -, @로 시작하는 칸을 수식으로 돌린다. 한국어와 일본어 엑셀은 전각 글자도 그렇게 읽을 수 있다. 항목 이름은 남이 지었을 수 있다.
 func safe(s string) string {
-	if s != "" && strings.ContainsRune("=+-@\t\r", rune(s[0])) {
+	if r, _ := utf8.DecodeRuneInString(s); s != "" && strings.ContainsRune("=+-@\t\r\n＝＋－＠", r) {
 		s = "'" + s
 	}
 	if strings.ContainsAny(s, ",\"\r\n") {
