@@ -24,6 +24,7 @@ import (
 
 // view 는 저장소를 그때로 열어 본 것이다.
 type view struct {
+	who    string // 이 항목을 다시 찾다가 연 모습. 비었으면 모두의 것
 	at     time.Time
 	err    error
 	ways   map[string][]way
@@ -52,6 +53,7 @@ func (v *view) pick(id string, skip map[string]bool) {
 }
 
 type search struct {
+	who   string          // 지금 다시 찾는 항목
 	skip  map[string]bool // 못 쓰는 것으로 밝혀진 사본
 	o     Options
 	marks []s3.Mark
@@ -134,12 +136,15 @@ var errEnough = errors.New("열어 볼 만큼 열어 봤습니다")
 
 func (p *search) view(ctx context.Context, at time.Time) *view {
 	if v, ok := p.views[at.UnixNano()]; ok {
+		if v.who != p.who {
+			v.who = ""
+		}
 		return v
 	}
 	if len(p.views) >= max(p.limit, maxViews) || p.down != nil {
 		return &view{err: errEnough}
 	}
-	v := &view{at: at, ways: map[string][]way{}, ids: map[string]bool{}, newest: map[string]time.Time{}, use: map[string][]string{}, any: map[string]time.Time{}}
+	v := &view{who: p.who, at: at, ways: map[string][]way{}, ids: map[string]bool{}, newest: map[string]time.Time{}, use: map[string][]string{}, any: map[string]time.Time{}}
 	p.views[at.UnixNano()] = v
 	_, all, err := p.open(ctx, at)
 	if err != nil {
