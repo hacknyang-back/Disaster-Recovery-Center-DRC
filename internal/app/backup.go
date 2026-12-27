@@ -19,7 +19,8 @@ import (
 
 // Backup 은 백업을 줄에 넣는다.
 func (a *App) Backup(item string) *Job {
-	return a.enqueue(&Job{Kind: "backup", Item: item, do: func(ctx context.Context, j *Job) (any, error) {
+	at, _ := a.store("") // 어디에 담는 일인지 적어 둔다. 보관할 곳을 바꾼 뒤의 부탁이, 앞의 자리로 이미 돌던 백업의 답을 받으면 안 된다
+	return a.enqueue(&Job{Kind: "backup", Item: item, Store: at.ID, do: func(ctx context.Context, j *Job) (any, error) {
 		it, err := a.item(item)
 		if err != nil {
 			return nil, err
@@ -28,6 +29,9 @@ func (a *App) Backup(item string) *Job {
 		if err != nil {
 			return nil, err
 		}
+		a.mu.Lock()
+		j.Store = s.ID
+		a.mu.Unlock()
 		r := core.Run{Target: a.Target().ID, Item: it.ID, Job: "backup", Store: s.ID, Start: a.now(), Scope: &it.Scope}
 		var there []engine.Snapshot
 		watch, low := []string{s.Path, a.path("work")}, ""
@@ -174,7 +178,6 @@ func (a *App) backupFolder(ctx context.Context, j *Job, it core.Item, s core.Sto
 	if at, err := real(root); err != nil || at != root {
 		return nil, fmt.Errorf("%w\n%s 는 지금 %s 를 가리킵니다", problem("root_is_link"), root, at)
 	}
-	missing := manifest.Missing(root, it.Scope.Must)
 	sec, err := a.secrets(s)
 	if err != nil {
 		return nil, err
@@ -217,20 +220,33 @@ func (a *App) backupFolder(ctx context.Context, j *Job, it core.Item, s core.Sto
 		reread = known != there
 	}
 	h := a.plat.Describe()
-	r.AsOf = a.now()
-	t, notes, err := manifest.Build(ctx, root, core.ManifestHead{Item: it.ID, AsOf: r.AsOf.UTC(), Scope: it.Scope, Host: h.Name, OS: h.OS}, o)
+	r.AsOf = a.now() // 붙잡기 바로 앞이다. 이 뒤에 바뀐 것은 들었을 수도 있고 아닐 수도 있다
+	f, err := a.plat.Freeze(ctx, root)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Release()
+	if f.Exact {
+		// 쓰던 파일의 끝이 아직 디스크에 안 내려갔으면 붙잡은 사본에는 0으로 들어 있다. 엔진도 기록표도 같은 0을 읽으므로 "모두 같음"이 된다.
+		// 원본에 다시 묻는 일은 Windows에만 있다(trueSizes). 공통에 생기기 전에는 한 순간을 붙잡는 운영체제를 이 길로 백업하지 않는다
+		return nil, errors.New("붙잡은 사본을 원본과 다시 견주는 일이 아직 없어 백업하지 않았습니다")
+	}
+	from := f.Path
+	missing := manifest.Missing(from, it.Scope.Must)
+	t, notes, err := manifest.Build(ctx, from, core.ManifestHead{Item: it.ID, AsOf: r.AsOf.UTC(), Scope: it.Scope, Host: h.Name, OS: h.OS}, o)
 	if err != nil {
 		return nil, err
 	}
 
 	a.step(j, "저장합니다")
-	snap, err := x.Backup(ctx, engine.BackupSpec{ReadFrom: root, RecordAs: "/" + it.ID, Exclude: slices.Concat(it.Scope.Exclude, t.Head.Skipped),
-		Tags: map[string]string{"item": it.ID, "kind": "folder"}, Rehash: reread || notes.Unsure || len(notes.Silent) > 0}, a.progress(j, t.Head.Bytes))
+	unread, all := leaveOut(t.Unread())
+	snap, err := x.Backup(ctx, engine.BackupSpec{ReadFrom: from, RecordAs: "/" + it.ID, Exclude: slices.Concat(it.Scope.Exclude, t.Head.Skipped, unread),
+		Tags: map[string]string{"item": it.ID, "kind": "folder"}, Rehash: reread || all || notes.Unsure || len(notes.Silent) > 0}, a.progress(j, t.Head.Bytes))
 	if err != nil && !errors.Is(err, engine.ErrPartial) {
 		return nil, err
 	}
 	a.step(j, "그사이 바뀐 것이 있는지 다시 봅니다")
-	if err := t.Settle(ctx, root, live); err != nil {
+	if err := t.Settle(ctx, from, live); err != nil {
 		return nil, err
 	}
 	r.Snapshot, r.Files, r.Bytes, r.Changed = snap.ID, t.Files(), t.Head.Bytes, notes.Changed
@@ -253,6 +269,20 @@ func (a *App) backupFolder(ctx context.Context, j *Job, it core.Item, s core.Sto
 	return a.tidyUp(ctx, j, x, r), nil
 }
 
+// leaveOut 은 우리가 읽지 못한 것 가운데 엔진에게도 빼라고 할 것이다. 한 번 담은 파일이면 엔진은 크기와 시각이 같다고 열어 보지도 않고 옛 내용을 이어 담는다.
+// 화면에는 "못 읽음"이라고 나오는데 되살리면 옛 파일이 나오고, 그것이 언제의 내용인지 알 길이 없다.
+// 너무 많아 명령줄에 다 적을 수 없으면 all이다. 그때는 엔진이 모든 파일을 열어 보게 한다. 그러면 못 여는 것은 스스로 뺀다. 오래 걸리지만 틀리지 않는다.
+func leaveOut(unread []string) (names []string, all bool) {
+	n := 0
+	for _, s := range unread {
+		n += len(s) + 32
+	}
+	if n > 100_000 {
+		return nil, true
+	}
+	return unread, false
+}
+
 // tidyUp 은 백업이 끝난 뒤 저장소에 있는 사본들을 세고, 오래된 것을 정리한다. 백업은 이미 됐으므로 여기서 안 된 것은 백업의 실패가 아니다.
 func (a *App) tidyUp(ctx context.Context, j *Job, x engine.Session, r *core.Run) []engine.Snapshot {
 	all, err := x.List(ctx)
@@ -262,7 +292,9 @@ func (a *App) tidyUp(ctx context.Context, j *Job, x engine.Session, r *core.Run)
 	if k, ok := a.keep(*r, all); ok {
 		a.step(j, "오래된 사본을 정리합니다")
 		if _, err := x.Prune(ctx, k); err != nil && ctx.Err() == nil {
+			a.mu.Lock()                                          // 화면이 함께 읽는다
 			j.Detail = "오래된 사본을 정리하지 못했습니다: " + engine.Code(err) // 백업은 됐다
+			a.mu.Unlock()
 		}
 		if all, err = x.List(ctx); err != nil {
 			return nil

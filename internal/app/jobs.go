@@ -14,8 +14,8 @@ import (
 func (a *App) enqueue(j *Job) *Job {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	for _, o := range a.jobs { // 같은 일이 이미 줄에 있으면 또 넣지 않는다
-		if o.Kind == j.Kind && o.Item == j.Item && o.Store == j.Store && o.Snap == j.Snap && j.Kind != "restore" && !(j.anew && !o.Start.IsZero()) {
+	for _, o := range a.jobs { // 같은 일이 이미 줄에 있으면 또 넣지 않는다. 아직 시작하지 않은 백업은 시작할 때의 자리에 담으므로 자리를 견주지 않는다
+		if o.Kind == j.Kind && o.Item == j.Item && (o.Store == j.Store || j.Kind == "backup" && o.Start.IsZero()) && o.Snap == j.Snap && j.Kind != "restore" && !(j.anew && !o.Start.IsZero()) {
 			return o
 		}
 	}

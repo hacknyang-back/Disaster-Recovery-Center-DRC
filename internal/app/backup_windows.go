@@ -26,7 +26,7 @@ import (
 //  3. 되살린 폴더의 권한을 노아의 주인에게 넘긴다
 //
 // DB는 Windows에서 아직 받지 않는다(접수대가 거절한다). 그래서 변경 기록을 담는 일과, 운영 DB의 디스크를 지키는 일(spare)이 여기에는 없다.
-// 공통의 backupFolder가 Freeze를 부르게 되면 이 파일은 없어진다(docs/windows/REQUESTS.md). 그때까지 공통이 바뀌면 TestCopiedFromCommon이 떨어져 알려 준다.
+// 0.4부터 공통의 backupFolder도 Freeze를 부른다. 그래도 위의 셋과 원본에 다시 묻는 일(trueSizes)이 여기에만 있어서 이 파일은 남아 있다(docs/windows/REQUESTS.md의 1번). 그때까지 공통이 바뀌면 TestCopiedFromCommon이 떨어져 알려 준다.
 
 // RunWindows 는 일을 하나씩 한다. schedule이 켜져 있으면 때가 된 일을 스스로 넣는다.
 func (a *App) RunWindows(ctx context.Context, schedule bool) {
@@ -68,6 +68,13 @@ func (a *App) RunWindows(ctx context.Context, schedule bool) {
 }
 
 func (a *App) doWindows(ctx context.Context, j *Job) (any, error) {
+	if j.Kind == "backup" { // 줄에 서 있는 동안 보관할 곳이 바뀌었을 수 있다. 백업은 시작할 때의 자리에 담는다
+		if o, err := a.store(""); err == nil {
+			a.mu.Lock()
+			j.Store = o.ID
+			a.mu.Unlock()
+		}
+	}
 	s, err := a.store(j.Store)
 	if err == nil && s.Kind == "folder" {
 		if err = a.reach(s.Path); err == nil && !gone(s.Path) { // 없는 까닭은 엔진이 가려서 말한다. 되살려 보다가 꺼졌으면 칸의 허락이 남아 있다

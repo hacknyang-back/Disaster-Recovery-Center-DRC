@@ -41,7 +41,7 @@ func allowed(branch, p string, change change) bool {
 	case "windows":
 		return who == "windows" || p == "memory/LOG.md" || windowsMay(p, change)
 	case "common", "linux":
-		return who != "windows" || p == "docs/windows/STATUS.md" || p == "docs/windows/TO_VERIFY.md" || p == "contracts/tests/expect_windows.json" || strings.HasPrefix(p, "internal/platform/windows/") && side == "common"
+		return who != "windows" || p == "docs/windows/STATUS.md" || p == "docs/windows/TO_VERIFY.md" || p == "docs/windows/REQUESTS.md" || p == "contracts/tests/expect_windows.json" || strings.HasPrefix(p, "internal/platform/windows/") && side == "common"
 	}
 	return false
 }

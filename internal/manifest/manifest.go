@@ -522,7 +522,19 @@ func hasContent(home, p string) bool {
 
 // linkOut 은 링크가 폴더 밖을 가리키는지다. 전체 경로를 적은 링크는 되살린 뒤에 원래 자리를 가리키므로 밖이다.
 func linkOut(name, to string) bool {
-	return filepath.IsAbs(to) || !filepath.IsLocal(filepath.Join(filepath.Dir(filepath.FromSlash(name)), to))
+	// Windows에서는 "/usr"도 `\usr`도 드라이브가 없어 전체 경로가 아니라고 하지만, 둘 다 맨 위에서 시작하므로 밖이다
+	top := to != "" && os.IsPathSeparator(to[0]) || filepath.VolumeName(to) != ""
+	return top || filepath.IsAbs(to) || !filepath.IsLocal(filepath.Join(filepath.Dir(filepath.FromSlash(name)), to))
+}
+
+// Unread 는 읽지 못한 것의 이름이다. 백업하는 쪽이 엔진에게도 빼라고 한다.
+func (t *Table) Unread() (out []string) {
+	for _, e := range t.Entries {
+		if e.Why == WhyUnreadable {
+			out = append(out, Name(e))
+		}
+	}
+	return
 }
 
 // Under 는 기록표에서 폴더나 파일 하나에 해당하는 부분만 떼어 낸다. 파일 하나면 one이 참이다.

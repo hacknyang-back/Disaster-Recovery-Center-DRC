@@ -37,11 +37,10 @@ import (
 // 공통에서 베껴 온 것들이다. 공통이 바뀌면 여기서 떨어진다. 바뀐 까닭을 보고 *_windows.go를 맞춘 다음 값을 고친다.
 func TestCopiedFromCommon(t *testing.T) {
 	want := map[string]string{
-		"backup.go Backup":                "dff5c9036b11aad5",
-		"backup.go backupFolder":          "53a0a69ab39e6ff0",
+		"backup.go Backup":                "598f5d8b2d43c373",
+		"backup.go backupFolder":          "7bdbf9c6f77dce46",
 		"../engine/kopia/kopia.go Backup": "38661cd48baa516f",
-		"jobs.go Run":                     "be675fb3dfd5b801",
-		"web.go Serve":                    "b84acc1e5a406d56",
+		"jobs.go Run":                     "56b2ae5fec8127a3",
 	}
 	for k, w := range want {
 		file, name, _ := strings.Cut(k, " ")
@@ -77,7 +76,7 @@ func TestDeskKnowsEveryRoute(t *testing.T) {
 	for _, m := range found {
 		r := string(m[1])
 		special := bytes.Contains(own, []byte("case \""+r+"\"")) || bytes.Contains(own, []byte("\", \""+r+"\":"))
-		if n := btoi(special) + btoi(slices.Contains(through, r)) + btoi(slices.Contains(noDB, r)); n == 0 {
+		if n := btoi(special) + btoi(slices.Contains(through, r)) + btoi(slices.Contains(noDB, r)) + btoi(slices.Contains(noFar, r)); n == 0 {
 			t.Errorf("접수대가 모르는 부탁이다. 시스템 권한으로 해도 되는지 보고 정한다: %s", r)
 		}
 	}

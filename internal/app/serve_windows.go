@@ -39,45 +39,24 @@ type desk struct {
 var through = []string{"POST /api/records/reset", "POST /api/item/remove", "POST /api/backup", "POST /api/drill", "POST /api/read", "GET /api/wait", "POST /api/cancel",
 	"GET /api/copies", "GET /api/files", "POST /api/ack", "POST /api/paper/ask", "POST /api/paper/confirm", "POST /api/paper/open", "POST /api/own/stop"}
 
+// noFar 는 다른 장소로 보내는 부탁이다(0.4). 접수대를 지나도 되는지 Windows에서 아직 보지 않았으므로 하지 않는다.
+var noFar = []string{"POST /api/far", "POST /api/far/remove", "GET /api/far/policy", "GET /api/far/estimate", "POST /api/far/copy", "POST /api/far/locks", "POST /api/far/check"}
+
 // noDB 는 알지만 Windows에서는 아직 하지 않는 부탁이다.
 var noDB = []string{"GET /api/db/account", "POST /api/db/check", "POST /api/db/change", "POST /api/db"}
 
 type connKey struct{}
 type callerKey struct{}
 
-// ServeWindows 는 통로와 화면의 문을 연다. ui가 거짓이면 통로만 연다.
+// ServeWindows 는 통로와 화면의 문을 연다. ui가 거짓이면 통로만 연다. 문을 여는 순서는 공통의 것이고, 접수대만 그 앞에 세운다.
 func (a *App) ServeWindows(ctx context.Context, ui bool) error {
-	d := &desk{a: a, api: a.api(), who: map[string]*windows.Caller{}}
-	own := server(d.fromPipe())
-	own.ConnContext = func(ctx context.Context, c net.Conn) context.Context { return context.WithValue(ctx, connKey{}, c) }
-	errs := make(chan error, 2)
-	go func() { errs <- own.Serve(a.lock) }()
-	servers := []*http.Server{own}
-	if ui {
-		l, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			return err
-		}
-		w := &webUI{addr: l.Addr().String(), once: map[string]time.Time{}, in: map[string]time.Time{}}
-		a.mu.Lock()
-		a.web = w
-		a.mu.Unlock()
-		pages := server(d.fromWeb(w.guard(d)))
-		servers = append(servers, pages)
-		go func() { errs <- pages.Serve(l) }()
-	}
-	var err error
-	select {
-	case <-ctx.Done():
-	case <-a.quit:
-	case err = <-errs:
-	}
-	stop, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	for _, s := range servers {
-		_ = s.Shutdown(stop)
-	}
-	return err
+	d := &desk{a: a, who: map[string]*windows.Caller{}}
+	return a.serve(ctx, ui, porch{
+		conn:   func(ctx context.Context, c net.Conn) context.Context { return context.WithValue(ctx, connKey{}, c) },
+		inside: func(api http.Handler) http.Handler { d.api = api; return d },
+		pipe:   func(http.Handler) http.Handler { return d.fromPipe() },
+		web:    d.fromWeb,
+	})
 }
 
 // kept 는 답을 바로 보내지 않고 들고 있는다.
@@ -370,6 +349,8 @@ func (d *desk) serve(r *http.Request) (*kept, error) {
 		return nil, nil
 	case slices.Contains(noDB, route):
 		return nil, errNoDB
+	case slices.Contains(noFar, route):
+		return nil, errors.New("다른 장소로 보내는 일은 Windows에서 아직 하지 않습니다. 가까운 외장 디스크나 공유 폴더를 쓰세요")
 	}
 	return nil, errors.New("Windows의 노아가 모르는 부탁입니다")
 }
