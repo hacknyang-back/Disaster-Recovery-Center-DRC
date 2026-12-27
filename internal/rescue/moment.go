@@ -24,7 +24,7 @@ import (
 
 // view 는 저장소를 그때로 열어 본 것이다.
 type view struct {
-	who    string // 이 항목을 다시 찾다가 연 모습. 비었으면 모두의 것
+	who    map[string]bool // 이 항목들을 다시 찾다가 연 모습. ""가 있으면 모두의 것
 	at     time.Time
 	err    error
 	ways   map[string][]way
@@ -36,8 +36,9 @@ type view struct {
 
 // way 는 항목 하나를 되살리는 길 하나다. DB는 새 변경 기록이 앞의 전체 사본에도 이어지므로 길이 여럿이다.
 type way struct {
-	t   time.Time
-	use []string
+	t    time.Time
+	from time.Time // 전체 사본을 뜬 때
+	use  []string
 }
 
 // pick 은 못 쓰는 것으로 밝혀진 사본을 빼고, 가장 새 전체 사본의 길을 고른다. pass가 고르는 것과 같다.
@@ -136,15 +137,13 @@ var errEnough = errors.New("열어 볼 만큼 열어 봤습니다")
 
 func (p *search) view(ctx context.Context, at time.Time) *view {
 	if v, ok := p.views[at.UnixNano()]; ok {
-		if v.who != p.who {
-			v.who = ""
-		}
+		v.who[p.who] = true
 		return v
 	}
 	if len(p.views) >= max(p.limit, maxViews) || p.down != nil {
 		return &view{err: errEnough}
 	}
-	v := &view{who: p.who, at: at, ways: map[string][]way{}, ids: map[string]bool{}, newest: map[string]time.Time{}, use: map[string][]string{}, any: map[string]time.Time{}}
+	v := &view{who: map[string]bool{p.who: true}, at: at, ways: map[string][]way{}, ids: map[string]bool{}, newest: map[string]time.Time{}, use: map[string][]string{}, any: map[string]time.Time{}}
 	p.views[at.UnixNano()] = v
 	_, all, err := p.open(ctx, at)
 	if err != nil {
@@ -207,7 +206,11 @@ func (p *search) way(all []engine.Snapshot, s engine.Snapshot, truth string) way
 			t = p.o.At
 		}
 	}
-	return way{t, use}
+	from := s.Start
+	if s.Tags["kind"] == "base" {
+		from = s.DBAt()
+	}
+	return way{t, from, use}
 }
 
 // sound 는 되살리는 데 필요한 것이 다 있는 사본인가다. 이어지는 변경 기록이 없는 전체 사본은 쓸모가 없다. 그것까지 세면 전체 사본만 지운 것을 모른다.

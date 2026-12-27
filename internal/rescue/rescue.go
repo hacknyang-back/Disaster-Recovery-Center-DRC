@@ -219,9 +219,9 @@ func run(ctx context.Context, o Options, p *search, into engine.EmptyDir) (out [
 			}
 			drop(lose)
 		}
-		vague, most := 0, 3 // 까닭을 모르는 실패가 이어진 횟수. 누가 덮은 흔적이 있으면 더 해 본다
+		vague, most := 0, 3 // 까닭을 모르는 실패가 이어진 횟수. 누가 덮은 흔적이 있으면 도둑이 제 열쇠로 잠근 것이기 쉬우니 끝까지 해 본다
 		if p.d.Any() {
-			most = 8
+			most = maxTries + 1
 		}
 		murky := func(r Result) bool {
 			e := cmp.Or(r.err, r.lost)
@@ -320,7 +320,7 @@ func (p *search) finish(out []Result) {
 		r := &out[i]
 		doubt := p.doubt
 		for _, v := range p.views {
-			if v.who == "" || v.who == r.Item { // 다른 항목을 찾다가 못 연 모습은 이 항목의 일이 아니다
+			if v.who[""] || v.who[r.Item] { // 다른 항목을 찾다가 못 연 모습은 이 항목의 일이 아니다
 				p.blind[r.Item] = p.blind[r.Item] || p.dark(v, r.where)
 			}
 		}

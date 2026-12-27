@@ -124,6 +124,16 @@ func (w *walk) forget(main string) {
 	clear(w.fine)
 }
 
+// since 는 i의 모습에서 전체 사본 main이 뜬 때다.
+func (w *walk) since(i int, main string) time.Time {
+	for _, x := range w.view(w.ctx, w.times[i]).ways[w.id] {
+		if x.use[0] == main {
+			return x.from
+		}
+	}
+	return w.seen(i)
+}
+
 // denser 는 들춰 본 자리들의 가운데를 더 들춰 본다. 더 볼 것이 없으면 거짓이다.
 func (w *walk) denser() bool {
 	n := len(w.in)
@@ -188,7 +198,7 @@ func (p *search) retry(ctx context.Context, id string, from int, was tried, have
 	w.in = slices.Compact(w.in)
 
 	var tops []time.Time // 해 보고 안 된 자료의 때들
-	good, odds := -1, 0
+	good, odds, fromKey := -1, 0, w.key(from)
 	far := []time.Duration{0, 6 * time.Hour, 2 * 24 * time.Hour} // 켜지지 않거나 부탁한 데까지 안 가면 이만큼 앞으로
 	try := func(g int) tried {
 		i := w.clean(g)
@@ -197,7 +207,7 @@ func (p *search) retry(ctx context.Context, id string, from int, was tried, have
 			return broken
 		}
 		got := was
-		if i != from && (was != odd || k != w.key(from)) { // 거기서는 방금 해 봤다. 다 받았는데 안 켜진 것은 다른 모습에서 받아도 같은 것이다
+		if k != fromKey || i != from && was != odd { // 자리가 같아도 앞의 전체 사본으로 바꿨으면 안 해 본 것이다. 거기서는 방금 해 봤다. 다 받았는데 안 켜진 것은 다른 모습에서 받아도 같은 것이다
 			w.n++
 			got = restore(i)
 		}
@@ -207,7 +217,7 @@ func (p *search) retry(ctx context.Context, id string, from int, was tried, have
 		case back:
 			return back
 		case odd:
-			if odds++; odds > len(far) && good < 0 { // 멀리 떨어진 것도 다 그러면 자료의 탈이 아니기 쉽다. 큰 자료를 더 받지 않는다
+			if odds++; odds > len(far)+1 && good < 0 { // 앞의 전체 사본까지 다 그러면 자료의 탈이 아니기 쉽다. 큰 자료를 더 받지 않는다
 				w.stop = true
 			}
 		}
@@ -302,6 +312,8 @@ func (p *search) retry(ctx context.Context, id string, from int, was tried, have
 		case len(covers) > 0 && (got == base || n == 1): // 덮은 흔적이 있으면 그 바로 앞이 가장 그럴듯하다. 거짓 흔적일 수도 있어 하나는 그냥 가 본다
 			hi, since = time.Time{}, p.index(covers[min(1<<jumps-1, len(covers)-1)])
 			jumps++
+		case got == odd && odds > len(far): // 이 전체 사본에 이어지는 변경 기록이 다 그럴 수 있다. 그 전체 사본보다 앞으로 간다
+			hi, since = w.since(i, main), 0
 		case got == odd && odds > 0:
 			hi, since = top.Add(-far[min(odds, len(far))-1]), 0
 		case n < 4:
@@ -381,7 +393,7 @@ func (p *search) retry(ctx context.Context, id string, from int, was tried, have
 		}
 	}
 	switch {
-	case w.stop && odds > len(far) && good < 0 && ctx.Err() == nil:
+	case w.stop && odds > len(far)+1 && good < 0 && ctx.Err() == nil:
 		return "여러 때의 사본이 모두 켜지지 않거나 부탁한 데까지 가지 않아 그만 찾았습니다. 이 컴퓨터의 PostgreSQL이나 메모리 탓일 수도 있습니다. 멀쩡하던 때를 알면 --before로 적어 보세요"
 	case w.stop || ctx.Err() != nil:
 		return ""
