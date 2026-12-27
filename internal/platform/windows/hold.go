@@ -33,7 +33,7 @@ func Hold(p string) (*Grip, error) {
 	g := &Grip{h: h}
 	if g.Path, err = finalOf(h); err == nil {
 		switch {
-		case i.FileAttributes&win.FILE_ATTRIBUTE_REPARSE_POINT != 0 || !strings.EqualFold(g.Path, filepath.Clean(p)):
+		case i.FileAttributes&win.FILE_ATTRIBUTE_REPARSE_POINT != 0 || straight(p, g.Path) != nil:
 			err = fmt.Errorf("%w: %s", ErrMoved, p)
 		case i.FileAttributes&win.FILE_ATTRIBUTE_DIRECTORY == 0:
 			err = fmt.Errorf("폴더가 아닙니다: %s", p)

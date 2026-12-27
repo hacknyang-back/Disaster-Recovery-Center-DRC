@@ -624,7 +624,7 @@ func here(setup, out string) {
 		err = me.web("POST", "/api/office/move", map[string]string{"path": `\\127.0.0.1\nas\노아`}, nil)
 		check(refused(err) && strings.Contains(err.Error(), "다른 사람이 맡겼습니다"), "관리자가 맡긴 계정을 관리자가 아닌 주인이 빌려 쓰지 못한다", err)
 		err = me.web("POST", "/api/folder", map[string]string{"path": `\\127.0.0.1\nas`}, nil)
-		check(refused(err), "관리자가 맡긴 계정으로 공유 폴더를 지킬 폴더에 넣지 못한다", err)
+		check(refused(err) && strings.Contains(err.Error(), "다른 사람이 맡겼습니다"), "관리자가 맡긴 계정으로 공유 폴더를 지킬 폴더에 넣지 못한다", err)
 		fmt.Println("  화면의 말:", err)
 		need(ask(me.pipe(), "", "POST", "http://drc/api/own/share", lend, nil), "계정 맡기기")
 		need(me.web("POST", "/api/office/move", map[string]string{"path": `\\127.0.0.1\nas\노아`}, nil), "공유 폴더로 옮기기")
@@ -669,7 +669,8 @@ func here(setup, out string) {
 				shared = i
 			}
 		}
-		fmt.Println("  지킬 공유 폴더:", shared.Scope.Path)
+		fmt.Println("  지킬 공유 폴더:", shared.Name, shared.Scope.Path)
+		check(shared.Name == "src", "공유 폴더의 이름이 항목의 이름이 된다", shared.Name)
 		rule := func() error {
 			s := shared.Scope
 			s.Must, s.Volatile = []string{"안/장부.txt"}, []string{"안/*.log"}

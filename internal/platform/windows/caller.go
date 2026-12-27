@@ -130,11 +130,27 @@ func within(p, dir string) bool {
 }
 
 // Readable 은 부탁한 사람이 이 폴더를 열어 볼 수 있는지 보고, 큰 글자와 작은 글자까지 디스크에 적힌 진짜 경로를 준다.
-func (c *Caller) Readable(p string) (at string, err error) {
+func (c *Caller) Readable(p string) (string, error) { return readable(p, c.Do, c.system) }
+
+// ShareReadable 은 맡긴 계정이 공유 폴더의 이 자리를 열어 볼 수 있는지 본다. ShareWritable과 같은 까닭으로 부탁한 사람의 로그인으로는 묻지 않는다.
+func ShareReadable(p string) (string, error) {
+	if ShareOf(p) == "" {
+		return "", errors.New("공유 폴더가 아닙니다")
+	}
+	at, err := readable(p, func(f func() error) error { return f() }, func(at string) error {
+		if ShareOf(at) == "" {
+			return errors.New("공유 폴더가 아닙니다")
+		}
+		return nil
+	})
+	return strings.TrimRight(at, `\`), err
+}
+
+func readable(p string, do func(func() error) error, allowed func(string) error) (at string, err error) {
 	if err := full(p); err != nil {
 		return "", err
 	}
-	err = c.Do(func() error {
+	err = do(func() error {
 		f, err := os.Open(p)
 		if err != nil {
 			return refused(p, err)
@@ -154,7 +170,7 @@ func (c *Caller) Readable(p string) (at string, err error) {
 	if err := straight(p, at); err != nil {
 		return "", err
 	}
-	return at, c.system(at)
+	return at, allowed(at)
 }
 
 // Grip 은 부탁한 사람이 새 폴더를 만들 수 있는 윗폴더를 붙잡고 있는 것이다. 놓을 때까지 이 폴더와 그 윗폴더들은 이름을 바꾸거나 다른 것으로 바꿔칠 수 없다.

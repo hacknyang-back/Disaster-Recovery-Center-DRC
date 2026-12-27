@@ -276,12 +276,15 @@ func (d *desk) serve(r *http.Request) (*kept, error) {
 		if err := decode(r, &q); err != nil {
 			return nil, err
 		}
-		at, err := who.Readable(q.Path)
+		at, err := d.readable(who, q.Path)
 		if err != nil {
 			return nil, err
 		}
 		if err := d.a.enter(at, who); err != nil {
 			return nil, err
+		}
+		if share := windows.ShareOf(at); q.Name == "" && strings.EqualFold(share, at) { // 맨 위에는 폴더 이름이 없어서 이름이 "\"가 된다
+			q.Name = filepath.Base(strings.TrimLeft(share, `\`))
 		}
 		q.Path = at
 		return d.pass(r, q), nil
@@ -290,7 +293,7 @@ func (d *desk) serve(r *http.Request) (*kept, error) {
 		if err := decode(r, &q); err != nil {
 			return nil, err
 		}
-		at, err := who.Readable(q.Folder)
+		at, err := d.readable(who, q.Folder)
 		if err != nil {
 			return nil, err
 		}
@@ -372,6 +375,20 @@ func (d *desk) serve(r *http.Request) (*kept, error) {
 }
 
 var errNoDB = errors.New("PostgreSQL을 지키는 일은 Windows에서 아직 하지 않습니다. 리눅스의 노아를 쓰세요")
+
+// readable 은 지킬 폴더로 고른 곳을 그 사람이 열어 볼 수 있는지다. 공유 폴더는 그 사람이 맡긴 계정으로 본다.
+func (d *desk) readable(who *windows.Caller, p string) (string, error) {
+	if windows.ShareOf(filepath.Clean(p)) == "" || !windows.IsSystem() {
+		return who.Readable(p)
+	}
+	if err := d.a.joinSource(p); err != nil {
+		return "", err
+	}
+	if err := d.a.lentBy(p, who.SID, who.Admin); err != nil {
+		return "", err
+	}
+	return windows.ShareReadable(p)
+}
 
 // store 는 보관할 곳을 정하는 부탁이다.
 func (d *desk) store(r *http.Request, who *windows.Caller, p *string, body func() any) (*kept, error) {
