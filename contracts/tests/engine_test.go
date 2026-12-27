@@ -357,7 +357,7 @@ func TestC3NamesThatEscape(t *testing.T) {
 	r, s := openNew(t, e)
 	raw := func(in string, args ...string) {
 		x := exec.Command(bin, append([]string{"--config-file=" + filepath.Join(r.Path+"-c", "c"), "--no-use-keyring"}, args...)...)
-		x.Env, x.Stdin = []string{"HOME=" + r.Path + "-c", "KOPIA_PASSWORD=" + pass, "KOPIA_CHECK_FOR_UPDATES=false"}, strings.NewReader(in)
+		x.Env, x.Stdin = []string{"HOME=" + r.Path + "-c", "LOCALAPPDATA=" + r.Path + "-c", "APPDATA=" + r.Path + "-c", "KOPIA_PASSWORD=" + pass, "KOPIA_CHECK_FOR_UPDATES=false"}, strings.NewReader(in)
 		if out, err := x.CombinedOutput(); err != nil {
 			t.Fatalf("%v %s", err, out)
 		}

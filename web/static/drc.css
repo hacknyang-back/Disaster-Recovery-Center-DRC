@@ -58,3 +58,9 @@
 .drc-steps li:first-child { border-top: 0; } .drc-steps li::before { content: counter(s); position: absolute; left: 0; top: 12px; font-weight: 700; font-variant-numeric: tabular-nums; }
 .drc-steps li[aria-current="step"]::before { content: "▶"; }
 .drc h3 { margin: 0; font-size: 14px; } .drc-panel ul { margin: 0; } .drc .drc-short { max-width: 110px; }
+/* 좁은 화면: 단추가 옆으로 밀려나지 않게 한 줄을 접는다 */
+@media (max-width: 700px) {
+  .drc .drc-fold { min-width: 0; display: block; } .drc .drc-fold thead { display: none; } .drc .drc-fold tbody { display: block; }
+  .drc .drc-fold tr { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; padding: 10px 12px; border-top: 1px solid var(--hn-line, rgba(128, 128, 128, .3)); } .drc .drc-fold tr:first-child { border-top: 0; }
+  .drc .drc-fold td { display: block; border: 0; padding: 0; height: auto; white-space: normal; text-align: left; } .drc .drc-fold td:first-child { flex: 1 1 100%; } .drc .drc-fold td:last-child { margin-left: auto; } .drc .drc-fold tr:hover td { background: none; } .drc .drc-fold td:empty { display: none; } .drc .drc-fold td[data-k]::before { content: attr(data-k); }
+}

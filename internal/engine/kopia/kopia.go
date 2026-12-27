@@ -230,11 +230,11 @@ func (x *session) start1(ctx context.Context, c proc.Cmd) ([]byte, string, error
 	c.Path, c.Args, c.Dir = x.e.Path, append(global, c.Args...), x.dir
 	c.Env = []string{"HOME=" + x.dir, "TMPDIR=" + x.dir, "TZ=UTC", "LC_ALL=C.UTF-8", "KOPIA_CHECK_FOR_UPDATES=false", "SSL_CERT_DIR=/etc/ssl/certs",
 		"KOPIA_PASSWORD=" + x.sec.Password.Reveal(), "AWS_ACCESS_KEY_ID=" + x.sec.AccessKey, "AWS_SECRET_ACCESS_KEY=" + x.sec.SecretKey.Reveal()}
-	watched, stop := whileThere(ctx, x.repo, time.Second)
+	watched, stop, lost := whileThere(ctx, x.repo, time.Second)
 	r, err := proc.Run(watched, c)
 	stop()
 	said := x.hide(r.Stderr)
-	if errors.Is(context.Cause(watched), errVanished) && (err != nil || r.Code != 0) {
+	if (err != nil || r.Code != 0) && ctx.Err() == nil && lost() { // 도중에 사라지면 엔진은 자료가 깨졌다고도 한다. 깨진 것이 아니라 없는 것이다
 		return nil, said, errVanished
 	}
 	if err != nil {
@@ -258,10 +258,10 @@ var errVanished = fmt.Errorf("%w: 일하는 도중에 보관하는 폴더가 사
 
 // whileThere 는 폴더 저장소가 일하는 도중에 사라지면 엔진을 끝낸다. Kopia는 연 뒤에 저장소가 사라지면 실패하지 않고
 // 목록 읽기를 점점 길게 쉬며 되풀이한다(8분이 넘어도 끝나지 않았다). 그동안 뒤의 일이 모두 막힌다.
-func whileThere(ctx context.Context, r engine.Repo, every time.Duration) (context.Context, func()) {
+func whileThere(ctx context.Context, r engine.Repo, every time.Duration) (_ context.Context, stop func(), lost func() bool) {
 	mark := filepath.Join(r.Path, repoMark)
 	if _, err := os.Lstat(mark); r.S3() || err != nil { // 이제 만드는 저장소이거나, 처음부터 없으면 엔진이 바로 말한다
-		return ctx, func() {}
+		return ctx, func() {}, func() bool { return false }
 	}
 	ctx, cancel := context.WithCancelCause(ctx)
 	go func() {
@@ -281,7 +281,10 @@ func whileThere(ctx context.Context, r engine.Repo, every time.Duration) (contex
 		}
 		cancel(errVanished)
 	}()
-	return ctx, func() { cancel(nil) }
+	return ctx, func() { cancel(nil) }, func() bool {
+		_, err := os.Lstat(mark)
+		return err != nil
+	}
 }
 
 // hide 는 엔진이 한 말에서 비밀을 지운다.

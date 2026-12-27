@@ -36,9 +36,28 @@ func TestStoreVanishesWhileWorking(t *testing.T) {
 		t.Fatalf("%s 뒤에 %v", time.Since(t0), err)
 	}
 
+	// 엔진이 "깨졌다"고 말하며 끝나도, 저장소가 없어졌으면 닿지 않음이다
+	mark()
+	if err := os.WriteFile(slow, []byte("#!/bin/sh\nrm -rf '"+repo+"'\necho 'BLOB not found' >&2\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := x.start1(t.Context(), proc.Cmd{}); !errors.Is(err, engine.ErrUnreachable) {
+		t.Fatalf("없어진 것을 깨졌다고 한다: %v", err)
+	}
+	mark()
+	if err := os.WriteFile(slow, []byte("#!/bin/sh\necho 'BLOB not found' >&2\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := x.start1(t.Context(), proc.Cmd{}); !errors.Is(err, engine.ErrCorrupt) {
+		t.Fatalf("깨진 것을 닿지 않는다고 한다: %v", err)
+	}
+	if err := os.WriteFile(slow, []byte("#!/bin/sh\nexec /bin/sleep 60\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
 	// 잠깐 안 보인 것으로는 끝내지 않는다
 	mark()
-	ctx, stop := whileThere(t.Context(), x.repo, 20*time.Millisecond)
+	ctx, stop, _ := whileThere(t.Context(), x.repo, 20*time.Millisecond)
 	defer stop()
 	for range 5 {
 		_ = os.RemoveAll(repo)

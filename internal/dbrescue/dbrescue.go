@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -66,6 +67,9 @@ func Restore(ctx context.Context, x engine.Session, s Spec) (r Result, err error
 		return r, engine.Detail(engine.ErrCorrupt, "원본의 기록을 읽지 못했습니다: "+err.Error())
 	}
 	r.Base = false
+	if runtime.GOOS == "windows" { // Windows의 PostgreSQL은 리눅스에서 뜬 파일을 켜지 못한다. 깔라고 하면 헛수고를 시킨다
+		return r, fmt.Errorf("이 DB(PostgreSQL %d)는 리눅스에서 만든 사본입니다. Windows에서는 켤 수 없습니다. 리눅스 컴퓨터에서 같은 종이로 되살리세요", m.Server.Major)
+	}
 	if r.Major, r.Bin = m.Server.Major, s.Bin; r.Bin == "" {
 		if r.Bin = pgroom.FindBins(ctx, r.Major); r.Bin == "" {
 			return r, fmt.Errorf("이 컴퓨터에 PostgreSQL %d이 없습니다. 깔고 다시 하세요(폴더는 --pg로 알려 줄 수 있습니다)", r.Major)
