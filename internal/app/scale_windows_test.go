@@ -186,9 +186,10 @@ func measureScale(t *testing.T, size int64, settled bool) {
 		measure("rename")
 		must(t, os.Rename(renamed, filepath.Join(src, "A", "renamed.bin")))
 		measure("into-folder")
-		must(t, os.Rename(filepath.Join(src, "A"), filepath.Join(src, "B")))
+		must(t, os.Mkdir(filepath.Join(src, "B"), 0700))
+		must(t, os.Rename(filepath.Join(src, "A"), filepath.Join(src, "B", "A")))
 		measure("move")
-		moved := filepath.Join(src, "B", "renamed.bin")
+		moved := filepath.Join(src, "B", "A", "renamed.bin")
 		must(t, copyFile(moved, big))
 		measure("duplicate")
 		for i := 0; i < 3000; i++ {
