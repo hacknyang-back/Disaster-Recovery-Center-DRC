@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/core"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/platform/windows"
 	win "golang.org/x/sys/windows"
 )
 
@@ -73,6 +74,15 @@ func TestWindowsRestoreQuality(t *testing.T) {
 	defer os.Chmod(readOnly, 0600)
 	must(t, os.WriteFile(filepath.Join(src, "자료.bin")+":memo", []byte("추가 정보"), 0600))
 	before := observeFiles(t, src)
+	dir, err := os.OpenRoot(src)
+	must(t, err)
+	defer dir.Close()
+	for path := range before {
+		_, extra, err := windows.Metadata(dir, path)
+		if err != nil || extra != (path == "자료.bin") {
+			t.Fatalf("속성 %s %t %v", path, extra, err)
+		}
+	}
 	r := as[core.Run](t, o.job("/api/setup", map[string]string{"folder": src, "store": filepath.Join(t.TempDir(), "repo")}).Result)
 	if r.Result != core.ResOK {
 		t.Fatal("백업 실패", r.Problems)
@@ -87,7 +97,13 @@ func TestWindowsRestoreQuality(t *testing.T) {
 	}
 	restored := as[Restored](t, j.Result)
 	after := observeFiles(t, restored.Path)
-	if len(before) != len(after) || !restored.OK || restored.Quality != "limited" || !strings.Contains(restored.Text, "스트림") {
+	if restored.Snapshot != r.Snapshot {
+		t.Error("사본 번호 불일치")
+	}
+	if b, e := os.ReadFile(o.a.coveragePath(r.Item)); e != nil || !strings.Contains(string(b), "acl") {
+		t.Error("속성 기록 없음")
+	}
+	if len(before) != len(after) || !restored.OK || restored.Quality != "limited" || !strings.Contains(restored.Text, "추가 데이터 스트림이 있는 원본 항목 1개") || !strings.Contains(restored.Text, "권한이 다릅니다") {
 		t.Fatal("목록 또는 안내 오류", len(before), len(after), restored.Text)
 	}
 	var total, files, diffs, aclDiff int64

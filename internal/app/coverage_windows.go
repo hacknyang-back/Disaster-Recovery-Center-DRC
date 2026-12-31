@@ -1,8 +1,12 @@
 package app
 
 import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,6 +16,7 @@ import (
 	win "golang.org/x/sys/windows"
 
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/core"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/engine"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/manifest"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/platform/windows"
 )
@@ -108,6 +113,28 @@ func (c *coverage) access(root string, t *manifest.Table, hidden []string, live 
 	}
 }
 
+// 설정한 제외 규칙 밖에서 엔진이 말없이 거른 파일이 있으면 성공으로 세지 않는다.
+// 폴더와 링크는 엔진의 일반 파일 집계와 구분한다. 두 수가 같아도 복원 확인은 별개다.
+func checkStoredCount(t *manifest.Table, snap engine.Snapshot, r *core.Run) {
+	var expected int64
+	for _, e := range t.Entries {
+		if e.Type == "f" && e.Why == "" && !e.Vol {
+			expected++
+		}
+	}
+	missed := max(snap.Failed, expected-snap.Files)
+	if missed <= 0 {
+		return
+	}
+	for i, p := range r.Problems {
+		if p.Code == core.ProbUnreadable {
+			r.Problems[i].Count = max(p.Count, int(missed))
+			return
+		}
+	}
+	r.Problems = append(r.Problems, core.Problem{Code: core.ProbUnreadable, Count: int(missed)})
+}
+
 func (c *coverage) changes(prev, next *manifest.Table) {
 	if prev == nil || !strings.EqualFold(prev.Head.Scope.Path, next.Head.Scope.Path) {
 		return
@@ -188,4 +215,73 @@ func (a *App) coverageOf(s State) map[string]*folderStatus {
 		}
 	}
 	return out
+}
+
+// ACL 원문, 계정 이름이나 별도 스트림 내용은 기록하지 않는다. 정렬된 원본
+// 기록표에 있는 상대 경로만 비교한다. 증거가 없거나 읽지 못하면 확인 불가다.
+type attributes struct {
+	Digest  string `json:"acl,omitempty"`
+	Streams int    `json:"streams,omitempty"`
+}
+type recordedCoverage struct {
+	coverage
+	Attributes attributes `json:"attributes"`
+}
+
+func inspectAttributes(ctx context.Context, root string, t *manifest.Table) attributes {
+	var a attributes
+	dir, err := os.OpenRoot(root)
+	if err != nil {
+		return a
+	}
+	defer dir.Close()
+	h := sha256.New()
+	for _, e := range t.Entries {
+		name := manifest.Name(e)
+		if ctx.Err() != nil || e.Why != "" || e.Vol || (e.Type != "f" && e.Type != "d") || !filepath.IsLocal(filepath.FromSlash(name)) {
+			return attributes{}
+		}
+		acl, extra, err := windows.Metadata(dir, filepath.FromSlash(name))
+		if err != nil {
+			return attributes{}
+		}
+		h.Write([]byte(name))
+		h.Write([]byte{0})
+		h.Write(acl[:])
+		if extra {
+			a.Streams++
+		}
+	}
+	a.Digest = hex.EncodeToString(h.Sum(nil))
+	return a
+}
+
+func (a *App) checkAttributes(ctx context.Context, item string, r *Restored) {
+	if !r.OK || r.Snapshot == "" {
+		return
+	}
+	b, err := os.ReadFile(a.coveragePath(item))
+	var stored recordedCoverage
+	if err != nil || json.Unmarshal(b, &stored) != nil || stored.Snapshot != r.Snapshot || stored.Attributes.Digest == "" {
+		return
+	}
+	t, err := manifest.Read(a.manifest(r.Snapshot))
+	if err != nil || t.Head.Item != item || t.Files() != r.Files.Total || len(t.Head.Scope.Exclude) != 0 {
+		return
+	}
+	observed := inspectAttributes(ctx, r.Path, t)
+	if observed.Digest == "" {
+		return
+	}
+	if stored.Attributes.Digest != observed.Digest {
+		r.Text += ". 원본과 소유자 또는 접근 권한이 다릅니다"
+	} else {
+		r.Text += ". 기록한 파일과 하위 폴더의 소유자와 접근 권한이 같습니다"
+		if stored.Attributes.Streams == 0 && observed.Streams == 0 {
+			r.Quality = "complete"
+		}
+	}
+	if stored.Attributes.Streams > 0 {
+		r.Text += fmt.Sprintf(". 추가 데이터 스트림이 있는 원본 항목 %d개", stored.Attributes.Streams)
+	}
 }

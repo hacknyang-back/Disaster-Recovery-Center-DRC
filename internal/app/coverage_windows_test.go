@@ -10,6 +10,7 @@ import (
 	win "golang.org/x/sys/windows"
 
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/core"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/engine"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/manifest"
 	sheet "github.com/hacknyang-back/Disaster-Recovery-Center-DRC/packaging/windows/answer"
 )
@@ -25,6 +26,26 @@ func TestWindowsCoverage(t *testing.T) {
 	if first.Result != core.ResOK {
 		t.Fatal("초기 백업 실패")
 	}
+	// 같은 부모 권한을 물려받은 별도 시험 폴더로 일치/미확인/스트림 차이를 구분한다.
+	other := t.TempDir()
+	entries, err := os.ReadDir(src)
+	must(t, err)
+	for _, e := range entries {
+		must(t, copyFile(filepath.Join(src, e.Name()), filepath.Join(other, e.Name())))
+	}
+	check := func(snapshot, want string) {
+		t.Helper()
+		v := Restored{OK: true, Path: other, Snapshot: snapshot, Quality: "limited", Files: core.FileCompare{Total: first.Files, HashEqual: first.Files}}
+		o.a.checkAttributes(t.Context(), first.Item, &v)
+		describeRestore(&v, nil)
+		if v.Quality != want {
+			t.Fatal(v.Text)
+		}
+	}
+	check("old", "limited")
+	check(first.Snapshot, "complete")
+	must(t, os.WriteFile(filepath.Join(other, "일반")+":memo", []byte("추가"), 0600))
+	check(first.Snapshot, "limited")
 	must(t, o.a.change(func(target *core.Target) error {
 		target.Items[0].Scope.Exclude = []string{"제외", "나중에"}
 		return nil
@@ -78,5 +99,22 @@ func TestWindowsChanging(t *testing.T) {
 	problems := tb.Problems(n, nil)
 	if len(problems) != 1 || problems[0].Code != core.ProbChanging || problems[0].Count != 3 {
 		t.Fatal(problems)
+	}
+}
+
+func TestWindowsSilentOmission(t *testing.T) {
+	tb := &manifest.Table{Entries: []manifest.Entry{{Type: "d"}, {Type: "f"}, {Type: "f"}, {Type: "l"}, {Type: "f", Why: manifest.WhyChanging}}}
+	var r core.Run
+	checkStoredCount(tb, engine.Snapshot{Files: 2}, &r)
+	if len(r.Problems) != 0 {
+		t.Fatal("폴더나 링크를 빠진 파일로 셈")
+	}
+	checkStoredCount(tb, engine.Snapshot{Files: 1}, &r)
+	if len(r.Problems) != 1 || r.Problems[0].Code != core.ProbUnreadable || r.Problems[0].Count != 1 {
+		t.Fatal("개수 불일치 누락")
+	}
+	checkStoredCount(tb, engine.Snapshot{Failed: 2}, &r)
+	if len(r.Problems) != 1 || r.Problems[0].Count != 2 {
+		t.Fatal("중복 또는 과소 집계")
 	}
 }

@@ -102,12 +102,16 @@ func (a *App) doWindows(ctx context.Context, j *Job) (any, error) {
 		if _, in := nests.Load(filepath.Dir(at)); in {
 			at = filepath.Dir(at)
 		}
-		// 사본에는 원래 ACL과 추가 스트림의 증거가 없다. 새 ACL을 원래 권한으로 세지 않는다.
+		// 원래 ACL을 그대로 옮기지 않는다. 같은 것으로 확인된 경우에만 범위를 넓힌다.
 		r.Quality = "limited"
-		if open, e := a.handOver(at); open {
+		openDisk, e := a.handOver(at)
+		if openDisk {
 			r.Text += ". 이 디스크에는 폴더 권한이 없어서, 이 디스크를 여는 사람은 누구나 되살린 자료를 볼 수 있습니다"
 		} else if e != nil && err == nil {
 			err = fmt.Errorf("되살렸지만 폴더의 권한을 넘기지 못했습니다. 관리자로 열어 보세요: %s\n%w", r.Path, e)
+		}
+		if err == nil && !openDisk {
+			a.checkAttributes(ctx, j.Item, &r)
 		}
 		describeRestore(&r, err)
 		res = r
@@ -132,7 +136,7 @@ func describeRestore(r *Restored, err error) {
 		r.Text = "검사한 범위에서 완전 복원. " + r.Text
 	}
 	if r.Quality != "failed" {
-		r.Text += fmt.Sprintf(". SHA-256 일치 %d개, %d바이트. 원래 Windows 접근 권한, 생성 시각과 추가 데이터 스트림은 복원하지 않습니다", r.Files.HashEqual, r.Bytes)
+		r.Text += fmt.Sprintf(". SHA-256 일치 %d개, %d바이트. Windows 접근 권한은 새로 설정하며 생성 시각과 추가 데이터 스트림은 복원하지 않습니다", r.Files.HashEqual, r.Bytes)
 	}
 }
 
@@ -320,9 +324,7 @@ func (a *App) backupWindows(ctx context.Context, j *Job, it core.Item, s core.St
 	setAside(t) // 그사이 새로 생긴 것 가운데에도 있을 수 있다
 	r.Snapshot, r.Files, r.Bytes, r.Changed = snap.ID, t.Files(), t.Head.Bytes, notes.Changed
 	r.Problems = t.Problems(notes, lack)
-	if snap.Failed > 0 && !slices.ContainsFunc(r.Problems, func(p core.Problem) bool { return p.Code == core.ProbUnreadable }) {
-		r.Problems = append(r.Problems, core.Problem{Code: core.ProbUnreadable, Count: int(snap.Failed)})
-	}
+	checkStoredCount(t, snap, r)
 	view.Snapshot = snap.ID
 	view.changes(o.Prev, t)
 	r.SuddenChange = sudden(past, *r) || view.Deleted >= 5 && view.Deleted*5 >= view.Previous
@@ -338,7 +340,11 @@ func (a *App) backupWindows(ctx context.Context, j *Job, it core.Item, s core.St
 	if err := a.saveRecords(ctx, x, it.ID, snap.ID, a.manifest(snap.ID), drill.ManifestName); err != nil {
 		return nil, err
 	}
-	if b, e := json.Marshal(view); e == nil {
+	record := recordedCoverage{coverage: view}
+	if r.Result == core.ResOK {
+		record.Attributes = inspectAttributes(ctx, from, t)
+	}
+	if b, e := json.Marshal(record); e == nil {
 		if err := writeFile(a.coveragePath(it.ID), b); err != nil {
 			a.note(j, "파일 증감 요약을 저장하지 못했습니다")
 		}
