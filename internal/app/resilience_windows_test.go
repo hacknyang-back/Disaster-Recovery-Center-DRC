@@ -26,6 +26,24 @@ import (
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/s3"
 )
 
+// 첫 본문 조각을 MinIO로 쓴 뒤 다음 조각을 읽기 전에 기다린다.
+type pausedBody struct {
+	io.ReadCloser
+	sent  bool
+	pause func()
+}
+
+func (p *pausedBody) Read(b []byte) (int, error) {
+	if p.sent {
+		p.pause()
+	}
+	n, err := p.ReadCloser.Read(b[:min(len(b), 4096)])
+	if n > 0 {
+		p.sent = true
+	}
+	return n, err
+}
+
 func TestWindowsRestartTransfer(t *testing.T) {
 	q, restart, _ := controlledMinio(t, true)
 	o := newOffice(t)
@@ -37,6 +55,7 @@ func TestWindowsRestartTransfer(t *testing.T) {
 	backend, err := url.Parse("http://" + q.Endpoint)
 	must(t, err)
 	proxy := httputil.NewSingleHostReverseProxy(backend)
+	proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) { w.WriteHeader(http.StatusBadGateway) }
 	var phase atomic.Int32
 	var sent sync.Map
 	var again atomic.Int32
@@ -57,15 +76,15 @@ func TestWindowsRestartTransfer(t *testing.T) {
 				if _, dup := sent.Load(r.URL.Path); dup {
 					again.Add(1)
 				}
-				if phase.Load() == 0 {
-					_, _ = io.CopyN(io.Discard, r.Body, 4096)
-					signal.Do(func() { close(started) })
-					select {
-					case <-release:
-					case <-r.Context().Done():
-					case <-time.After(90 * time.Second):
-					}
-					panic(http.ErrAbortHandler)
+				if phase.Load() == 0 && r.ContentLength > 4096 {
+					r.Body = &pausedBody{ReadCloser: r.Body, pause: func() {
+						signal.Do(func() { close(started) })
+						select {
+						case <-release:
+						case <-r.Context().Done():
+						case <-time.After(90 * time.Second):
+						}
+					}}
 				}
 			}
 			if strings.HasPrefix(name, "x") {
@@ -114,6 +133,8 @@ func TestWindowsRestartTransfer(t *testing.T) {
 	if next.Result != core.ResOK || next.Snapshot == first.Snapshot {
 		t.Fatal("로컬 백업이 멈췄다")
 	}
+	// 서버가 살아나도 색인 연결은 계속 끊어 한 번의 빠른 재시도로 끝나지 않게 한다.
+	phase.Store(1)
 	restart()
 	close(release)
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
@@ -219,12 +240,16 @@ func TestWindowsRemoteDamage(t *testing.T) {
 	if _, err := rescue.Run(t.Context(), rescue.Options{Engine: o.a.eng, Into: filepath.Join(parent, "empty")}); err == nil {
 		t.Fatal("복구 정보 없이 성공")
 	}
+	if _, err := os.Stat(filepath.Join(parent, "empty")); !os.IsNotExist(err) {
+		t.Fatal("복구 정보가 없는데 출력 경로를 만들었다")
+	}
 }
 func TestWindowsNoLock(t *testing.T) {
 	q, _, _ := controlledMinio(t, false)
 	r := engine.Repo{Endpoint: q.Endpoint, Region: q.Region, Bucket: q.Bucket, Prefix: q.Prefix, Insecure: true}
 	fit, err := s3.Check(t.Context(), r, s3.Keys{Up: q.Up.secrets(), Read: q.Read.secrets(), Lock: q.Lock.secrets()})
-	if err == nil && fit.Lock != "none" {
+	must(t, err)
+	if fit.Lock != "none" {
 		t.Fatalf("잠금이 없는데 판정 %s", fit.Lock)
 	}
 }

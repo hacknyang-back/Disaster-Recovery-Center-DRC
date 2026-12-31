@@ -196,7 +196,11 @@ func (c *Client) do(ctx context.Context, r req) (*http.Response, error) {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, fmt.Errorf("%w (%s: %v)", engine.ErrUnreachable, r.op, errors.Unwrap(err))
+		// URL과 서명은 버리고 전송 계층의 원인은 남긴다. 연결 재설정과 권한 오류를 구분한다.
+		if cause := errors.Unwrap(err); cause != nil {
+			return nil, fmt.Errorf("%w (%s: %w)", engine.ErrUnreachable, r.op, cause)
+		}
+		return nil, engine.ErrUnreachable
 	}
 	if d, err := http.ParseTime(res.Header.Get("Date")); err == nil {
 		c.skew.Store(int64(d.Sub(now).Round(time.Second)))

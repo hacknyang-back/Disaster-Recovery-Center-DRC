@@ -118,6 +118,12 @@ func (r Result) newer(than Result) bool {
 
 // Run 은 항목을 순위대로 하나씩 되살리고 견준다. 하나가 안 돼도 나머지를 계속한다.
 func Run(ctx context.Context, o Options) (out []Result, err error) {
+	// 복구 정보가 없으면 새 폴더도 만들지 않고, 빈 경로로 저장소를 찾지 않는다.
+	p0 := o.Paper
+	if p0.Password == "" || p0.Store.Bucket == "" && p0.Store.Path == "" ||
+		(p0.Store.Kind == "s3" || p0.Store.Bucket != "") && (p0.Store.Bucket == "" || p0.Store.Endpoint == "" || p0.AccessKey == "" || p0.SecretKey == "") {
+		return nil, errors.New("복구 종이의 저장소 주소와 자료 암호를 확인하세요. 다른 장소 사본은 읽기 열쇠도 필요합니다")
+	}
 	if o.Say == nil {
 		o.Say = func(string) {}
 	}

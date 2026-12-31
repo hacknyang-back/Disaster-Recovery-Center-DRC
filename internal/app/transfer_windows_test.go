@@ -3,6 +3,7 @@ package app
 import (
 	"crypto/rand"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -39,6 +40,7 @@ func TestWindowsTransferRetry(t *testing.T) {
 	must(t, err)
 	forward := httputil.NewSingleHostReverseProxy(backend)
 	var stage, packs atomic.Int32
+	var reset atomic.Bool
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == "PUT" {
 			name := strings.TrimPrefix(r.URL.Path, "/"+q.Bucket+"/"+q.Prefix)
@@ -49,6 +51,20 @@ func TestWindowsTransferRetry(t *testing.T) {
 				switch stage.Load() {
 				case 0:
 					panic(http.ErrAbortHandler)
+				case 2:
+					// 실제 TCP 재설정은 Windows 전송 코드가 새 목록을 본 뒤 한 번 복구한다.
+					if reset.CompareAndSwap(false, true) {
+						conn, _, e := w.(http.Hijacker).Hijack()
+						if e != nil {
+							t.Error(e)
+							return
+						}
+						if e = conn.(*net.TCPConn).SetLinger(0); e != nil {
+							t.Error(e)
+						}
+						_ = conn.Close()
+						return
+					}
 				case 1:
 					w.WriteHeader(507)
 					_, _ = w.Write([]byte("<Error><Code>XMinioStorageFull</Code></Error>"))
@@ -83,7 +99,7 @@ func TestWindowsTransferRetry(t *testing.T) {
 	stage.Store(2)
 	end, err := copyNow()
 	must(t, err)
-	if count == 0 || packs.Load() != count || end.Already < partial.Blobs || end.Blobs == 0 {
+	if !reset.Load() || count == 0 || packs.Load() != count || end.Already < partial.Blobs || end.Blobs == 0 {
 		t.Fatalf("이어 보내기: %d -> %d, %+v", count, packs.Load(), end)
 	}
 	sec, err := o.a.secrets(office)

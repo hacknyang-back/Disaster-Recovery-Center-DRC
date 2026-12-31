@@ -3,8 +3,12 @@ package app
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
+	"time"
+
+	win "golang.org/x/sys/windows"
 
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/engine"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/engine/kopia"
@@ -51,6 +55,30 @@ func (x winSession) Backup(ctx context.Context, b engine.BackupSpec, p engine.Pr
 // 자리를 비우지 않은 채 같은 복사를 계속 시도하게 된다.
 func (x winSession) CopyTo(ctx context.Context, dst engine.Repo, sec engine.Secrets, limits engine.Limits, p engine.Progress) (engine.CopyStats, error) {
 	stats, err := x.Session.CopyTo(ctx, dst, sec, limits, p)
+	// 저장소가 연결을 끊은 경우에만 한 번 새 연결로 목록부터 다시 본다.
+	// 이미 받은 조각은 공통 엔진이 건너뛴다. 종료 요청, 권한, 용량과 충돌은 재시도하지 않는다.
+	if errors.Is(err, engine.ErrUnreachable) && (errors.Is(err, win.WSAECONNRESET) || errors.Is(err, win.WSAECONNABORTED) || errors.Is(err, io.ErrUnexpectedEOF)) {
+		select {
+		case <-ctx.Done():
+			return stats, ctx.Err()
+		case <-time.After(time.Second):
+		}
+		progress := p
+		if p != nil {
+			offset := stats.Bytes
+			progress = func(n, total int64) {
+				if total > 0 {
+					total += offset
+				}
+				p(n+offset, total)
+			}
+		}
+		next, e := x.Session.CopyTo(ctx, dst, sec, limits, progress)
+		next.Blobs += stats.Blobs
+		next.Bytes += stats.Bytes
+		next.Already = stats.Already
+		stats, err = next, e
+	}
 	var response *s3.Error
 	if errors.As(err, &response) && (response.Status == 507 || response.Code == "XMinioStorageFull" || response.Code == "QuotaExceeded") {
 		return stats, engine.ErrFull
