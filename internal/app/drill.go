@@ -151,6 +151,18 @@ func (a *App) drill(ctx context.Context, j *Job, it core.Item, s core.Store, sec
 			d.Problems = append(d.Problems, core.Problem{Code: "cleanup"})
 		}
 	}()
+	// 같은 PC의 S3처럼 시험 전에 저장소까지 따로 받아야 하는 곳이 있다.
+	if p, ok := a.plat.(interface {
+		DrillSpace(context.Context, engine.Repo, engine.Secrets, time.Time, int64) (string, error)
+	}); ok {
+		note, e := p.DrillSpace(ctx, repoOf(s), sec, d.From.OpenedAt, size)
+		if e != nil {
+			return e
+		}
+		if note != "" {
+			a.note(j, note)
+		}
+	}
 	if free, err := a.plat.FreeBytes(room); err != nil || free < size+size/10+logRoom(it)+256<<20 || a.tight(room, size+size/10, false) {
 		return problem(core.ProbNoSpace)
 	}
