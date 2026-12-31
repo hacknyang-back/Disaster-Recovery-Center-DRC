@@ -24,7 +24,7 @@ func soakScreen(t *testing.T, o *office) func() {
 	base := os.Getenv("DRC_TEST_BROWSER_DIR")
 	c := exec.Command("node", "-e", `
  const pw=require('playwright-core');
- 
+
  (async()=>{const b=await pw.chromium.launch({executablePath:require('path').resolve('chrome-headless-shell-win64/chrome-headless-shell.exe'),args:['--disable-background-networking','--disable-component-update']});
  try {
  const p=await b.newPage();

@@ -5,10 +5,15 @@ package app
 import (
 	"bytes"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestWindowsExecutable(t *testing.T) {
@@ -22,6 +27,37 @@ func TestWindowsExecutable(t *testing.T) {
 		Dir, Old, Bin, Engine string
 		Far                   FarSpec
 	}{t.TempDir(), old, base, os.Getenv("DRC_TEST_KOPIA"), q}
+	// 실제 화면에서 끊긴 원격 복사와 로컬 백업을 함께 조작한다.
+	upstream, err := url.Parse("http://" + q.Endpoint)
+	must(t, err)
+	forward := httputil.NewSingleHostReverseProxy(upstream)
+	pause := filepath.Join(cfg.Dir, "pause")
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, e := os.Stat(pause); e == nil {
+			if err := os.WriteFile(filepath.Join(cfg.Dir, "paused"), nil, 0600); err != nil {
+				t.Error(err)
+			}
+			limit := time.NewTimer(time.Minute)
+			defer limit.Stop()
+			for {
+				select {
+				case <-r.Context().Done():
+					return
+				case <-limit.C:
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				case <-time.After(100 * time.Millisecond):
+					if _, e := os.Stat(pause); e != nil {
+						w.WriteHeader(http.StatusServiceUnavailable)
+						return
+					}
+				}
+			}
+		}
+		forward.ServeHTTP(w, r)
+	}))
+	defer proxy.Close()
+	cfg.Far.Endpoint = proxy.Listener.Addr().String()
 	b, err := json.Marshal(cfg)
 	must(t, err)
 	cmd := exec.CommandContext(t.Context(), "node", filepath.Join("..", "..", "packaging", "windows", "screen", "remote.cjs"))

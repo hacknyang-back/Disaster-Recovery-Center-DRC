@@ -151,6 +151,37 @@ async function run(cfg) {
     await until(s => s.done.some(j => j.kind==='backup' && j.error));
     await page.getByText(/끝내지 못함/).first().waitFor();
     log('source-offline');
+    fs.renameSync(src+'-offline',src);
+    fs.renameSync(repo+'-offline',repo);
+    await until(s => !s.jobs.length);
+    await go('stores');
+    const pause = path.join(root,'pause');
+    fs.writeFileSync(pause,'');
+    try {
+      await button('지금 복사').click();
+      const blocked = await until(s=>s.jobs.some(j=>j.kind==='copy') && fs.existsSync(path.join(root,'paused')));
+      log('paused');
+      const before = blocked.done.filter(j=>j.kind==='backup' && !j.error).length;
+      const start = Date.now();
+      await go('home');
+      await button('지금 백업').click();
+      const copied = await waitJob('backup',before+1);
+      assert.ok(copied.jobs.some(j=>j.kind==='copy'));
+      log('local-while-offline-ms='+ (Date.now()-start));
+    } finally {
+      fs.unlinkSync(pause);
+    }
+    const failed = await until(s=>s.done.some(j=>j.kind==='copy' && j.error));
+    await page.getByText('원격 복사 중단',{exact:true}).first().waitFor();
+    log('remote-failure');
+    await go('stores');
+    await button('지금 복사').click();
+    await waitJob('copy',failed.done.filter(j=>j.kind==='copy' && !j.error).length+1);
+    await go('home');
+    await page.getByText('마지막 정상 백업',{exact:true}).first().waitFor();
+    await page.getByText('원격 복사 중단',{exact:true}).first().waitFor({state:'hidden'});
+    assert.equal(faults.length,0);
+    log('gui-resumed');
   } finally {
     await browser?.close();
     try {call(exe,'stop');} catch {}
