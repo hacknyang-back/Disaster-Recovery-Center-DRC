@@ -40,8 +40,8 @@ var (
 // Error 는 저장소가 한 말이다. Code와 Status로 까닭을 가린다.
 type Error struct {
 	Status  int
-	Code    string
-	Message string
+	Code    string `json:"-"`
+	Message string `json:"-"`
 	Op      string
 	kind    error
 }

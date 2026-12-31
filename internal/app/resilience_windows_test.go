@@ -257,7 +257,11 @@ func TestWindowsExpiredKey(t *testing.T) {
 	secret := rand.Text()
 	test := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(403)
-		fmt.Fprintf(w, "<Error><Code>ExpiredToken</Code><Message>%s</Message></Error>", secret)
+		code := "ExpiredToken"
+		if strings.HasSuffix(r.URL.Path, "/echo") {
+			code = secret
+		}
+		fmt.Fprintf(w, "<Error><Code>%s</Code><Message>%s</Message></Error>", code, secret)
 	}))
 	defer test.Close()
 	c := s3.New(engine.Repo{Endpoint: test.Listener.Addr().String(), Bucket: "test", Insecure: true}, engine.Secrets{AccessKey: rand.Text(), SecretKey: engine.NewSecret(secret)})
@@ -266,5 +270,10 @@ func TestWindowsExpiredKey(t *testing.T) {
 	b, _ := json.Marshal(err)
 	if !errors.Is(err, s3.ErrKey) || strings.Contains(err.Error(), secret) || bytes.Contains(b, []byte(secret)) {
 		t.Fatal("만료 판정 또는 오류 가림 실패")
+	}
+	err = c.Put(t.Context(), "echo", strings.NewReader("abc"))
+	b, marshalErr := json.Marshal(err)
+	if err == nil || marshalErr != nil || strings.Contains(err.Error(), secret) || bytes.Contains(b, []byte(secret)) {
+		t.Fatal("서버가 오류 코드에 넣은 열쇠가 노출됨")
 	}
 }
