@@ -78,13 +78,13 @@ func TestDeskKnowsEveryRoute(t *testing.T) {
 	for _, m := range found {
 		r := string(m[1])
 		special := bytes.Contains(own, []byte("case \""+r+"\"")) || bytes.Contains(own, []byte("\", \""+r+"\":"))
-		if n := btoi(special) + btoi(slices.Contains(through, r)) + btoi(slices.Contains(noDB, r)) + btoi(slices.Contains(noFar, r)) + btoi(slices.Contains(noExercise, r)); n == 0 {
+		if n := btoi(special) + btoi(slices.Contains(through, r)) + btoi(slices.Contains(noDB, r)) + btoi(slices.Contains(farRoutes, r)) + btoi(slices.Contains(noExercise, r)); n == 0 {
 			t.Errorf("접수대가 모르는 부탁이다. 시스템 권한으로 해도 되는지 보고 정한다: %s", r)
 		}
 	}
 	o := newOffice(t)
 	evil := filepath.Join(t.TempDir(), "bin")
-	for _, r := range []string{"POST /api/db", "POST /api/db/check", "POST /api/db/change", "POST /api/far", "POST /api/far/copy", "POST /api/exercise/start", "GET /api/far/policy", "POST /api/새것"} {
+	for _, r := range []string{"POST /api/db", "POST /api/db/check", "POST /api/db/change", "POST /api/exercise/start", "POST /api/새것"} {
 		m, p, _ := strings.Cut(r, " ")
 		for _, by := range []func(string, string, any, any) error{o.web, func(m, p string, in, out any) error { return o.ask(o.pipe, "http://drc", m, p, in, out) }} {
 			err := by(m, p, map[string]any{"host": "127.0.0.1", "port": 1, "user": "x", "bin": evil}, nil)

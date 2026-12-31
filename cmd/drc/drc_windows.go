@@ -49,15 +49,13 @@ func init() {
 	switch args[0] {
 	case "help", "-h", "--help":
 		fmt.Fprintf(out1, help, app.Version, app.DefaultDir())
-		fmt.Fprintln(out1, "\nWindows에서는 DB(PostgreSQL, MariaDB, MySQL)를 아직 지키지 않습니다(add-db, db-password, restore --at). 다른 장소로 보내는 일(far)과 재해 훈련(exercise)도 아직 하지 않습니다.")
+		fmt.Fprintln(out1, "\nWindows에서는 DB(PostgreSQL, MariaDB, MySQL)를 아직 지키지 않습니다(add-db, db-password, restore --at). 재해 훈련(exercise)도 아직 하지 않습니다.")
 		done(nil)
 	case "version", "--version":
 		off()
 		return
 	case "add-db", "db-account", "db-password":
 		done(errors.New("DB를 지키는 일은 Windows에서 아직 하지 않습니다. 리눅스의 노아를 쓰세요"))
-	case "far":
-		done(app.ErrNoFar)
 	case "exercise":
 		done(app.ErrNoExercise)
 	case "agent":

@@ -39,8 +39,8 @@ type desk struct {
 var through = []string{"POST /api/records/reset", "POST /api/item/remove", "POST /api/backup", "POST /api/drill", "POST /api/read", "GET /api/wait", "POST /api/cancel",
 	"GET /api/copies", "GET /api/files", "POST /api/ack", "POST /api/paper/ask", "POST /api/paper/confirm", "POST /api/paper/open", "POST /api/own/stop"}
 
-// noFar 는 다른 장소로 보내는 부탁이다(0.4). 접수대를 지나도 되는지 Windows에서 아직 보지 않았으므로 하지 않는다.
-var noFar = []string{"POST /api/far", "POST /api/far/remove", "GET /api/far/policy", "GET /api/far/estimate", "POST /api/far/copy", "POST /api/far/locks", "POST /api/far/check"}
+// 원격 설정과 전송은 통로 또는 화면에서 확인한 사용자만 부탁한다.
+var farRoutes = []string{"POST /api/far", "POST /api/far/remove", "GET /api/far/policy", "GET /api/far/estimate", "POST /api/far/copy", "POST /api/far/locks", "POST /api/far/check"}
 
 // noExercise 는 재해 훈련의 부탁이다(0.5). 훈련은 다른 장소의 사본으로 하고, 진짜 재해면 고른 폴더에 되살린다. 다른 장소를 열 때 함께 본다.
 var noExercise = []string{"GET /api/plan", "POST /api/plan", "GET /api/exercises", "GET /api/exercise/report", "POST /api/exercise/start", "POST /api/exercise/open", "POST /api/exercise/choose",
@@ -181,7 +181,6 @@ func (d *desk) fromWeb(in http.Handler) http.Handler {
 // words 는 공통의 글 가운데 Windows에서는 거짓 안내가 되는 것이다. 공통이 바뀌어 없어지면 TestWindowsWords가 떨어진다.
 var words = [][2]string{
 	{`dbPanel(), panel('폴더 더하기'`, `panel('폴더 더하기'`}, // PostgreSQL은 아직이다. 안 되는 단추를 보이지 않는다
-	{`가까운 사본도 함께 사라집니다.'), farForm()`, `가까운 사본도 함께 사라집니다. 인터넷 너머의 저장소로 보내는 일은 Windows에서 아직 하지 않습니다. 외장 디스크를 하나 더 써서 다른 곳에 두세요.')`}, // 열쇠를 다 받은 뒤에 거절하지 않는다
 	{`, { id: 'exercise', label: '재해 훈련', icon: 'list', href: '#/exercise' }`, ``}, // 눌러도 되지 않는 자리를 보이지 않는다
 	{`예: /home/me/문서`, `예: C:\\회사\\문서`},
 	{`예: /srv/shop/uploads`, `예: D:\\거래처`},
@@ -242,7 +241,7 @@ func (d *desk) serve(r *http.Request) (*kept, error) {
 		return keep(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { answer(w, v) }), r), nil
 	}
 	route := r.Method + " " + r.URL.Path
-	if who == nil && slices.Contains([]string{"GET /api/state", "GET /api/dirs", "POST /api/folder", "POST /api/setup", "POST /api/office", "POST /api/office/move", "POST /api/restore", "POST /api/item"}, route) {
+	if who == nil && (slices.Contains(farRoutes, route) || slices.Contains([]string{"GET /api/state", "GET /api/dirs", "POST /api/folder", "POST /api/setup", "POST /api/office", "POST /api/office/move", "POST /api/restore", "POST /api/item"}, route)) {
 		return nil, errors.New("누가 부탁했는지 알 수 없습니다. 시작 메뉴에서 노아를 다시 여세요")
 	}
 	switch route {
@@ -355,16 +354,13 @@ func (d *desk) serve(r *http.Request) (*kept, error) {
 		return nil, nil
 	case slices.Contains(noDB, route):
 		return nil, errNoDB
-	case slices.Contains(noFar, route):
-		return nil, ErrNoFar
+	case slices.Contains(farRoutes, route):
+		return nil, nil
 	case slices.Contains(noExercise, route):
 		return nil, ErrNoExercise
 	}
 	return nil, errors.New("Windows의 노아가 모르는 부탁입니다")
 }
-
-// ErrNoFar 는 다른 장소로 보내는 부탁에 하는 답이다.
-var ErrNoFar = errors.New("다른 장소로 보내는 일은 Windows에서 아직 하지 않습니다. 가까운 외장 디스크나 공유 폴더를 쓰세요")
 
 // ErrNoExercise 는 재해 훈련의 부탁에 하는 답이다.
 var ErrNoExercise = errors.New("재해 훈련은 Windows에서 아직 하지 않습니다. 되살려 보기와 복구 종이의 확인은 됩니다")
