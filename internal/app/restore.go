@@ -160,6 +160,8 @@ func (a *App) Files(ctx context.Context, item, store, snap, dir string) (out []F
 
 // Restored 는 되살린 결과다. 어디에 두었고, 원본 기록과 견줘 어땠는지.
 type Restored struct {
+	Bytes    int64            `json:"bytes,omitempty"`   // 직접 비교한 내용
+	Quality  string           `json:"quality,omitempty"` // Windows에서 확인한 속성과 범위
 	Path     string           `json:"path"`
 	Snapshot string           `json:"snapshot"`
 	AsOf     time.Time        `json:"as_of"`
@@ -203,6 +205,15 @@ func (a *App) RestoreAt(item, store, snap, sub, parent string, at time.Time) *Jo
 				return nil, err
 			}
 		}
+		if p, ok := a.plat.(interface {
+			RestoreSpace(string, int64) (string, error)
+		}); ok {
+			note, err := p.RestoreSpace(parent, t.Head.Bytes)
+			if err != nil {
+				return nil, err
+			}
+			a.note(j, note)
+		}
 		into, err := a.freshDir(parent, it.Label(), t.Head.AsOf)
 		if err != nil {
 			return nil, err
@@ -218,11 +229,11 @@ func (a *App) RestoreAt(item, store, snap, sub, parent string, at time.Time) *Jo
 			return Restored{Path: into.Path()}, err
 		}
 		a.step(j, "원본 기록과 견줍니다")
-		c, miss, _, err := t.Compare(ctx, into.Path())
+		c, miss, compared, err := t.Compare(ctx, into.Path())
 		if err != nil {
 			return Restored{Path: into.Path()}, err
 		}
-		r := Restored{Path: into.Path(), Snapshot: snap, AsOf: t.Head.AsOf, Files: c, Missing: miss, Seconds: time.Since(t0).Seconds()}
+		r := Restored{Path: into.Path(), Snapshot: snap, AsOf: t.Head.AsOf, Files: c, Missing: miss, Seconds: time.Since(t0).Seconds(), Bytes: compared}
 		r.OK, r.Text = core.FilesText(c, miss, t.Head.Scope)
 		if c.Missing+c.Mismatch > 0 || len(miss) > 0 {
 			return r, errors.New("되살렸지만 " + r.Text)

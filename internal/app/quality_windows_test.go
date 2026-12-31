@@ -1,0 +1,155 @@
+package app
+
+import (
+	"crypto/sha256"
+	"errors"
+	"math"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/core"
+	win "golang.org/x/sys/windows"
+)
+
+// 원본 기록표나 엔진의 파일 목록을 정답지로 쓰지 않는다.
+type observedFile struct {
+	dir, readonly   bool
+	bytes, modified int64
+	hash            [32]byte
+	acl             string
+}
+
+func observeFiles(t *testing.T, root string) map[string]observedFile {
+	t.Helper()
+	out := map[string]observedFile{}
+	must(t, filepath.WalkDir(root, func(p string, d os.DirEntry, e error) error {
+		if e != nil || p == root {
+			return e
+		}
+		rel, err := filepath.Rel(root, p)
+		if err != nil {
+			return err
+		}
+		s, err := d.Info()
+		if err != nil {
+			return err
+		}
+		v := observedFile{dir: d.IsDir(), readonly: s.Mode()&0200 == 0, modified: s.ModTime().UnixNano()}
+		if !v.dir {
+			b, err := os.ReadFile(p)
+			if err != nil {
+				return err
+			}
+			v.hash = sha256.Sum256(b)
+			v.bytes = int64(len(b))
+		}
+		name := p
+		if len(name) > 245 {
+			name = `\\?\` + p
+		}
+		acl, err := win.GetNamedSecurityInfo(name, win.SE_FILE_OBJECT, win.DACL_SECURITY_INFORMATION)
+		if err != nil {
+			return err
+		}
+		v.acl = acl.String()
+		out[rel] = v
+		return nil
+	}))
+	return out
+}
+func TestWindowsRestoreQuality(t *testing.T) {
+	o := newOffice(t)
+	src := t.TempDir()
+	long := strings.Repeat("긴-폴더_01234567890123456789"+string(os.PathSeparator), 10) + "끝.txt"
+	put(t, src, map[string]string{"빈 파일": "", "읽기 전용 [#] (한글) & !.txt": "한 줄", "자료.bin": "\x00\x01\xff", long: "긴 경로"})
+	must(t, os.Mkdir(filepath.Join(src, "빈 폴더"), 0700))
+	readOnly := filepath.Join(src, "읽기 전용 [#] (한글) & !.txt")
+	at := time.Date(2022, 3, 4, 5, 6, 7, 345600000, time.UTC)
+	must(t, os.Chtimes(readOnly, at, at))
+	must(t, os.Chmod(readOnly, 0400))
+	defer os.Chmod(readOnly, 0600)
+	must(t, os.WriteFile(filepath.Join(src, "자료.bin")+":memo", []byte("추가 정보"), 0600))
+	before := observeFiles(t, src)
+	r := as[core.Run](t, o.job("/api/setup", map[string]string{"folder": src, "store": filepath.Join(t.TempDir(), "repo")}).Result)
+	if r.Result != core.ResOK {
+		t.Fatal("백업 실패", r.Problems)
+	}
+	parent := t.TempDir()
+	sentinel := filepath.Join(parent, "이미 있는 파일")
+	must(t, os.WriteFile(sentinel, []byte("그대로"), 0600))
+	body := map[string]string{"item": r.Item, "store": r.Store, "snapshot": r.Snapshot, "parent": parent}
+	j := o.job("/api/restore", body)
+	if j.Error != "" {
+		t.Fatal(j.Error)
+	}
+	restored := as[Restored](t, j.Result)
+	after := observeFiles(t, restored.Path)
+	if len(before) != len(after) || !restored.OK || restored.Quality != "limited" || !strings.Contains(restored.Text, "스트림") {
+		t.Fatal("목록 또는 안내 오류", len(before), len(after), restored.Text)
+	}
+	var total, files, diffs, aclDiff int64
+	for path, a := range before {
+		b, ok := after[path]
+		if !ok || a.dir != b.dir || a.bytes != b.bytes || a.hash != b.hash {
+			t.Fatal("내용 불일치", path)
+		}
+		if b.acl == "" || strings.Contains(b.acl, ";;;WD)") || strings.Contains(b.acl, ";;;BU)") {
+			t.Fatal("복원 결과 공개됨")
+		}
+		if a.acl != b.acl {
+			aclDiff++
+		}
+		if !a.dir {
+			total += a.bytes
+			files++
+			if a.readonly != b.readonly || a.modified != b.modified {
+				diffs++
+			}
+		}
+	}
+	if files != restored.Files.HashEqual || total != restored.Bytes || restored.Files.MetaDiff < diffs || diffs != 0 && restored.Quality != "limited" {
+		t.Fatal("비교 수치", restored.Text)
+	}
+	if _, err := os.Stat(filepath.Join(restored.Path, "자료.bin") + ":memo"); !os.IsNotExist(err) {
+		t.Fatal("스트림 지원 범위가 달라졌다")
+	}
+	t.Logf("files=%d bytes=%d attrDiff=%d aclDiff=%d quality=%s", files, total, diffs, aclDiff, restored.Quality)
+	body["snapshot"] = "missing"
+	if j = o.job("/api/restore", body); j.Error == "" {
+		t.Fatal("없는 사본 복원")
+	}
+	if b, err := os.ReadFile(sentinel); err != nil || string(b) != "그대로" {
+		t.Fatal("기존 자료 훼손")
+	}
+}
+func TestWindowsQualityClasses(t *testing.T) {
+	for _, want := range []string{"complete", "limited", "failed", "partial"} {
+		r := Restored{OK: true, Files: core.FileCompare{Total: 2, HashEqual: 2}}
+		switch want {
+		case "limited":
+			r.Files.MetaDiff = 1
+		case "partial":
+			r.Files.HashEqual--
+			r.Files.Volatile++
+		case "failed":
+			r.Files.Mismatch++
+		}
+		describeRestore(&r, nil)
+		if r.Quality != want || r.OK != (want == "complete" || want == "limited") {
+			t.Fatal(want, r)
+		}
+	}
+}
+func TestWindowsSpace(t *testing.T) {
+	for _, s := range [][3]int64{{math.MaxInt64, 2, 0}, {math.MaxInt64, 0, math.MaxInt64}, {-1, 10, 10}, {1 << 30, 2 << 30, 3 << 30}} {
+		if _, err := estimateSpace(s[0], s[1], s[2]); !errors.Is(err, problem(core.ProbNoSpace)) {
+			t.Fatal("공간 확인", s)
+		}
+	}
+	if note, err := estimateSpace(1<<30, 2<<30, 4<<30); err != nil || !strings.Contains(note, "2048.0") || !strings.Contains(note, "4096.0") {
+		t.Fatal(note, err)
+	}
+}

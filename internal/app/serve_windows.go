@@ -267,7 +267,10 @@ func (d *desk) serve(r *http.Request) (*kept, error) {
 	case "GET /api/state":
 		s := d.a.State()
 		s.Home = who.Home() // 서비스 계정의 폴더가 아니라 화면을 연 사람의 폴더다
-		return give(s)
+		return give(struct {
+			State
+			Protection map[string]*folderStatus `json:"protection"`
+		}{s, d.a.coverageOf(s)})
 	case "GET /api/dirs":
 		v, err := dirsFor(who, r.URL.Query().Get("path"))
 		if err != nil {

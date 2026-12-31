@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -101,14 +102,38 @@ func (a *App) doWindows(ctx context.Context, j *Job) (any, error) {
 		if _, in := nests.Load(filepath.Dir(at)); in {
 			at = filepath.Dir(at)
 		}
+		// 사본에는 원래 ACL과 추가 스트림의 증거가 없다. 새 ACL을 원래 권한으로 세지 않는다.
+		r.Quality = "limited"
 		if open, e := a.handOver(at); open {
 			r.Text += ". 이 디스크에는 폴더 권한이 없어서, 이 디스크를 여는 사람은 누구나 되살린 자료를 볼 수 있습니다"
-			res = r
 		} else if e != nil && err == nil {
 			err = fmt.Errorf("되살렸지만 폴더의 권한을 넘기지 못했습니다. 관리자로 열어 보세요: %s\n%w", r.Path, e)
 		}
+		describeRestore(&r, err)
+		res = r
 	}
 	return res, err
+}
+
+func describeRestore(r *Restored, err error) {
+	switch {
+	case err != nil || r.Files.Missing+r.Files.Mismatch > 0 || len(r.Missing) > 0:
+		r.Quality = "failed"
+		r.OK = false
+	case !r.OK || r.Files.HashEqual != r.Files.Total || r.Files.HashEqual == 0 || r.Files.Extra+r.Files.SkippedDB > 0:
+		r.Quality = "partial"
+		r.OK = false
+		r.Text = "일부만 확인했습니다. " + r.Text
+	case r.Quality == "limited" || r.Files.MetaDiff > 0 || r.Files.LinksOut > 0:
+		r.Quality = "limited"
+		r.Text = fmt.Sprintf("내용 복원 성공 · 속성 제한. 시각이나 읽기 전용 속성 등이 다른 항목 %d개. ", r.Files.MetaDiff) + r.Text
+	default:
+		r.Quality = "complete"
+		r.Text = "검사한 범위에서 완전 복원. " + r.Text
+	}
+	if r.Quality != "failed" {
+		r.Text += fmt.Sprintf(". SHA-256 일치 %d개, %d바이트. 원래 Windows 접근 권한, 생성 시각과 추가 데이터 스트림은 복원하지 않습니다", r.Files.HashEqual, r.Bytes)
+	}
 }
 
 // gone 은 보관하는 폴더가 지금 보이지 않는지다.
@@ -271,7 +296,11 @@ func (a *App) backupWindows(ctx context.Context, j *Job, it core.Item, s core.St
 		return nil, err
 	}
 	links := a.canLink()
-	bad := slices.Concat(setAside(t), hidden, setLinks(t, from, links), unread(t, hidden))
+	bad := slices.Concat(setAside(t), hidden, setLinks(t, from, links))
+	var view coverage
+	view.rules(from, it.Scope.Exclude, may)
+	view.access(from, t, hidden, from == root)
+	bad = append(bad, unread(t, hidden)...)
 
 	a.step(j, "저장합니다")
 	snap, err := x.Backup(ctx, engine.BackupSpec{ReadFrom: from, RecordAs: "/" + it.ID, Exclude: slices.Concat(it.Scope.Exclude, t.Head.Skipped, bad),
@@ -294,7 +323,9 @@ func (a *App) backupWindows(ctx context.Context, j *Job, it core.Item, s core.St
 	if snap.Failed > 0 && !slices.ContainsFunc(r.Problems, func(p core.Problem) bool { return p.Code == core.ProbUnreadable }) {
 		r.Problems = append(r.Problems, core.Problem{Code: core.ProbUnreadable, Count: int(snap.Failed)})
 	}
-	r.SuddenChange = sudden(past, *r)
+	view.Snapshot = snap.ID
+	view.changes(o.Prev, t)
+	r.SuddenChange = sudden(past, *r) || view.Deleted >= 5 && view.Deleted*5 >= view.Previous
 	if r.Result = core.ResOK; len(r.Problems) > 0 {
 		r.Result = core.ResPartial
 	}
@@ -306,6 +337,11 @@ func (a *App) backupWindows(ctx context.Context, j *Job, it core.Item, s core.St
 	}
 	if err := a.saveRecords(ctx, x, it.ID, snap.ID, a.manifest(snap.ID), drill.ManifestName); err != nil {
 		return nil, err
+	}
+	if b, e := json.Marshal(view); e == nil {
+		if err := writeFile(a.coveragePath(it.ID), b); err != nil {
+			a.note(j, "파일 증감 요약을 저장하지 못했습니다")
+		}
 	}
 	all, err := x.List(ctx)
 	if err != nil {
@@ -421,4 +457,8 @@ func trueNames(t *manifest.Table) {
 			e.Path = strings.ReplaceAll(e.Path, setAsideMark, "")
 		}
 	}
+	if !slices.IsSortedFunc(t.Entries, byName) {
+		slices.SortStableFunc(t.Entries, byName)
+	}
 }
+func byName(a, b manifest.Entry) int { return strings.Compare(manifest.Name(a), manifest.Name(b)) }
