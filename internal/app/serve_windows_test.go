@@ -127,8 +127,8 @@ func TestWindowsWords(t *testing.T) {
 	}
 	k := &kept{h: http.Header{}}
 	_, _ = k.Write(js)
-	inWindowsWords(k)
-	for _, part := range []string{"farForm())", "/api/far/check", "/api/far/copy", "/api/far/locks", "/api/restore", "progressbar"} {
+	inWindowsScript(k)
+	for _, part := range []string{"farForm())", "old.insecure", "마지막 원격 복사", "/api/far/check", "/api/far/copy", "/api/far/locks", "/api/restore", "progressbar"} {
 		if !bytes.Contains(k.b.Bytes(), []byte(part)) {
 			t.Errorf("원격 화면에서 빠짐: %s", part)
 		}
