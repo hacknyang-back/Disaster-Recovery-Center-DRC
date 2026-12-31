@@ -53,7 +53,7 @@ func (x winSession) CopyTo(ctx context.Context, dst engine.Repo, sec engine.Secr
 	stats, err := x.Session.CopyTo(ctx, dst, sec, limits, p)
 	var response *s3.Error
 	if errors.As(err, &response) && (response.Status == 507 || response.Code == "XMinioStorageFull" || response.Code == "QuotaExceeded") {
-		return stats, engine.Detail(engine.ErrFull, response.Code)
+		return stats, engine.ErrFull
 	}
 	return stats, err
 }

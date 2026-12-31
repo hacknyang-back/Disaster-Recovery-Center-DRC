@@ -46,7 +46,9 @@ type Error struct {
 }
 
 func (e *Error) Error() string {
-	return fmt.Sprintf("%v (%s, %d %s: %s)", e.kind, e.Op, e.Status, e.Code, e.Message)
+	// 서버가 보낸 Code나 Message에는 요청의 열쇠가 그대로 들어 있을 수 있다.
+	// 분류에만 쓰고 화면, 검사 기록과 오류 문자열에는 내보내지 않는다.
+	return fmt.Sprintf("%v (%s, HTTP %d)", e.kind, e.Op, e.Status)
 }
 func (e *Error) Unwrap() error { return e.kind }
 
@@ -204,7 +206,7 @@ func (c *Client) do(ctx context.Context, r req) (*http.Response, error) {
 	b, _ := io.ReadAll(io.LimitReader(res.Body, 64<<10))
 	var x struct{ Code, Message string }
 	_ = xml.Unmarshal(b, &x)
-	return nil, &Error{res.StatusCode, x.Code, x.Message, r.op, kind(res.StatusCode, x.Code, x.Message)}
+	return nil, &Error{Status: res.StatusCode, Code: x.Code, Op: r.op, kind: kind(res.StatusCode, x.Code, x.Message)}
 }
 
 // 저장소마다 잠겨서 거절할 때 하는 말. "잠금 설정이 없다"거나 통의 이름에 worm이 든 것까지 잠금으로 세지 않는다.

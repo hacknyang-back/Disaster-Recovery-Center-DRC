@@ -289,8 +289,8 @@ func whileThere(ctx context.Context, r engine.Repo, every time.Duration) (_ cont
 
 // hide 는 엔진이 한 말에서 비밀을 지운다.
 func (x *session) hide(s string) string {
-	for _, v := range []string{x.sec.Password.Reveal(), x.sec.SecretKey.Reveal()} {
-		if len(v) > 3 {
+	for _, v := range []string{x.sec.Password.Reveal(), x.sec.SecretKey.Reveal(), x.sec.AccessKey} {
+		if v != "" {
 			s = strings.ReplaceAll(s, v, "[가림]")
 		}
 	}
