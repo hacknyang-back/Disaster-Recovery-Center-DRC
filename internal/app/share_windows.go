@@ -71,7 +71,7 @@ func (x winSession) Restore(ctx context.Context, id, sub string, into engine.Emp
 func openWindows(o Options) (*App, error) {
 	a, err := Open(o)
 	if err == nil {
-		a.eng = overShare{a.eng, a.path("work"), a.joinStore}
+		a.eng = overShare{a.eng, a.path("work"), a.reach}
 	}
 	return a, err
 }

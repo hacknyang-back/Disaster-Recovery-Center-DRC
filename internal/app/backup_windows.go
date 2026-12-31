@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/core"
@@ -28,8 +29,11 @@ import (
 // DB는 Windows에서 아직 받지 않는다(접수대가 거절한다). 그래서 변경 기록을 담는 일과, 운영 DB의 디스크를 지키는 일(spare)이 여기에는 없다.
 // 0.4부터 공통의 backupFolder도 원본에 다시 묻는 일(App.again)을 건네주면 붙잡아서 읽는다. 그래도 위의 셋과 원본에 다시 묻는 일(trueSizes)이 여기에만 있어서 이 파일은 남아 있다(docs/windows/REQUESTS.md의 1번). 그때까지 공통이 바뀌면 TestCopiedFromCommon이 떨어져 알려 준다.
 
-// RunWindows 는 일을 하나씩 한다. schedule이 켜져 있으면 때가 된 일을 스스로 넣는다.
+// RunWindows 는 복사와 잠금 관리를 별도로 돌린다. VSS와 되살리기는 한 번에 하나씩 한다.
 func (a *App) RunWindows(ctx context.Context, schedule bool) {
+	var remote sync.WaitGroup
+	remote.Go(func() { a.lane(ctx, true, schedule, a.wakeFar, a.planFar) })
+	defer remote.Wait()
 	tick := time.NewTicker(15 * time.Second)
 	defer tick.Stop()
 	for {
@@ -38,11 +42,12 @@ func (a *App) RunWindows(ctx context.Context, schedule bool) {
 		}
 		for {
 			a.mu.Lock()
-			if len(a.jobs) == 0 || ctx.Err() != nil {
+			i := slices.IndexFunc(a.jobs, func(j *Job) bool { return !j.far })
+			if i < 0 || ctx.Err() != nil {
 				a.mu.Unlock()
 				break
 			}
-			j := a.jobs[0]
+			j := a.jobs[i]
 			jctx, cancel := context.WithCancel(ctx)
 			j.cancel, j.Start = cancel, a.now()
 			a.mu.Unlock()
@@ -54,7 +59,7 @@ func (a *App) RunWindows(ctx context.Context, schedule bool) {
 				j.Error, j.Detail = explain(err)
 			}
 			j.Step = "끝났습니다"
-			a.jobs = a.jobs[1:]
+			a.jobs = slices.DeleteFunc(a.jobs, func(o *Job) bool { return o == j })
 			a.finish(j)
 			a.mu.Unlock()
 		}
