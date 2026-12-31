@@ -37,11 +37,12 @@ type Options struct {
 }
 
 type App struct {
-	o      Options
-	plat   platform.Platform
-	eng    engine.Engine
-	lock   net.Listener // 이 상태 폴더를 쓰는 일꾼은 하나뿐이다
-	ledger *core.Ledger
+	tempTag string // Windows 상태 폴더에서 노아가 만든 임시 자료의 이름표
+	o       Options
+	plat    platform.Platform
+	eng     engine.Engine
+	lock    net.Listener // 이 상태 폴더를 쓰는 일꾼은 하나뿐이다
+	ledger  *core.Ledger
 
 	mu      sync.Mutex
 	target  core.Target
@@ -156,7 +157,6 @@ func Open(o Options) (*App, error) {
 	}
 	a := &App{o: o, plat: local.New(filepath.Join(o.Dir, "secrets")), wake: make(chan struct{}, 1), wakeFar: make(chan struct{}, 1), farAt: map[string]farTimes{}, quit: make(chan struct{}, 1), askTwo: map[string][2]int{}, recv: map[string]*receiver{}, fresh: map[string]core.Run{}, logs: make(turn, 1)}
 	a.life, a.die = context.WithCancel(context.Background())
-	a.eng = kopia.Engine{Path: o.Engine, TempDir: filepath.Join(o.Dir, "tmp")}
 	if ps := a.plat.CheckInstall(o.Dir); len(ps) > 0 {
 		return nil, fmt.Errorf("안전하지 않아 켜지 않습니다: %s", ps[0].Text)
 	}
@@ -169,13 +169,11 @@ func Open(o Options) (*App, error) {
 		return nil, err
 	}
 	// 앞에서 갑자기 꺼졌으면 남은 임시 설정(열쇠가 들어 있을 수 있다)과 시험 폴더를 치운다
-	for _, d := range []string{"tmp", "work"} {
-		removeAll(filepath.Join(o.Dir, d))
-		if err := os.MkdirAll(filepath.Join(o.Dir, d), 0o700); err != nil {
-			_ = a.lock.Close()
-			return nil, err
-		}
+	if err := a.prepareTemp(); err != nil {
+		_ = a.lock.Close()
+		return nil, err
 	}
+	a.eng = kopia.Engine{Path: o.Engine, TempDir: a.path("tmp"), TempTag: a.tempTag}
 	a.loadExercise()
 	return a, os.MkdirAll(filepath.Join(o.Dir, "manifests"), 0o700)
 }

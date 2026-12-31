@@ -31,6 +31,7 @@ const noIgnoreFile = ".drc-no-such-ignore-file-6b1f0c52e7"
 
 type Engine struct {
 	Path    string // 엔진 파일의 절대 경로
+	TempTag string // 이 상태 폴더가 만든 임시 설정에만 붙이는 이름표
 	TempDir string // 설정 파일(열쇠가 든다)을 잠깐 두는 곳. 0700
 	SHA256  string // 비우면 third_party에 정해 둔 값
 }
@@ -74,7 +75,7 @@ func (e Engine) start(ctx context.Context, r engine.Repo, s engine.Secrets, cach
 	if err := os.MkdirAll(e.TempDir, 0o700); err != nil {
 		return nil, err
 	}
-	dir, err := os.MkdirTemp(e.TempDir, "engine-")
+	dir, err := os.MkdirTemp(e.TempDir, "engine-"+e.TempTag)
 	if err != nil {
 		return nil, err
 	}

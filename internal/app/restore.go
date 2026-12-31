@@ -108,7 +108,7 @@ func (a *App) table(ctx context.Context, item, store, snap string) (*manifest.Ta
 		if q.Tags["for"] != snap || q.Tags["item"] != item {
 			continue
 		}
-		d, err := os.MkdirTemp(a.path("tmp"), "truth-")
+		d, err := os.MkdirTemp(a.path("tmp"), "truth-"+a.tempTag)
 		if err != nil {
 			return nil, err
 		}

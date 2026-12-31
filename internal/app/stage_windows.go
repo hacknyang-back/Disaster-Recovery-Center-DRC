@@ -37,7 +37,7 @@ func (w windowsDrill) Sandbox(ctx context.Context, s platform.SandboxSpec) (out 
 	if !needsStage(j.Repo) {
 		return w.Platform.Sandbox(ctx, s)
 	}
-	tmp, err := os.MkdirTemp(w.engine.TempDir, "remote-")
+	tmp, err := os.MkdirTemp(w.engine.TempDir, "remote-"+w.engine.TempTag)
 	if err != nil {
 		return proc.Result{}, err
 	}

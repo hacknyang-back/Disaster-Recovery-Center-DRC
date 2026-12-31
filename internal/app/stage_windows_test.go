@@ -79,7 +79,7 @@ func TestWindowsStageLifecycle(t *testing.T) {
 	}
 	clean()
 	o.stop()
-	stale, err := os.MkdirTemp(tmp, "remote-")
+	stale, err := os.MkdirTemp(tmp, "remote-"+w.engine.TempTag)
 	must(t, err)
 	put(t, stale, map[string]string{"repo/fragment": "시험 조각"})
 	sibling, err := os.MkdirTemp(t.TempDir(), "remote-")
@@ -100,5 +100,38 @@ func TestWindowsStageLifecycle(t *testing.T) {
 	r := as[Restored](t, measuredJob(t, o, "restore", map[string]string{"item": first.Item, "store": far, "snapshot": first.Snapshot, "parent": parent}).Result)
 	if !r.OK {
 		t.Fatal("취소 후 다시 복원하지 못함")
+	}
+}
+
+func TestWindowsOnlyOwnTemps(t *testing.T) {
+	o := newOffice(t)
+	o.stop()
+	var keep, remove []string
+	for _, tc := range []struct{ parent, prefix string }{{"tmp", "remote-"}, {"tmp", "engine-"}, {"tmp", "truth-"}, {"tmp", "records-"}, {"work", "room-"}, {"work", "copy-"}} {
+		root := filepath.Join(o.dir, tc.parent)
+		for _, prefix := range []string{tc.prefix, tc.prefix + "other-", tc.prefix + o.a.tempTag + "extra-"} {
+			dir, err := os.MkdirTemp(root, prefix)
+			must(t, err)
+			path := filepath.Join(dir, "보존")
+			must(t, os.WriteFile(path, []byte("그대로"), 0600))
+			keep = append(keep, path)
+		}
+		dir, err := os.MkdirTemp(root, tc.prefix+o.a.tempTag)
+		must(t, err)
+		must(t, os.WriteFile(filepath.Join(dir, "fragment"), nil, 0600))
+		remove = append(remove, dir)
+	}
+	o.open()
+	for _, p := range keep {
+		b, err := os.ReadFile(p)
+		must(t, err)
+		if string(b) != "그대로" {
+			t.Fatal("다른 자료 변경")
+		}
+	}
+	for _, p := range remove {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatal("노아의 임시 자료가 남음")
+		}
 	}
 }

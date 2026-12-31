@@ -142,7 +142,7 @@ func (a *App) drill(ctx context.Context, j *Job, it core.Item, s core.Store, sec
 	if err != nil {
 		return err
 	}
-	room, err := os.MkdirTemp(a.path("work"), "room-")
+	room, err := os.MkdirTemp(a.path("work"), "room-"+a.tempTag)
 	if err != nil {
 		return err
 	}

@@ -22,8 +22,8 @@ import (
 
 type overShare struct {
 	engine.Engine
-	work string
-	join func(string) error // 공유 폴더면 맡긴 계정으로 먼저 잇는다. PC를 켠 뒤 처음 하는 일이 "목록 보기"일 수도 있다
+	work, tempTag string
+	join          func(string) error // 공유 폴더면 맡긴 계정으로 먼저 잇는다. PC를 켠 뒤 처음 하는 일이 "목록 보기"일 수도 있다
 }
 
 func (e overShare) Open(ctx context.Context, r engine.Repo, s engine.Secrets, o engine.OpenOpts) (engine.Session, error) {
@@ -90,7 +90,7 @@ func (x winSession) Restore(ctx context.Context, id, sub string, into engine.Emp
 	if x.r.S3() || windows.ShareOf(x.r.Path) == "" {
 		return x.Session.Restore(ctx, id, sub, into, p)
 	}
-	tmp, err := os.MkdirTemp(x.e.work, "copy-")
+	tmp, err := os.MkdirTemp(x.e.work, "copy-"+x.e.tempTag)
 	if err != nil {
 		return engine.RestoreStats{}, err
 	}
@@ -112,8 +112,8 @@ func (x winSession) Restore(ctx context.Context, id, sub string, into engine.Emp
 func openWindows(o Options) (*App, error) {
 	a, err := Open(o)
 	if err == nil {
-		a.plat = windowsDrill{a.plat, kopia.Engine{Path: a.o.Engine, TempDir: a.path("tmp")}}
-		a.eng = overShare{a.eng, a.path("work"), a.reach}
+		a.plat = windowsDrill{a.plat, kopia.Engine{Path: a.o.Engine, TempDir: a.path("tmp"), TempTag: a.tempTag}}
+		a.eng = overShare{a.eng, a.path("work"), a.tempTag, a.reach}
 	}
 	return a, err
 }
