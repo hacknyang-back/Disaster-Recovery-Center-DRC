@@ -62,7 +62,7 @@
 | 23 | 리눅스에서도 생겼다. 묶음(group)에서 빠지는 것처럼 권한 글자는 그대로인데 못 읽게 되면, 엔진이 열어 보지 않고 옛 내용을 담았다. 못 읽은 것은 엔진에게도 빼라고 한다(`TestUnreadableIsNotCarriedOver`) | 0.4에서 함 |
 | 15, 16, 17, 27 | 글을 고쳤다 | 0.4에서 함 |
 | 24 | 이미 되어 있다 | - |
-| 25 | 0.4의 새 부탁(`/api/far…`)은 접수대가 "Windows에서 아직 하지 않습니다"라고 거절하게만 해 두었다(`noFar`). 화면에서도 넣는 칸을 가렸다. 0.5의 재해 훈련(`/api/exercise…`)도 같다(`noExercise`). 여는 것은 Windows 자리가 정한다. 그때 `RunWindows`의 줄을 공통의 `lane`처럼 둘로 나눠야 한다. 지금은 줄이 하나라 긴 복사가 백업을 막는다 | Windows의 다음 판 |
+| 25 | v0.3.0의 `noFar` 제한을 Windows 0.4 개발판에서 없앴다. 접수대가 사용자를 확인한 뒤 `/api/far…`를 받고 화면에서도 설정한다. `RunWindows`는 복사와 잠금 관리를 별도 `lane`에서 한다. 0.5의 재해 훈련은 아직 `noExercise`로 막는다. | 원격 복사 구현, C7 교차 시험 남음 |
 | 12 | `.gitattributes`에 `* -text` | 0.5에서 함 |
 | 14 | 시험이 엔진에게 `LOCALAPPDATA`와 `APPDATA`를 준다 | 0.5에서 함 |
 | 19 | 공통도 같았다. 열 때 있던 저장소가 일하는 도중에 안 보이면, 엔진이 뭐라고 하든 "닿지 않음"이다. 엔진이 끝나지 않고 되풀이하는 때도 10초 뒤에 끝낸다(`internal/engine/kopia`의 `whileThere`). Windows의 `backupJob`에서 덧붙이는 `because(engine.ErrUnreachable, …)`는 두어도 되고 지워도 된다 | 0.5에서 함 |

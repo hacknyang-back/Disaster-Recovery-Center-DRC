@@ -2,6 +2,12 @@
 
 무엇을 왜 했고, 무엇을 시험했고, 무엇이 아직 안 되는지 적습니다. 새 글이 위에 옵니다. 버전마다 남기는 짧은 세 줄은 [memory/LOG.md](../memory/LOG.md)에 있습니다.
 
+## 2027-01-01 · Windows 0.4 원격 백업 개발판
+
+`8be92fa`에서 Windows의 S3 설정과 복사, 잠금과 복원, 일반 백업과 독립된 전송 대기열을 확인했습니다. 기존 시험 원본에서 Windows 회귀시험 335건 통과, 4건 실패, 11건 NOT RUN을 확인했습니다. 16건은 Windows 짝 시험으로 대신했습니다. 실패한 TestOldStateComesBack, TestSwappedDiskGetsNewContent, TestOldStateThenPlan, TestNoEndlessDrills는 Git의 cp를 시험 프로세스 경로에 더해 다시 돌려 모두 통과했습니다. 재시험을 합하면 339건 통과입니다.
+
+4 MiB 합성 자료와 같은 PC의 MinIO를 사용했습니다. 화면 시험 전체 39.080초 동안 에이전트만 CPU 2.5625초, 최대 작업 집합 34,803,712바이트였습니다. v0.3.0에서 만든 4 MiB 사본을 개발판에서 로컬과 원격 양쪽으로 복원해 대조했습니다. 근거는 작업용 build 폴더의 suite.json, suite-summary.log, retry.log, checked.log, compat.log입니다. 실제 클라우드와 교차 운영체제 복원은 NOT RUN입니다.
+
 ## 2026-12-28 · 0.6.0: MariaDB와 MySQL
 
 PostgreSQL에서 되던 것을 두 DB에서도 되게 했습니다. 코드를 옮기는 일은 어렵지 않았습니다. 어려웠던 것은 **"같다"고 말해도 되는 때**가 DB마다 다르다는 것이었습니다.
