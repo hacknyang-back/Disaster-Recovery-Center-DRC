@@ -2,12 +2,14 @@ package app
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/engine"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/engine/kopia"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/platform/windows"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/s3"
 )
 
 // 되살리는 엔진은 쓰기 울타리 안에서 돈다. 그런데 울타리를 친 프로그램은 Windows가 공유 폴더에 들여보내지 않는다(두 겹이 저마다 막는다. TestFenceReadsShare).
@@ -45,6 +47,17 @@ func (x winSession) Backup(ctx context.Context, b engine.BackupSpec, p engine.Pr
 	return kopia.LongBackup(ctx, x.Session, b, p)
 }
 
+// S3의 용량 오류도 5xx로 올 수 있다. 회선 문제로 안내하면
+// 자리를 비우지 않은 채 같은 복사를 계속 시도하게 된다.
+func (x winSession) CopyTo(ctx context.Context, dst engine.Repo, sec engine.Secrets, limits engine.Limits, p engine.Progress) (engine.CopyStats, error) {
+	stats, err := x.Session.CopyTo(ctx, dst, sec, limits, p)
+	var response *s3.Error
+	if errors.As(err, &response) && (response.Status == 507 || response.Code == "XMinioStorageFull" || response.Code == "QuotaExceeded") {
+		return stats, engine.Detail(engine.ErrFull, response.Code)
+	}
+	return stats, err
+}
+
 func (x winSession) Restore(ctx context.Context, id, sub string, into engine.EmptyDir, p engine.Progress) (engine.RestoreStats, error) {
 	if x.r.S3() || windows.ShareOf(x.r.Path) == "" {
 		return x.Session.Restore(ctx, id, sub, into, p)
@@ -71,6 +84,7 @@ func (x winSession) Restore(ctx context.Context, id, sub string, into engine.Emp
 func openWindows(o Options) (*App, error) {
 	a, err := Open(o)
 	if err == nil {
+		a.plat = windowsDrill{a.plat, kopia.Engine{Path: a.o.Engine, TempDir: a.path("tmp")}}
 		a.eng = overShare{a.eng, a.path("work"), a.reach}
 	}
 	return a, err

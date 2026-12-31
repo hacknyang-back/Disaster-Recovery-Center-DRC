@@ -82,6 +82,14 @@ func TestDeskKnowsEveryRoute(t *testing.T) {
 			t.Errorf("접수대가 모르는 부탁이다. 시스템 권한으로 해도 되는지 보고 정한다: %s", r)
 		}
 	}
+	for _, route := range farRoutes {
+		method, path, _ := strings.Cut(route, " ")
+		req, err := http.NewRequest(method, path, nil)
+		must(t, err)
+		if _, err := (&desk{}).serve(req); err == nil {
+			t.Errorf("사람을 확인하지 않음: %s", route)
+		}
+	}
 	o := newOffice(t)
 	evil := filepath.Join(t.TempDir(), "bin")
 	for _, r := range []string{"POST /api/db", "POST /api/db/check", "POST /api/db/change", "POST /api/exercise/start", "POST /api/새것"} {
@@ -120,6 +128,11 @@ func TestWindowsWords(t *testing.T) {
 	k := &kept{h: http.Header{}}
 	_, _ = k.Write(js)
 	inWindowsWords(k)
+	for _, part := range []string{"farForm())", "/api/far/check", "/api/far/copy", "/api/far/locks", "/api/restore", "progressbar"} {
+		if !bytes.Contains(k.b.Bytes(), []byte(part)) {
+			t.Errorf("원격 화면에서 빠짐: %s", part)
+		}
+	}
 	for _, bad := range []string{"/home/me", "/media/", "/srv/", "예: /", "dbPanel(), panel", "drc ui", "터미널", "sudo", "리눅스", "ssh "} {
 		if bytes.Contains(k.b.Bytes(), []byte(bad)) {
 			t.Errorf("Windows 화면에 남았다: %s", bad)
