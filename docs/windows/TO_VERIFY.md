@@ -46,3 +46,14 @@
 | 떼어 놓은 시험 칸 | 앱 칸(AppContainer) | exFAT. **화면에 "모름"이 나온다** |
 
 "켜져 있던 시간으로 세는 일정"(`always_on: false`)은 공통에 계산이 없어 만들지 않았습니다. PC를 밤에 꺼 두면 "늦음"이 자주 나옵니다.
+
+## C7을 다른 운영체제에서 확인하는 순서
+
+Windows → Linux는 **NOT RUN**입니다. Windows가 만든 S3 폴더 사본을 Linux에서 열어야 합니다. 같은 PC에서 한 복원은 이 칸에 세지 않습니다.
+
+1. 먼저 승인된 격리 Linux 호스트와 시험 전용 통로가 준비되어 있어야 합니다. 이 시험은 가상 머신이나 공유 폴더를 만들지 않으며 네트워크 설정을 바꾸지 않습니다. 통로가 없으면 `DRC_TEST_C7_RUNNER`를 비워 둡니다.
+2. 같은 커밋에서 Linux용 수신기를 `GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o noah-c7 ./packaging/windows/c7`로 만듭니다. 받는 쪽에는 고정된 Linux Kopia의 절대 경로를 `DRC_TEST_KOPIA`로 지정하고 격리된 빈 임시 영역을 사용합니다. 원본 폴더, Windows 설정, 로컬 저장소는 주지 않습니다.
+3. Windows 시험 프로세스의 `DRC_TEST_C7_RUNNER`에는 승인된 시험 장치의 실행 파일 절대 경로를 지정합니다. 인수 하나는 이번 MinIO의 Windows 루프백 포트입니다. 장치는 **같은 시험 버킷**이 Linux의 127.0.0.1에서 보이는 환경에서 수신기를 실행합니다. 이미 마련된 통로의 Linux 포트가 다르면 수신기에만 `DRC_TEST_C7_PORT`를 지정합니다. 복구 종이는 표준 입력으로 한 번만 전달합니다. 장치는 입력을 파일이나 로그에 남기지 않고 수신기의 표준 출력과 종료 상태를 그대로 돌려줍니다.
+4. [Windows 시험 환경](STATUS.md)을 준비하고 `go test -count=1 -timeout 10m -v -run '^TestWindowsRemote$/^C7_other_OS$' ./internal/app`을 실행합니다. 시험이 합성 파일을 만들고 실제 백업·복사·잠금 점검 후 원래 사무실을 닫았다가 다시 엽니다. Linux 수신기가 `rescue.Run`으로 종이만 사용해 안에서 비교한 뒤 파일을 다시 읽습니다. Windows는 Linux가 돌려준 운영체제, 1 MiB 크기, SHA-256을 처음 만든 자료와 독립적으로 대조합니다. 수신기 빌드, SKIP 또는 Windows 결과만으로 통과 처리하지 않습니다.
+
+역방향은 두 운영체제가 공통으로 지원하는 폴더 자료까지만 검토했습니다. Windows의 예약 이름, 끝의 점·공백, 대소문자 충돌, 링크와 Linux 권한은 별도로 확인해야 합니다. Windows에서 DB를 되살리는 시험은 대상이 아닙니다.

@@ -98,7 +98,7 @@ func TestWindowsRemote(t *testing.T) {
 		}
 		verify(t, r.Path)
 	})
-	t.Run("C7_other_OS", func(t *testing.T) { t.Skip("NOT RUN: 다른 운영체제의 복구 호스트가 필요합니다") })
+	t.Run("C7_other_OS", func(t *testing.T) { crossRestore(t, sheet, data) })
 	t.Run("RemoteDrill", func(t *testing.T) {
 		j := good(t, "/api/drill", map[string]string{"store": s.ID, "item": run.Item})
 		d := as[core.Drill](t, j.Result)
