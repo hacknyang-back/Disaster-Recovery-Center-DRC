@@ -95,3 +95,28 @@ func TestWindowsTransferRetry(t *testing.T) {
 	defer y.Close()
 	must(t, y.Whole(t.Context(), []string{run.Snapshot}))
 }
+
+func TestWindowsUploadRate(t *testing.T) {
+	q := localMinio(t)
+	o := newOffice(t)
+	src := t.TempDir()
+	data := make([]byte, 8<<20)
+	rand.Read(data)
+	must(t, os.WriteFile(filepath.Join(src, "전송"), data, 0600))
+	run := as[core.Run](t, measuredJob(t, o, "setup", map[string]string{"folder": src, "store": filepath.Join(t.TempDir(), "store")}).Result)
+	x, _, err := o.a.open(t.Context(), run.Store)
+	must(t, err)
+	defer x.Close()
+	s, err := o.a.farStore(q)
+	must(t, err)
+	const limit = 4 << 20
+	started := time.Now()
+	stats, err := x.CopyTo(t.Context(), repoOf(s), q.Up.secrets(), engine.Limits{UploadBytesPerSec: limit}, nil)
+	must(t, err)
+	elapsed := time.Since(started)
+	rate := float64(stats.Bytes) / elapsed.Seconds()
+	t.Logf("limit=%d uploaded=%d elapsed_ms=%d bytes_per_sec=%.0f", limit, stats.Bytes, elapsed.Milliseconds(), rate)
+	if stats.Bytes < int64(len(data)) || rate > limit*1.02 {
+		t.Fatal("설정한 전송 한도를 지키지 않음")
+	}
+}

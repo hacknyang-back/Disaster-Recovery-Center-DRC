@@ -182,10 +182,7 @@ func (x *session) CopyTo(ctx context.Context, dst engine.Repo, sec engine.Secret
 	defer root.Close()
 	c := s3.New(dst, sec)
 	defer c.Close()
-	c.Limit = lim.UploadBytesPerSec
-	if c.Limit > 0 {
-		c.Limit = max(c.Limit/senders, 1)
-	}
+	c.Limit = lim.UploadBytesPerSec // 작은 조각과 큰 조각이 같은 한도를 나눠 쓴다
 
 	// 다른 장소에 있는 것. 우리만 올리므로 한 번 보고 외워 둔다
 	there := map[string]int64{}
