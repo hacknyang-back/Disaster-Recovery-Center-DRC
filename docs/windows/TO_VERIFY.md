@@ -56,4 +56,6 @@ Windows → Linux는 **NOT RUN**입니다. Windows가 만든 S3 폴더 사본을
 3. Windows 시험 프로세스의 `DRC_TEST_C7_RUNNER`에는 승인된 시험 장치의 실행 파일 절대 경로를 지정합니다. 인수 하나는 이번 MinIO의 Windows 루프백 포트입니다. 장치는 **같은 시험 버킷**이 Linux의 127.0.0.1에서 보이는 환경에서 수신기를 실행합니다. 이미 마련된 통로의 Linux 포트가 다르면 수신기에만 `DRC_TEST_C7_PORT`를 지정합니다. 복구 종이는 표준 입력으로 한 번만 전달합니다. 장치는 입력을 파일이나 로그에 남기지 않고 수신기의 표준 출력과 종료 상태를 그대로 돌려줍니다.
 4. [Windows 시험 환경](STATUS.md)을 준비하고 `go test -count=1 -timeout 10m -v -run '^TestWindowsRemote$/^C7_other_OS$' ./internal/app`을 실행합니다. 시험이 합성 파일을 만들고 실제 백업·복사·잠금 점검 후 원래 사무실을 닫았다가 다시 엽니다. Linux 수신기가 `rescue.Run`으로 종이만 사용해 안에서 비교한 뒤 파일을 다시 읽습니다. Windows는 Linux가 돌려준 운영체제, 1 MiB 크기, SHA-256을 처음 만든 자료와 독립적으로 대조합니다. 수신기 빌드, SKIP 또는 Windows 결과만으로 통과 처리하지 않습니다.
 
+수신기 자체의 오류는 `go test -count=1 -timeout 10m -v -run '^TestWindowsRemote$/^C7_receiver_Windows$' ./internal/app`으로 분리해 확인할 수 있습니다. 여기서는 Windows 수신기를 임시 폴더에서 빌드하고 표준 입력으로 시험용 복구 정보를 받습니다. 같은 운영체제 안에서만 도는 점검입니다.
+
 역방향은 두 운영체제가 공통으로 지원하는 폴더 자료까지만 검토했습니다. Windows의 예약 이름, 끝의 점·공백, 대소문자 충돌, 링크와 Linux 권한은 별도로 확인해야 합니다. Windows에서 DB를 되살리는 시험은 대상이 아닙니다.

@@ -98,6 +98,7 @@ func TestWindowsRemote(t *testing.T) {
 		}
 		verify(t, r.Path)
 	})
+	t.Run("C7_receiver_Windows", func(t *testing.T) { localReceiver(t, sheet, data) })
 	t.Run("C7_other_OS", func(t *testing.T) { crossRestore(t, sheet, data) })
 	t.Run("RemoteDrill", func(t *testing.T) {
 		j := good(t, "/api/drill", map[string]string{"store": s.ID, "item": run.Item})

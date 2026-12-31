@@ -30,17 +30,36 @@ func crossRestore(t *testing.T, p paper.Paper, data []byte) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, runner, port)
+	checkReply(t, exec.CommandContext(ctx, runner, port), p, data, "linux")
+}
+
+// 수신기가 실제 복구 종이만 받아 새 작업 폴더에서 파일을 여는지 확인한다.
+// 이 결과가 다른 운영체제에서의 복원을 대신하지 않는다.
+func localReceiver(t *testing.T, p paper.Paper, data []byte) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+	defer cancel()
+	bin := filepath.Join(t.TempDir(), "c7.exe")
+	if err := exec.CommandContext(ctx, "go", "build", "-o", bin, "../../packaging/windows/c7").Run(); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(ctx, bin)
+	cmd.Env = append(os.Environ(), "DRC_TEST_C7_PORT=", "DRC_HOME="+t.TempDir())
+	checkReply(t, cmd, p, data, "windows")
+}
+
+func checkReply(t *testing.T, cmd *exec.Cmd, p paper.Paper, data []byte, wantOS string) {
+	t.Helper()
 	cmd.Stdin = bytes.NewReader(p.JSON())
 	reply, err := cmd.Output()
 	if err != nil {
-		t.Fatal("Linux 시험 장치 실행 실패")
+		t.Fatal(wantOS, "시험 장치 실행 실패")
 	}
 	var got struct {
 		OS, Hash string
 		Bytes    int
 	}
-	if json.Unmarshal(reply, &got) != nil || got.OS != "linux" || got.Hash != fmt.Sprintf("%x", sha256.Sum256(data)) || got.Bytes != len(data) {
-		t.Fatal("Linux에서 복원한 내용이 다릅니다")
+	if json.Unmarshal(reply, &got) != nil || got.OS != wantOS || got.Hash != fmt.Sprintf("%x", sha256.Sum256(data)) || got.Bytes != len(data) {
+		t.Fatal(wantOS, "복원한 내용이 다릅니다")
 	}
 }
