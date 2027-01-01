@@ -13,7 +13,7 @@
 >
 > **Windows는 [v0.3.0](https://github.com/hacknyang-back/Disaster-Recovery-Center-DRC/releases/tag/v0.3.0)에서 받으세요.** 폴더와 외장 디스크(또는 공유 폴더)만 고르면 백업하고 날짜별로 되살립니다. 0.6의 릴리스에는 Windows 설치 파일이 없습니다. 서명이 없어 Windows가 경고하니 [Windows판 안내](docs/windows/README.md)를 먼저 읽으세요. 이 설치판에는 DB, 다른 장소 사본과 재해 훈련이 없습니다.
 >
-> **Windows 0.4 개발 가지**에서는 폴더 백업을 S3에도 보내고 복구 종이로 사본을 골라 되살릴 수 있습니다. [개발판 안내](docs/windows/README.md)와 [확인한 범위](docs/windows/STATUS.md)를 먼저 읽으세요. Windows와 격리 MinIO에서 시험했습니다. 다른 운영체제 복원과 실제 클라우드는 아직 확인하지 않았습니다.
+> **Windows 0.4.1 발행 후보**에서는 폴더 백업을 S3에도 보내고 복구 종이로 사본을 골라 되살릴 수 있습니다. [개발판 안내](docs/windows/README.md)와 [확인한 범위](docs/windows/STATUS.md)를 먼저 읽으세요. Windows에서 격리 MinIO에 복사한 사본을 Linux에서 열어 경로와 내용을 확인했습니다. 시각과 권한, 추가 데이터 스트림에는 제한이 있습니다. 반대로 Linux에서 만든 폴더도 격리 MinIO를 통해 Windows에서 열어 확인했습니다. 실제 클라우드는 미확인입니다. 아직 공개 설치판은 v0.3.0입니다.
 
 ## 5분 안에 써 보기 (리눅스)
 
