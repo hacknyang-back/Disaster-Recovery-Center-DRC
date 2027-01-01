@@ -2,15 +2,19 @@
 
 "NOT RUN"은 해 보지 않았다는 말입니다. 안 된다는 뜻도, 된다는 뜻도 아닙니다.
 
-## Windows 0.4 개발판
+## Windows 0.4.1
 
-기존 v0.3.0 발행 시험과 별개입니다. 같은 PC의 MinIO에서 원격 복원, C8과 C9는 통과했습니다. 0.4.1 후보에서는 Windows → Linux C7을 같은 MinIO에서 실행했습니다. Linux → Windows도 별도 빈 저장소를 통해 검산했습니다. 다른 컴퓨터의 versitygw, 실제 클라우드는 **NOT RUN**입니다. 로컬 비관리자 시험과 GitHub 일회용 관리자 시험을 [따로 기록](STATUS.md)합니다.
+기존 v0.3.0 발행 시험과 별개입니다. 같은 PC의 MinIO에서 원격 복원, C8과 C9는 통과했습니다. 0.4.1 통합 코드에서는 Windows → Linux C7을 같은 MinIO에서 실행했습니다. Linux → Windows도 별도 빈 저장소를 통해 검산했습니다. 다른 컴퓨터의 versitygw, 실제 클라우드는 **NOT RUN**입니다. 로컬 비관리자 시험과 GitHub 일회용 관리자 시험을 [따로 기록](STATUS.md)합니다.
 
 ### Windows 0.4.1 검증 경계
 
-[최종 일회용 실행](https://github.com/hacknyang-back/Disaster-Recovery-Center-DRC/actions/runs/53127012242)에서 관리자 VSS, 공유 폴더, 가상 디스크, 업그레이드, 설치와 별도 PC 복구를 실행했습니다. 결과는 [현황](STATUS.md)에 있습니다. `windows.yml`에 태그를 주지 않으면 후보를 빌드합니다. `upgrade`는 같은 실행의 설치 파일과 SHA-256으로 고정한 공개 v0.3.0 설치 파일을 사용합니다. 복구 정보 전달은 설치와 별도 PC 시험을 같은 실행에서 함께 시작해야 합니다. 실패한 작업만 재실행하면 새 일회용 인증서와 암호문이 맞지 않을 수 있습니다.
+[최종 일회용 실행](https://github.com/hacknyang-back/Disaster-Recovery-Center-DRC/actions/runs/53161276838)에서 관리자 VSS, 공유 폴더, 가상 디스크, 업그레이드, 설치와 별도 PC 복구를 실행했습니다. 결과는 [현황](STATUS.md)에 있습니다. `windows.yml`에 태그를 주지 않으면 후보를 빌드합니다. `upgrade`는 같은 실행의 설치 파일과 SHA-256으로 고정한 공개 v0.3.0 설치 파일을 사용합니다. 복구 정보 전달은 설치와 별도 PC 시험을 같은 실행에서 함께 시작해야 합니다. 실패한 작업만 재실행하면 새 일회용 인증서와 암호문이 맞지 않을 수 있습니다.
 
 발행 후에는 같은 워크플로의 `tag`에 `v0.4.1`을 주어 **공개된** 두 파일과 체크섬을 받아 목록·버전·설치·복원을 다시 확인해야 합니다. 이 경로는 아직 NOT RUN입니다. CI 후보 재다운로드 결과를 대신 세지 않습니다. 실제 하드웨어와 사용자가 필요한 항목은 아래에 별도로 적었습니다.
+
+### 2027-01-02 재현 조건
+
+두 C7 환경 변수 DRC_TEST_C7_RUNNER와 DRC_TEST_C7_SOURCE를 각각 검증한 일회용 장치의 절대 경로로 설정한다. MinIO와 MC, Kopia를 준비한 뒤 저장소 루트에서 packaging/windows/verify.ps1을 실행한다. 명령과 장치 구성은 아래에 적었다. noahmeasure 시험은 별도로 실행한다. DRC_TEST_BROWSER_DIR에 최종 ZIP의 프로그램, 시험용 Chromium과 playwright-core를 둔다. TestWindowsBinarySmoke는 실제 화면에서 진행량 100회와 같은 값 100회를 반복하고 종료 상태까지 검사한다. TestWindowsBinaryEndurance는 제어기와 브라우저를 따로 잰다. [최종 측정](STATUS.md)에서 유휴와 작업 중 수치, 재시작 구간을 구분한다. 8시간 누수 여부와 브라우저 내부 메모리 증가의 정확한 원인은 추가 확인 대상이다.
 
 ### 후속 검증 범위
 
