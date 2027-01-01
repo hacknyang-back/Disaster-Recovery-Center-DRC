@@ -84,6 +84,8 @@ async function run(cfg) {
     await until(s=>!s.jobs.length);
     log('home');
     if (!legacy) {
+      await page.getByText('백업 이후 지난 시간',{exact:true}).first().waitFor();
+      await page.getByText('원격 복원 검증',{exact:true}).first().waitFor();
       await button('저부하로 전환').click();
       await button('일반으로 전환').waitFor();
       await button('30분 일시정지').click();

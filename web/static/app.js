@@ -67,11 +67,11 @@ const JOB = { backup: '백업', drill: '되살려 보기', restore: '되살리�
 function progress() {
   const on = state.jobs.filter(j => j.start), rest = state.jobs.length - on.length; // 다른 장소로 보내는 일은 백업과 나란히 돈다
   if (!state.jobs.length) return null;
-  return h('section.hn-panel', h('div.hn-panel-body', h('div.drc-stack', on.map(j => { const pct = j.total > 0 ? Math.min(100, Math.floor(j.done / j.total * 100)) : null, amount = j.kind === 'lock' ? n => `조각 ${num(n)}개` : size;
+  return h('section.hn-panel', h('div.hn-panel-body', h('div.drc-stack', on.map(j => { const pct = j.total > 0 ? Math.min(100, Math.floor(j.done / j.total * 100)) : null, amount = j.step === '파일과 폴더의 속성을 확인합니다' ? n => num(n) + '개' : j.kind === 'lock' ? n => `조각 ${num(n)}개` : size;
     return h('div.drc-stack', h('div.drc-row', h('strong.grow', `${JOB[j.kind] || j.kind}${j.item ? ' · ' + label(itemOf(j.item)) : ''}: ${plain(j.step)}`), button('멈추기', () => post('/api/cancel', { job: j.id }).then(refresh))),
       j.detail?.startsWith('복원 ') ? h('p.drc-note', plain(j.detail)) : null,
       pct == null ? h('p.drc-note', j.done > 0 ? `${amount(j.done)} 했습니다` : '하고 있습니다') : h('div', { role: 'progressbar', 'aria-valuenow': String(pct), 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-label': j.step }, h('div.drc-bar', h('i', { style: `width:${pct}%` })), h('p.drc-note', `${amount(j.done)} / ${amount(j.total)} (${pct}%)`))); }),
-    rest > 0 ? h('p.drc-note', `기다리는 일 ${rest}개`) : null)));
+    rest > 0 ? h('p.drc-note', `기다리는 일 ${rest}개${state.load?.until ? " · 일시정지 중입니다. 지금 재개하거나 자동 재개 시각까지 기다리세요." : ""}`) : null)));
 }
 /** 시킨 일이 끝날 때까지 기다렸다가 결과를 알린다 */
 async function follow(j, title, done) {
@@ -151,8 +151,8 @@ function cell(c, withItem) {
 function protection(it, v) {
   const f = state.protection?.[it.id];
   if (!f) return null;
-  const r = f.last, latest = r?.as_of || r?.end;
-  const verified = v.cells.filter(c => c.item === it.id && c.proven).map(c => c.proven.tested_at).sort().at(-1);
+  const r = f.last, latest = r?.start || r?.end || r?.as_of;
+  const verified = v.cells.filter(c => c.item === it.id && c.proven).map(c => c.proven).sort((a,b) => Date.parse(b.tested_at) - Date.parse(a.tested_at))[0];
   const since = t => {
     const elapsed = (Date.parse(state.now) - Date.parse(t)) / 1000;
     if (!Number.isFinite(elapsed) || elapsed < 0) return '시계를 확인하세요';
@@ -175,13 +175,16 @@ function protection(it, v) {
     h('p.drc-path', '보호 중인 폴더 · ', plain(it.scope.path)),
     h('dl.drc-axes', h('dt', '마지막 백업 시도'), h('dd', latest ? when(latest) + ' · ' + last : last),
       h('dt', '마지막 정상 백업'), h('dd', f.good ? when(f.good) + ' (' + since(f.good) + ')' + (f.prior_scope ? ' · 이전 범위' : '') : '아직 없음'),
+      h('dt', '백업 이후 지난 시간'), h('dd', f.good ? since(f.good).replace(/ 전$/, '') + ' · 그 뒤의 변경은 잃을 수 있습니다' : '정상 사본이 없어 계산할 수 없습니다'),
       h('dt', '정상 원격 사본'), h('dd', !far ? '설정 안 함' : f.remote ? when(f.remote) + ' 자료 · ' + since(f.remote) : '확인할 수 없음'),
       h('dt', '원격 전송 완료'), h('dd', f.sent ? when(f.sent) : '정상 사본 전송 기록 없음'),
       h('dt', '원격 잠금'), h('dd', lock?.text || (far ? '확인할 수 없음' : '설정 안 함')),
       h('dt', '원격 복원 검증'), h('dd', remoteProof ? when(remoteProof.tested_at) + ' · ' + when(remoteProof.as_of) + ' 사본' : '검증 기록 없음'),
       h('dt', '복구 준비'), h('dd', v.paper?.text || '복구 종이 확인 필요'),
-      h('dt', '마지막 복원 검증'), h('dd', verified ? when(verified) + ' · 아래에서 사본 날짜를 확인하세요' : '아직 확인하지 못함')),
-    h('p.drc-note', '마지막 정상 백업은 로컬 기준입니다. 이후에 바뀐 내용은 잃을 수 있습니다. 검증 시각은 아래에서 실제로 복원한 사본에만 해당합니다.'),
+      h('dt', '마지막 복원 검증'), h('dd', verified ? when(verified.tested_at) + ' 검사 · ' + when(verified.as_of) + (verified.store === far?.id ? ' 원격 사본' : ' 로컬 사본') : '실제로 복원해 비교한 기록이 없습니다')),
+    h('p.drc-note', '마지막 정상 백업은 로컬 기준입니다. 백업을 마치고 원격에 보낸 뒤에도 복원 검증은 따로 해야 합니다.'),
+    !f.good || r?.result !== 'ok' ? h('p', h('strong', '먼저 할 일 '), !r ? '보호할 폴더가 맞는지 확인하고 지금 백업을 누르세요.' : '아래의 누락과 실패 원인을 확인하고 지금 백업을 다시 누르세요.') :
+    !verified || Date.parse(verified.as_of) < Date.parse(f.good) ? h('p', '최근 정상 사본을 확인하려면 아래에서 되살려 보기를 실행하세요.') : null,
     f.lag ? h('p', badge('yellow', '원격 사본이 뒤처졌습니다'), ' ', h('a', { href: '#/stores' }, '연결 확인 후 지금 복사')) : null,
     f.previous_bytes >= 1048576 && r?.snapshot && (r.bytes || 0) < f.previous_bytes / 2 ? h('p', '파일 용량이 절반 미만으로 줄었습니다. 올바른 폴더인지 확인하세요.') : null,
     (r?.sudden_change || r?.result === 'partial') && f.good ? h('p', h('a', {href:'#/restore'}, '되살리기에서 ' + when(f.good) + ' 정상 사본을 찾아 새 폴더에 복원하세요.')) : null,
