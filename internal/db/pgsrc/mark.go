@@ -315,6 +315,10 @@ func parts(snapshot string) (lo, hi uint64, open []uint64) {
 
 // plain 은 받아 둔 조각을 옆의 새 폴더에 .partial을 뗀 이름으로 이어 붙인다(복사하지 않는다). pg_waldump는 그 이름만 읽는다.
 func plain(wal string) (d, timeline string, err error) {
+	return plainTimeline(wal, "")
+}
+
+func plainTimeline(wal, only string) (d, timeline string, err error) {
 	if d, err = os.MkdirTemp(filepath.Dir(wal), "look-"); err != nil {
 		return
 	}
@@ -327,10 +331,19 @@ func plain(wal string) (d, timeline string, err error) {
 	if err != nil {
 		return
 	}
+	// pg_waldump는 --timeline으로 거르기 전에 디렉터리에서 처음 만난
+	// 조각의 머리를 읽는다. Tail에서는 검산한 시간줄의 조각만 노출한다.
+	if only != "" {
+		n, err := strconv.ParseUint(only, 10, 32)
+		if err != nil {
+			return d, "", err
+		}
+		only = fmt.Sprintf("%08X", n)
+	}
 	tli := ""
 	for _, e := range l { // 그사이 다 차서 이름이 바뀌었을 수 있다
 		n := strings.TrimSuffix(e.Name(), ".partial")
-		if segment(n) {
+		if segment(n) && strings.HasPrefix(n, only) {
 			if os.Link(filepath.Join(wal, e.Name()), filepath.Join(d, n)) != nil {
 				_ = os.Link(filepath.Join(wal, n), filepath.Join(d, n))
 			}

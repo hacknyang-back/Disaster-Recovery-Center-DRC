@@ -50,11 +50,15 @@ jobs:
           tar -xjf pg.tbz
           cd postgresql-18.7
           ./configure --prefix="$RUNNER_TEMP/pg" --with-ssl=openssl --without-icu --without-readline > ../configure.log
-          make -s -j4 && make -s install
+          make -s -j4
+          make -s install
+          make -s -C contrib/amcheck install
+          test -f "$RUNNER_TEMP/pg/share/postgresql/extension/amcheck.control"
           "$RUNNER_TEMP/pg/bin/postgres" --version
           echo "DRC_TEST_PG=$RUNNER_TEMP/pg/bin" >> "$GITHUB_ENV"
       - name: 공통 회귀와 실제 PostgreSQL 복원
         run: |
+          go test -count=3 -v -run '^TestTailIsNotFooled$' ./internal/db
           go test -count=1 -timeout 75m ./...
           go test -count=1 -v -run '^TestSameMeansSameRows$' ./internal/db | tee "$RUNNER_TEMP/pg-check"
           grep -q -- '--- PASS: TestSameMeansSameRows' "$RUNNER_TEMP/pg-check"
