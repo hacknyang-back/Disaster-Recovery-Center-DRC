@@ -258,6 +258,35 @@ jobs:
       - name: 사본과 종이만으로 열기
         run: C:\noah-e2e.exe elsewhere -zip (Get-Item C:\noah-dist\noah-*-windows-amd64.zip).FullName -from C:\carry
 
+  upgrade:
+    # 별도 일회용 실행기에서 공개판이 직접 만든 사본을 새 설치판으로 연다.
+    needs: install
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: { go-version: "1.27.5", cache: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: dist, path: "C:\\noah-dist" }
+      - name: 공개 Windows 0.3.0 설치 파일 검산
+        env: { GH_TOKEN: "${{ github.token }}" }
+        shell: pwsh
+        run: |
+          gh release download v0.3.0 --repo "$env:GITHUB_REPOSITORY" --pattern noah-setup-0.3.0.exe --dir C:\old
+          if ($LASTEXITCODE) { throw '0.3.0 받기 실패' }
+          if ((Get-FileHash -LiteralPath C:\old\noah-setup-0.3.0.exe -Algorithm SHA256).Hash -ne '2aa3f6101c719490f0042b66d80387c1676d0aa7743803096783814de6c44aa1') { throw '0.3.0 설치 파일 불일치' }
+      - run: go build -o C:\noah-e2e.exe ./packaging/windows/e2e
+      - name: 이전 서비스에서 백업하고 새 판으로 교체 후 복원
+        shell: pwsh
+        run: |
+          $name = 'noah-setup-0.4.1.exe'
+          $hash = (Get-FileHash -LiteralPath "C:\noah-dist\$name" -Algorithm SHA256).Hash
+          if ((Get-Content C:\noah-dist\SHA256SUMS-windows) -notcontains "$hash  $name") { throw '후보 설치 파일 불일치' }
+          C:\noah-e2e.exe upgrade -previous C:\old\noah-setup-0.3.0.exe -setup "C:\noah-dist\$name" -out C:\noah-out
+
   screen:
     needs: install
     if: ${{ !cancelled() }}
