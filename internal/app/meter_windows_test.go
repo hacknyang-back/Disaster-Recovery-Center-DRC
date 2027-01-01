@@ -18,12 +18,12 @@ var (
 	processHandles = win.NewLazySystemDLL("kernel32.dll").NewProc("GetProcessHandleCount")
 )
 
-type counts struct{ CPUms, Read, Peak, Handles uint64 }
+type counts struct{ CPUms, Read, Write, Peak, Handles uint64 }
 type childMeter struct {
-	h         win.Handle
-	group     string
-	created   int64
-	cpu, read uint64
+	h                win.Handle
+	group            string
+	created          int64
+	cpu, read, write uint64
 }
 type meter struct {
 	children map[uint32]*childMeter
@@ -37,6 +37,8 @@ func family(parent *childMeter, name string, created int64) string {
 		return ""
 	}
 	switch name {
+	case "app.test.exe":
+		return "reader"
 	case "node.exe", "chrome-headless-shell.exe":
 		return "gui"
 	case "minio.exe":
@@ -148,6 +150,10 @@ func (m *meter) sample() {
 		if io[3] >= c.read {
 			v.Read += io[3] - c.read
 			c.read = io[3]
+		}
+		if io[4] >= c.write {
+			v.Write += io[4] - c.write
+			c.write = io[4]
 		}
 		c.cpu = cpu
 		m.total[c.group] = v

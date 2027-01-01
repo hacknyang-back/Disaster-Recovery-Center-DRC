@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/core"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/manifest"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/platform/windows"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -60,6 +62,21 @@ func TestWindowsSmallScale(t *testing.T) {
 }
 
 func measureScale(t *testing.T, size int64, settled bool, tiny int) {
+	trialScale(t, size, settled, tiny, false, 0)
+}
+
+func TestWindowsFileMatrix(t *testing.T) {
+	for _, count := range []int{1000, 10000, 50000, 100000} {
+		t.Run(fmt.Sprint(count), func(t *testing.T) { trialScale(t, 0, false, count, true, 0) })
+	}
+}
+func TestWindowsMetadataWorkers(t *testing.T) {
+	for _, w := range []int{1, 2, 4} {
+		t.Run(fmt.Sprint(w), func(t *testing.T) { trialScale(t, 0, false, 1000, false, w) })
+	}
+}
+
+func trialScale(t *testing.T, size int64, settled bool, tiny int, matrix bool, workers int) {
 	o := newOffice(t)
 	free, err := o.a.plat.FreeBytes(o.dir)
 	must(t, err)
@@ -104,6 +121,7 @@ func measureScale(t *testing.T, size int64, settled bool, tiny int) {
 	record := func(k string, n int64) { obsMu.Lock(); sums[k] += n; obsMu.Unlock() }
 	o.a.mu.Lock()
 	o.a.loadMode.Measure = record
+	o.a.loadMode.ProbeWorkers = workers
 	o.a.mu.Unlock()
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPut {
@@ -126,6 +144,8 @@ func measureScale(t *testing.T, size int64, settled bool, tiny int) {
 	var previous int64
 	meter := startMeter()
 	defer meter(stopMeter)
+	expected := tiny
+	var latest string
 	measure := func(name string) {
 		t.Helper()
 		obsMu.Lock()
@@ -146,6 +166,7 @@ func measureScale(t *testing.T, size int64, settled bool, tiny int) {
 			t.Fatal(name, r.Result)
 		}
 		local := time.Since(start)
+		latest = r.Snapshot
 		cpu := meter(active)
 		var stored int64
 		must(t, filepath.WalkDir(repo, func(p string, d os.DirEntry, e error) error {
@@ -198,7 +219,10 @@ func measureScale(t *testing.T, size int64, settled bool, tiny int) {
 		t.Logf("scale=%d mode=%s files=%d bytes=%d delta=%d put=%d blobs=%d local_ms=%d far_ms=%d metrics=%s", size, name, r.Files, r.Bytes, stored-previous, sent.Load(), copyRun.Bytes, local.Milliseconds(), took.Milliseconds(), metrics)
 		previous = stored
 		if tiny > 0 {
-			if int(r.Files) != tiny {
+			if name == "delete-many" && !r.SuddenChange {
+				t.Fatal("mass deletion not reported")
+			}
+			if int(r.Files) != expected {
 				t.Fatal("작은 파일 누락")
 			}
 			if name == "unchanged" && sent.Load() >= int64(tiny*512) {
@@ -217,6 +241,83 @@ func measureScale(t *testing.T, size int64, settled bool, tiny int) {
 	}
 	measure("first")
 	measure("unchanged")
+	if matrix {
+		// 한 집합을 누적해 바꾼다. 마지막 파일은 삭제 전까지 별도 검산에 쓴다.
+		pathOf := func(i int) string {
+			return filepath.Join(src, fmt.Sprintf("set-%03d", i/500), fmt.Sprintf("file-%d", i))
+		}
+		changed := map[string]string{}
+		rewrite := func(p string, silent bool) {
+			st, e := os.Stat(p)
+			must(t, e)
+			var b [512]byte
+			rand.Read(b[:])
+			must(t, os.WriteFile(p, b[:], 0600))
+			if silent {
+				must(t, os.Chtimes(p, st.ModTime(), st.ModTime()))
+			}
+			n, e := filepath.Rel(src, p)
+			must(t, e)
+			changed[filepath.ToSlash(n)] = fmt.Sprintf("%x", sha256.Sum256(b[:]))
+		}
+		check := func() {
+			tb, e := manifest.Read(o.a.manifest(latest))
+			must(t, e)
+			for _, row := range tb.Entries {
+				n := manifest.Name(row)
+				if want, ok := changed[n]; ok {
+					if row.Hash != want {
+						t.Fatal("missed content change")
+					}
+					delete(changed, n)
+				}
+			}
+			if len(changed) != 0 {
+				t.Fatal("missing names")
+			}
+		}
+		for i := 0; i < tiny; i += 100 {
+			rewrite(pathOf(i), false)
+		}
+		measure("one-percent")
+		check()
+		must(t, os.Rename(pathOf(1), pathOf(1)+".new"))
+		measure("rename-one")
+		target := pathOf(tiny - 1)
+		rewrite(target, true)
+		measure("same-time")
+		check()
+		readCoverage := func() recordedCoverage {
+			var rec recordedCoverage
+			b, err := os.ReadFile(o.a.coveragePath(item))
+			must(t, err)
+			must(t, json.Unmarshal(b, &rec))
+			if rec.Snapshot != latest || rec.Attributes.DACL == "" {
+				t.Fatal("no metadata")
+			}
+			return rec
+		}
+		before := readCoverage()
+		must(t, windows.Private(filepath.Dir(target)))
+		must(t, os.WriteFile(target+":memo", []byte("synthetic"), 0600))
+		measure("acl-stream")
+		rec := readCoverage()
+		if before.Attributes.DACL == rec.Attributes.DACL {
+			t.Fatal("ACL unchanged")
+		}
+		if rec.Attributes.Streams != 1 {
+			t.Fatal("stream not seen")
+		}
+		must(t, os.Mkdir(filepath.Join(src, "moved"), 0700))
+		must(t, os.Rename(filepath.Dir(pathOf(0)), filepath.Join(src, "moved", "set-000")))
+		measure("move-tree")
+		for i := tiny / 2; i < tiny; i++ {
+			must(t, os.Remove(pathOf(i)))
+		}
+		expected = tiny / 2
+		measure("delete-many")
+		return
+	}
 	if settled || tiny > 0 {
 		return
 	}
