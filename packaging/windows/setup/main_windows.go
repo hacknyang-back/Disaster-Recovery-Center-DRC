@@ -225,8 +225,12 @@ func install(dir, owner, me string) (name string, err error) {
 	if v := win.RtlGetVersion(); v.MajorVersion < 10 || v.BuildNumber < 17763 {
 		return "", fmt.Errorf("Windows 10 1809(빌드 17763)나 그 뒤여야 합니다. 이 PC는 빌드 %d입니다", v.BuildNumber)
 	}
-	if old := installedVersion(); older(version, old) {
-		return "", fmt.Errorf("더 새 노아(%s)가 이미 있습니다. 옛것(%s)으로 바꾸지 않았습니다. 옛 노아는 새 기록을 읽지 못할 수 있습니다", old, version)
+	old, versionErr := installedVersion()
+	if versionErr != nil {
+		return "", fmt.Errorf("설치된 노아의 버전을 읽지 못해 기존 설치를 유지합니다: %w", versionErr)
+	}
+	if older(version, old) {
+		return "", errors.New("이미 더 새 노아가 설치되어 있거나 버전 순서를 확인할 수 없습니다. 설치를 중지했습니다. 설치 파일과 기존 버전을 확인하세요. 설정과 사본은 그대로 두세요")
 	}
 	z, err := payload()
 	if err != nil {
@@ -475,23 +479,29 @@ func register(m *mgr.Mgr, exe string) error {
 	return s.SetRecoveryActionsOnNonCrashFailures(true)
 }
 
-func installedVersion() string {
+func installedVersion() (string, error) {
 	k, err := registry.OpenKey(registry.LOCAL_MACHINE, regKey, registry.QUERY_VALUE|registry.WOW64_64KEY)
+	if errors.Is(err, registry.ErrNotExist) {
+		return "", nil
+	}
 	if err != nil {
-		return ""
+		return "", err
 	}
 	defer k.Close()
-	v, _, _ := k.GetStringValue("DisplayVersion")
-	return v
+	v, _, err := k.GetStringValue("DisplayVersion")
+	if err == nil && v == "" {
+		err = errors.New("설치 버전이 비어 있습니다")
+	}
+	return v, err
 }
 
-// older 는 a가 b보다 옛것인지다. 숫자 셋만 본다. 읽을 수 없으면 옛것이라고 하지 않는다.
+// older는 옛 판이거나 순서를 확인할 수 없는 교체를 거절한다.
 func older(a, b string) bool {
 	num := func(s string) (out []int) {
-		s, _, _ = strings.Cut(s, "-")
+		s = strings.TrimSuffix(s, "-windows-dev")
 		for _, p := range strings.Split(s, ".") {
 			n, err := strconv.Atoi(p)
-			if err != nil {
+			if err != nil || n < 0 || strconv.Itoa(n) != p {
 				return nil
 			}
 			out = append(out, n)
@@ -499,7 +509,11 @@ func older(a, b string) bool {
 		return
 	}
 	x, y := num(a), num(b)
-	return len(x) == 3 && len(y) == 3 && slices.Compare(x, y) < 0
+	if len(x) != 3 || b != "" && len(y) != 3 {
+		return true
+	}
+	order := slices.Compare(x, y)
+	return order < 0 || order == 0 && strings.HasSuffix(a, "-windows-dev") && !strings.HasSuffix(b, "-windows-dev")
 }
 
 // listed 는 Windows 설정의 "설치된 앱"에 넣는다.

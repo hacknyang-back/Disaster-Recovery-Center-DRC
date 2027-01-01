@@ -135,11 +135,17 @@ func main() {
 	}
 	fl := flag.NewFlagSet("e2e", flag.ExitOnError)
 	setup, zip := fl.String("setup", "", ""), fl.String("zip", "", "")
+	previous := fl.String("previous", "", "")
 	out, from := fl.String("out", "", ""), fl.String("from", "", "")
 	_ = fl.Parse(os.Args[2:])
 	switch os.Args[1] {
 	case "here":
-		here(*setup, *out)
+		here(*setup, *out, "")
+	case "upgrade":
+		if *previous == "" || *setup == "" || *previous == *setup {
+			os.Exit(2)
+		}
+		here(*previous, *out, *setup)
 	case "elsewhere":
 		elsewhere(*zip, *from)
 	default:
@@ -189,7 +195,7 @@ func cell(s app.State, item, store string) core.Cell {
 	return core.Cell{}
 }
 
-func here(setup, out string) {
+func here(setup, out, upgrade string) {
 	need(os.MkdirAll(out, 0o755))
 	me, other := newPerson("noah-owner"), newPerson("noah-other")
 	key := answer.Make(99)
@@ -242,6 +248,25 @@ func here(setup, out string) {
 		c := cell(s, item, store)
 		check(c.State == core.Unknown && c.Color != "green", "되살려 보기 전에는 모름이다", c.State)
 	})
+	if upgrade != "" {
+		if len(bad) > 0 {
+			return
+		}
+		part("공개 0.3.0에서 교체", func() {
+			before := me.state()
+			if !check(before.Version == "0.3.0" && first != "", "공개 0.3.0 서비스가 사본을 만들었다") {
+				return
+			}
+			must(upgrade, "--quiet")
+			need(me.enter())
+			after := me.state()
+			check(after.Version == "0.4.1" && service().State == svc.Running, "새 판으로 바뀌고 기존 주인으로 들어간다")
+			check(before.Target.ID == after.Target.ID && len(after.Runs) == len(before.Runs) && slices.ContainsFunc(after.Runs, func(r core.Run) bool { return r.Item == item && r.Snapshot == first && r.Store == store }), "이전 항목, 저장소, 사본과 기록이 유지된다")
+		})
+		if len(bad) > 0 {
+			return
+		}
+	}
 	drill := func(what string, want core.State) core.Cell {
 		v := as[core.Drill](me.job("/api/drill", map[string]string{"item": item, "store": store}).Result)
 		c := cell(me.state(), item, store)
@@ -276,6 +301,15 @@ func here(setup, out string) {
 		check(errors.Is(other.do(func() error { _, err := os.ReadDir(r.Path); return err }), win.ERROR_ACCESS_DENIED), "다른 사용자는 되살린 폴더를 보지 못한다")
 	})
 
+	if upgrade != "" {
+		part("교체 후 같은 저장소에 다시 백업", func() {
+			r, j := backupHere()
+			check(j.Error == "" && r.Result == core.ResPartial && r.Snapshot != "" && r.Store == store, "설정을 다시 만들지 않고 기존 저장소에 백업한다")
+			v, j := restore(me, first, "")
+			check(j.Error == "" && key.Mark(v.Path).Perfect(), "새 백업 뒤에도 첫 사본이 정답지와 같다")
+		})
+		return
+	}
 	part("꼭 있어야 하는 것", func() { // 붙잡은 디스크(VSS)에서 본다. 있는 것을 없다고 하면 거짓 빨강이다
 		it := me.state().Target.Items[0]
 		set := func(rules ...string) error {
