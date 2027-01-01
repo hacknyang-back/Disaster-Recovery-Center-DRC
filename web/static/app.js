@@ -191,6 +191,7 @@ function protection(it, v) {
     f.previous && r?.snapshot && f.previous > (r.files || 0) ? h('p', '파일 ' + num(f.previous) + '개에서 ' + num(r.files) + '개로 줄었습니다.') : null,
     f.deleted ? h('p', '이전 이름으로 찾을 수 없는 파일 ' + num(f.deleted) + '개. 삭제하거나 옮겼는지 확인하세요.') : null,
     names('새 하위 폴더', f.new_folders),
+    names('이름이 길어 Linux에서 복원하지 못할 수 있습니다. 이 사본은 Windows에서 복원하세요', f.long_names),
     names('규칙으로 제외한 파일 또는 폴더', f.excluded),
     scoped ? h('p.drc-note', '제외한 자료는 복원되지 않습니다. 늘 바뀌는 파일은 내용을 확인하지 않습니다. 고치기에서 범위를 확인하세요.') : null,
     issues.length ? h('strong', '백업하지 못한 파일과 확인이 필요한 항목') : null,
@@ -475,29 +476,33 @@ function learn(box) {
 }
 
 // ── 틀
-let bars = [];
-function progressBox() { const b = h('div'); b.append(progress() || ''); bars.push(b); return b; }
+function progressBox() { return h('div.drc-progress-box', progress() || ''); }
 const pages = { home, restore, drills, exercise, items, stores, paper, history, learn };
 const nav = [{ id: 'now', label: '지금', icon: 'home', items: [{ id: 'home', label: '첫 화면', icon: 'home', href: '#/home' }, { id: 'items', label: '지킬 것', icon: 'box', href: '#/items' }, { id: 'stores', label: '보관하는 곳', icon: 'data', href: '#/stores' }] },
   { id: 'back', label: '되살리기', icon: 'refresh', items: [{ id: 'restore', label: '되살리기', icon: 'refresh', href: '#/restore' }, { id: 'drills', label: '되살려 보기', icon: 'check', href: '#/drills' }, { id: 'exercise', label: '재해 훈련', icon: 'list', href: '#/exercise' }, { id: 'paper', label: '복구 종이', icon: 'ticket', href: '#/paper' }] },
   { id: 'more', label: '기록과 설명', icon: 'list', items: [{ id: 'history', label: '기록', icon: 'list', href: '#/history' }, { id: 'learn', label: '배우기', icon: 'info', href: '#/learn' }] }];
 function show(item) {
-  at = item; page = item ? item.id : (location.hash.match(/^#\/(\w+)/) || [])[1] || 'home'; bars = [];
+  at = item; page = item ? item.id : (location.hash.match(/^#\/(\w+)/) || [])[1] || 'home';
   document.title = `${item ? item.label : '노아'} · 노아`; tell();
   view.show(box => (pages[page] || home)(box));
 }
 let seen = '', seenEx = '';
 async function refresh(draw = true) {
   if (dead) return;
-  state = await get('/api/state');
-  for (const b of bars) b.replaceChildren(progress() || '');
+  const next = await get('/api/state');
+  const targetChanged = state.target.name !== next.target.name;
+  const showProgress = state.jobs.length || next.jobs.length;
+  state = next;
+  if (showProgress) {
+    for (const b of shell.main.querySelectorAll('.drc-progress-box')) b.replaceChildren(progress() || '');
+  }
   const v = state.verdict, sum = JSON.stringify([v.answer, v.cells.map(c => [c.state, c.word, c.untested]), v.paper, state.load, state.jobs, state.runs.at(-1)?.id, state.drills.at(-1)?.id, state.done.at(-1)?.id, state.now?.slice(0, 16)]);
   if (draw && sum !== seen && page === 'home' && !document.activeElement?.closest?.('.drc input, .drc textarea, .drc-hello')) { const keep = [...out.childNodes], y = scrollY; view.show(box => home(box)); out.replaceChildren(...keep); scrollTo(0, y); }
   const ex = JSON.stringify([state.exercise, state.opened]);
   if (draw && page === 'exercise' && ex !== seenEx && !document.activeElement?.closest?.('.drc input, .drc select')) { const y = scrollY; view.show(box => exercise(box)); scrollTo(0, y); }
   seenEx = ex;
   seen = sum;
-  shell?.setTarget({ name: plain(state.target.name) || '이 컴퓨터', icon: 'server' });
+  if (targetChanged) shell?.setTarget({ name: plain(state.target.name) || '이 컴퓨터', icon: 'server' });
 }
 function locked(text) {
   dead = true; sessionStorage.removeItem(KEY);

@@ -29,7 +29,7 @@ func TestWindowsRemote(t *testing.T) {
 	const name = "장부.bin"
 	must(t, os.WriteFile(filepath.Join(src, name), data, 0600))
 	must(t, os.WriteFile(filepath.Join(src, name)+":synthetic", []byte("extra"), 0600))
-	deep := filepath.Join(src, "English", "한글 & 기호", strings.Repeat("길", 104), strings.Repeat("a", 120))
+	deep := filepath.Join(src, "English", "한글 & 기호", strings.Repeat("길", 85), strings.Repeat("길", 19), strings.Repeat("a", 120))
 	must(t, os.MkdirAll(filepath.Join(deep, "empty"), 0700))
 	for _, n := range []int{0, 17, 8191, 131073} {
 		must(t, os.WriteFile(filepath.Join(deep, fmt.Sprintf("문서[%d].bin", n)), data[:n], 0600))

@@ -73,6 +73,7 @@ func TestWindowsRestoreQuality(t *testing.T) {
 	long := strings.Repeat("긴-폴더_01234567890123456789"+string(os.PathSeparator), 10) + "끝.txt"
 	put(t, src, map[string]string{"빈 파일": "", "읽기 전용 [#] (한글) & !.txt": "한 줄", "자료.bin": "\x00\x01\xff", long: "긴 경로"})
 	must(t, os.Mkdir(filepath.Join(src, "빈 폴더"), 0700))
+	must(t, os.Mkdir(filepath.Join(src, strings.Repeat("길", 104)), 0700))
 	readOnly := filepath.Join(src, "읽기 전용 [#] (한글) & !.txt")
 	at := time.Date(2022, 3, 4, 5, 6, 7, 345600000, time.UTC)
 	must(t, os.Chtimes(readOnly, at, at))
@@ -109,7 +110,7 @@ func TestWindowsRestoreQuality(t *testing.T) {
 	if restored.Snapshot != r.Snapshot {
 		t.Error("사본 번호 불일치")
 	}
-	if b, e := os.ReadFile(o.a.coveragePath(r.Item)); e != nil || !strings.Contains(string(b), "acl") {
+	if b, e := os.ReadFile(o.a.coveragePath(r.Item)); e != nil || !strings.Contains(string(b), "acl") || !strings.Contains(string(b), strings.Repeat("길", 104)) {
 		t.Error("속성 기록 없음")
 	}
 	if len(before) != len(after) || !restored.OK || restored.Quality != "limited" || !strings.Contains(restored.Text, "추가 데이터 스트림이 있는 원본 항목 1개") || !strings.Contains(restored.Text, "권한이 다릅니다") {

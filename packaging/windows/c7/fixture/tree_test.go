@@ -3,11 +3,15 @@ package fixture
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
 func TestC7PortableNames(t *testing.T) {
 	seen := map[string]bool{}
+	if !safe(strings.Repeat("길", 85), seen) || safe(strings.Repeat("길", 104), seen) {
+		t.Fatal("Linux UTF-8 component limit")
+	}
 	if !safe("장부/ABC.txt", seen) {
 		t.Fatal("valid name")
 	}

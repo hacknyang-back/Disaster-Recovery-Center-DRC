@@ -86,6 +86,8 @@ async function run(cfg) {
     if (!legacy) {
       await page.getByText('백업 이후 지난 시간',{exact:true}).first().waitFor();
       await page.getByText('원격 복원 검증',{exact:true}).first().waitFor();
+      const targetNode=await page.locator('.hn-server-card').first().elementHandle();
+      assert.ok(targetNode);
       await button('저부하로 전환').click();
       await button('일반으로 전환').waitFor();
       await button('30분 일시정지').click();
@@ -93,6 +95,8 @@ async function run(cfg) {
       await button('30분 일시정지').waitFor();
       await button('일반으로 전환').click();
       await button('저부하로 전환').waitFor();
+      assert.ok(await targetNode.evaluate(el=>el.isConnected));
+      await targetNode.dispose();
       log('controls');
     }
     await restore('',0,first);

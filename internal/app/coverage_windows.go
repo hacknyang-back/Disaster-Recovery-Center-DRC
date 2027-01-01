@@ -27,6 +27,7 @@ import (
 // 항목마다 마지막 한 건만 남기고, 사본 번호가 다르면 쓰지 않는다.
 type coverage struct {
 	Snapshot      string       `json:"snapshot"`
+	LongNames     core.Problem `json:"long_names"`
 	NewFolders    core.Problem `json:"new_folders"`
 	Excluded      core.Problem `json:"excluded"`
 	Locked        core.Problem `json:"locked"`
@@ -153,6 +154,12 @@ func checkStoredCount(t *manifest.Table, snap engine.Snapshot, r *core.Run) {
 }
 
 func (c *coverage) changes(prev, next *manifest.Table) {
+	for _, e := range next.Entries {
+		n := manifest.Name(e)
+		if len(n) > 255 && len(n)-strings.LastIndexByte(n, '/')-1 > 255 {
+			samplePath(&c.LongNames, n)
+		}
+	}
 	if prev == nil || !strings.EqualFold(prev.Head.Scope.Path, next.Head.Scope.Path) {
 		return
 	}

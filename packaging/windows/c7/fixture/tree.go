@@ -27,7 +27,7 @@ func safe(name string, seen map[string]bool) bool {
 		return false
 	}
 	for _, part := range strings.Split(name, "/") {
-		if strings.TrimRight(part, ". ") != part {
+		if len(part) > 255 || strings.TrimRight(part, ". ") != part {
 			return false
 		}
 		stem, _, _ := strings.Cut(strings.ToUpper(part), ".")
@@ -73,7 +73,12 @@ func Tree(root string) ([]Entry, error) {
 		if !safe(name, seen) || (!d.IsDir() && !d.Type().IsRegular()) {
 			return errors.New("호환되지 않는 이름 또는 종류")
 		}
-		st, err := d.Info()
+		f, err := base.Open(n)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		st, err := f.Stat()
 		if err != nil {
 			return err
 		}
@@ -83,13 +88,8 @@ func Tree(root string) ([]Entry, error) {
 			return err
 		}
 		if !e.Dir {
-			f, err := base.Open(n)
-			if err != nil {
-				return err
-			}
 			h := sha256.New()
 			e.Size, err = io.Copy(h, f)
-			f.Close()
 			if err != nil || e.Size != st.Size() {
 				return fmt.Errorf("불완전한 시험 파일")
 			}
