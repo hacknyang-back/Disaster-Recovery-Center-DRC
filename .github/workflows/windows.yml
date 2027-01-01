@@ -6,9 +6,10 @@ on:
     branches: ["windows/**"]
   workflow_dispatch:
     inputs:
-      tag: { description: "이 릴리스에 올라간 파일로 설치부터 되살리기까지 한다(예: v0.3.0). 비우면 새로 만든 것으로 한다", default: "" }
+      tag: { description: "이 릴리스에 올라간 파일로 설치부터 되살리기까지 한다(예: v0.4.1). 비우면 새로 만든 것으로 한다", default: "" }
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: windows-${{ github.ref }}
   cancel-in-progress: true
@@ -16,7 +17,7 @@ env:
   GOTOOLCHAIN: local
   GOFLAGS: -mod=readonly
 jobs:
-  linux:
+  paths:
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     steps:
@@ -28,6 +29,15 @@ jobs:
         run: |
           git checkout -q -B "$GITHUB_REF_NAME"
           go run ./tools/check_paths
+
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 0, persist-credentials: false }
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: { go-version: "1.27.5", cache: false }
       - name: 엔진 받기
         run: |
           python3 - <<'P' > e.txt
@@ -149,18 +159,28 @@ jobs:
         if: ${{ !inputs.tag }}
         run: |
           ./packaging/windows/engine.ps1 -Into "$env:RUNNER_TEMP\k"
-          go run ./packaging/windows/build -version 0.3.0 -engine "$env:RUNNER_TEMP\k" -out C:\noah-dist
+          go run ./packaging/windows/build -version 0.4.1 -engine "$env:RUNNER_TEMP\k" -out C:\noah-dist
       - name: 공개된 파일 받기
         if: ${{ inputs.tag }}
         env: { TAG: "${{ inputs.tag }}", GH_TOKEN: "${{ github.token }}" }
         run: gh release download $env:TAG --repo $env:GITHUB_REPOSITORY --pattern "*windows*" --pattern "noah-setup-*" --dir C:\noah-dist
-      - name: 체크섬 확인
+      - name: 체크섬 및 실행 버전 확인
+        env: { TAG: "${{ inputs.tag }}" }
         run: |
-          Get-Content C:\noah-dist\SHA256SUMS-windows | ForEach-Object {
-            $h, $n = $_ -split '  '
-            if ((Get-FileHash "C:\noah-dist\$n" -Algorithm SHA256).Hash -ne $h) { throw "$n 의 SHA-256이 다릅니다" }
+          $version = '0.4.1'
+          if ($env:TAG -and $env:TAG -cne "v$version") { throw '이 워크플로 버전과 다릅니다' }
+          $expected = @("noah-$version-windows-amd64.zip","noah-setup-$version.exe")
+          $lines = @(Get-Content C:\noah-dist\SHA256SUMS-windows)
+          if ($lines.Count -ne 2) { throw '체크섬 항목 수 오류' }
+          foreach ($line in $lines) {
+            $h, $n = $line -split '  ',2
+            if ($h -notmatch '^[0-9a-f]{64}$' -or $expected -cnotcontains $n) { throw '파일 목록 오류' }
+            if ((Get-FileHash -LiteralPath "C:\noah-dist\$n" -Algorithm SHA256).Hash -ne $h) { throw "$n SHA-256 오류" }
+            $expected = @($expected | Where-Object { $_ -cne $n })
             "$h  $n"
           }
+          Expand-Archive -LiteralPath "C:\noah-dist\noah-$version-windows-amd64.zip" -DestinationPath C:\check-dist
+          if ((& "C:\check-dist\noah-$version-windows-amd64\drc.exe" version) -cne $version) { throw '실행 버전 오류' }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: dist, path: "C:\\noah-dist", retention-days: 5 }
       - run: go build -o C:\noah-e2e.exe ./packaging/windows/e2e
@@ -169,25 +189,69 @@ jobs:
       - name: 서비스의 말
         if: ${{ failure() }}
         run: Get-Content C:\ProgramData\Noah\service.log -ErrorAction SilentlyContinue; Get-EventLog -LogName System -Newest 30 | Format-Table -Wrap TimeGenerated, Source, Message
+      - name: 수신기가 보낸 이번 실행의 공개 인증서 확인
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          $name = "c7-public-$env:GITHUB_RUN_ATTEMPT"
+          $found = $false
+          for ($i=0; $i -lt 60; $i++) {
+            $items = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID/artifacts" | ConvertFrom-Json
+            if ($items.artifacts.name -contains $name) { $found = $true; break }
+            Start-Sleep 10
+          }
+          if (!$found) { throw '수신기 준비 실패' }
+          gh run download $env:GITHUB_RUN_ID --repo $env:GITHUB_REPOSITORY --name $name --dir C:\recipient
+          if ($LASTEXITCODE) { throw '인증서 받기 실패' }
+          openssl cms -encrypt -binary -aes-256-gcm -in C:\noah-out\paper.html -outform DER -out C:\noah-out\paper.cms C:\recipient\recipient.pem
+          if ($LASTEXITCODE) { throw '합성 종이 보호 실패' }
+          Remove-Item -LiteralPath C:\noah-out\paper.html
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ always() }}
-        with: { name: carry, path: "C:\\noah-out", retention-days: 5, include-hidden-files: true } # 저장소에는 점으로 시작하는 파일(.shards)이 있다. 빠지면 열리지 않는다
+        with:
+          name: carry-${{ github.run_attempt }}
+          path: |
+            C:\noah-out\key.json
+            C:\noah-out\paper.cms
+            C:\noah-out\store
+          if-no-files-found: error
+          retention-days: 1
+          include-hidden-files: true
 
   elsewhere:
-    needs: install
-    if: ${{ !cancelled() }}
     runs-on: windows-2025
-    timeout-minutes: 30
+    timeout-minutes: 85
     defaults:
       run: { shell: pwsh }
     steps:
+      - name: 일회용 시험 수신 키 만들기
+        run: |
+          openssl req -x509 -newkey rsa:3072 -nodes -keyout "$env:RUNNER_TEMP\private.pem" -out "$env:RUNNER_TEMP\recipient.pem" -days 1 -subj /CN=noah-test
+          if ($LASTEXITCODE) { throw '수신기 준비 실패' }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: 'c7-public-${{ github.run_attempt }}', path: '${{ runner.temp }}\recipient.pem', retention-days: 1 }
+      - name: 같은 실행의 사본 기다리기
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          $found = $false
+          for ($i=0; $i -lt 240; $i++) {
+            $items = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID/artifacts" | ConvertFrom-Json
+            if ($items.artifacts.name -contains "carry-$env:GITHUB_RUN_ATTEMPT") { $found = $true; break }
+            $jobs = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID/attempts/$env:GITHUB_RUN_ATTEMPT/jobs" | ConvertFrom-Json
+            if ($jobs.jobs | Where-Object { $_.name -eq 'install' -and $_.conclusion -in 'failure','cancelled','timed_out' }) { throw '설치 시험 실패' }
+            Start-Sleep 15
+          }
+          if (!$found) { throw '합성 사본 준비 실패' }
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: { go-version: "1.27.5", cache: false }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with: { name: carry, path: "C:\\carry" }
+        with: { name: 'carry-${{ github.run_attempt }}', path: "C:\\carry" }
+      - name: 복구 종이를 수신기 안에서만 열기
+        run: |
+          openssl cms -decrypt -binary -inform DER -in C:\carry\paper.cms -inkey "$env:RUNNER_TEMP\private.pem" -recip "$env:RUNNER_TEMP\recipient.pem" -out C:\carry\paper.html
+          if ($LASTEXITCODE) { throw '전달 무결성 오류' }
+          Remove-Item -LiteralPath "$env:RUNNER_TEMP\private.pem"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { name: dist, path: "C:\\noah-dist" }
       - run: go build -o C:\noah-e2e.exe ./packaging/windows/e2e
