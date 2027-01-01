@@ -56,9 +56,7 @@ jobs:
       - name: 공통 회귀와 실제 PostgreSQL 복원
         run: |
           go test -count=1 -timeout 75m ./...
-          go test -count=1 -v -run '^TestSameMeansSameRows
-
- ./internal/db | tee "$RUNNER_TEMP/pg-check"
+          go test -count=1 -v -run '^TestSameMeansSameRows$' ./internal/db | tee "$RUNNER_TEMP/pg-check"
           grep -q -- '--- PASS: TestSameMeansSameRows' "$RUNNER_TEMP/pg-check"
 
   my:
