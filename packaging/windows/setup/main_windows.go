@@ -230,7 +230,7 @@ func install(dir, owner, me string) (name string, err error) {
 		return "", fmt.Errorf("설치된 노아의 버전을 읽지 못해 기존 설치를 유지합니다: %w", versionErr)
 	}
 	if older(version, old) {
-		return "", fmt.Errorf("설치된 판(%s)보다 새 판인지 확인할 수 없어 설치를 중지했습니다. 설치 파일(%s)과 기존 버전을 확인하세요. 설정과 사본은 그대로 두세요", old, version)
+		return "", errors.New("이미 더 새 노아가 설치되어 있거나 버전 순서를 확인할 수 없습니다. 설치를 중지했습니다. 설치 파일과 기존 버전을 확인하세요. 설정과 사본은 그대로 두세요")
 	}
 	z, err := payload()
 	if err != nil {
@@ -498,7 +498,7 @@ func installedVersion() (string, error) {
 // older는 옛 판이거나 순서를 확인할 수 없는 교체를 거절한다.
 func older(a, b string) bool {
 	num := func(s string) (out []int) {
-		s, _, _ = strings.Cut(s, "-")
+		s = strings.TrimSuffix(s, "-windows-dev")
 		for _, p := range strings.Split(s, ".") {
 			n, err := strconv.Atoi(p)
 			if err != nil || n < 0 || strconv.Itoa(n) != p {
@@ -509,7 +509,11 @@ func older(a, b string) bool {
 		return
 	}
 	x, y := num(a), num(b)
-	return len(x) != 3 || b != "" && (len(y) != 3 || slices.Compare(x, y) < 0)
+	if len(x) != 3 || b != "" && len(y) != 3 {
+		return true
+	}
+	order := slices.Compare(x, y)
+	return order < 0 || order == 0 && strings.HasSuffix(a, "-windows-dev") && !strings.HasSuffix(b, "-windows-dev")
 }
 
 // listed 는 Windows 설정의 "설치된 앱"에 넣는다.
