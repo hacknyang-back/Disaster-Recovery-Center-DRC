@@ -1,7 +1,7 @@
 //go:build windows && c7lab
 
 // Windows C7 시험 전용. 복구 종이는 PID를 확인한 로컬 직렬 통로로만 보낸다.
-// 게스트에서 지정한 서버로는 연결하지 않고 시험이 넘긴 MinIO 포트만 읽는다.
+// 게스트에서 지정한 서버로는 연결하지 않고 시험이 넘긴 MinIO 포트로만 보낸다.
 package main
 
 import (
@@ -32,7 +32,8 @@ func main() {
 	}
 }
 func run() bool {
-	if len(os.Args) != 2 {
+	upload := len(os.Args) == 3 && os.Args[2] == "send"
+	if len(os.Args) != 2 && !upload {
 		return false
 	}
 	port, err := strconv.Atoi(os.Args[1])
@@ -44,6 +45,13 @@ func run() bool {
 	var p paper.Paper
 	if err != nil || len(b) > 65536 || json.Unmarshal(b, &p) != nil || p.Store.Endpoint != addr || p.Store.Kind != "s3" || p.Store.Bucket != "noah-test" || p.Store.Prefix != "noah/test/" || !p.Store.Insecure {
 		return false
+	}
+	if upload {
+		out, e := os.Stdout.Stat()
+		if e != nil || out.Mode()&os.ModeNamedPipe == 0 || p.Password != "" {
+			return false
+		}
+		b = append([]byte("send:"), b...)
 	}
 	exe, err := os.Executable()
 	if err != nil {
@@ -57,7 +65,7 @@ func run() bool {
 		return false
 	}
 	defer listener.Close()
-	c := exec.CommandContext(ctx, filepath.Join(dir, "qemu", "qemu-system-x86_64.exe"), "-L", "qemu/share", "-machine", "pc,accel=tcg", "-cpu", "max", "-smp", "2", "-m", "1024", "-nodefaults", "-no-reboot", "-nic", "none", "-display", "none", "-monitor", "none", "-chardev", "socket,id=wire,host=127.0.0.1,port="+strconv.Itoa(listener.Addr().(*net.TCPAddr).Port), "-device", "virtio-serial-pci", "-device", "virtserialport,chardev=wire,name=noah", "-kernel", "boot/vmlinuz-virt", "-initrd", "ram.cpio", "-append", "console=ttyS0,115200 quiet loglevel=0 panic=1 rdinit=/init")
+	c := exec.CommandContext(ctx, filepath.Join(dir, "qemu", "qemu-system-x86_64.exe"), "-L", "qemu/share", "-machine", "pc,accel=tcg", "-cpu", "max", "-rtc", "base=utc", "-smp", "2", "-m", "1024", "-nodefaults", "-no-reboot", "-nic", "none", "-display", "none", "-monitor", "none", "-chardev", "socket,id=wire,host=127.0.0.1,port="+strconv.Itoa(listener.Addr().(*net.TCPAddr).Port), "-device", "virtio-serial-pci", "-device", "virtserialport,chardev=wire,name=noah", "-kernel", "boot/vmlinuz-virt", "-initrd", "ram.cpio", "-append", "console=ttyS0,115200 quiet loglevel=0 panic=1 rdinit=/init")
 	c.Dir = dir
 	c.Env = []string{"SystemRoot=" + os.Getenv("SystemRoot"), "TEMP=" + dir, "TMP=" + dir, "HOME=" + dir}
 	if c.Start() != nil {
@@ -71,7 +79,6 @@ func run() bool {
 	}
 	defer in.Close()
 	if !owned(in, uint32(c.Process.Pid)) {
-
 		return false
 	}
 	deadline, _ := ctx.Deadline()
@@ -88,12 +95,16 @@ func run() bool {
 			if line == "NOAHREADY" {
 				fmt.Fprintln(in, base64.StdEncoding.EncodeToString(b))
 				sent = true
-
 			}
 			continue
 		}
+		if strings.HasPrefix(line, "FAIL ") {
+			if n, e := strconv.Atoi(line[5:]); e == nil && n >= 1 && n <= 14 {
+				fmt.Fprintln(os.Stderr, n)
+			}
+			return false
+		}
 		if len(line) < 2 || line == "FAIL" {
-
 			return false
 		}
 		frame, e := base64.StdEncoding.DecodeString(line[1:])
@@ -111,7 +122,7 @@ func run() bool {
 			return false
 		}
 		req, e := http.ReadRequest(bufio.NewReader(bytes.NewReader(frame)))
-		if e != nil || req.Host != "127.0.0.1:17865" || (req.Method != "GET" && req.Method != "HEAD") || !(req.URL.Path == "/noah-test" || strings.HasPrefix(req.URL.Path, "/noah-test/")) {
+		if e != nil || !allowed(req, upload) {
 			return false
 		}
 		req.RequestURI = ""
@@ -130,6 +141,21 @@ func run() bool {
 		if _, e = fmt.Fprintln(in, base64.StdEncoding.EncodeToString(body.Bytes())); e != nil {
 			return false
 		}
+	}
+	return false
+}
+
+// 별도 발신 시험만 빈 시험 버킷의 지정된 접두사에 새 조각을 쓸 수 있다.
+func allowed(r *http.Request, upload bool) bool {
+	const bucket = "/noah-test"
+	if r.Host != "127.0.0.1:17865" || r.URL.IsAbs() || r.URL.User != nil || strings.Contains(r.URL.Path, "..") {
+		return false
+	}
+	switch r.Method {
+	case "HEAD", "GET":
+		return r.URL.Path == bucket || strings.HasPrefix(r.URL.Path, bucket+"/")
+	case "PUT":
+		return upload && strings.HasPrefix(r.URL.Path, bucket+"/noah/test/") && r.URL.RawQuery == "" && r.ContentLength >= 0 && r.ContentLength <= 5<<20
 	}
 	return false
 }

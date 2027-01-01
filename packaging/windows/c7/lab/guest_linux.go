@@ -81,6 +81,21 @@ func main() {
 		w.WriteHeader(resp.StatusCode)
 		io.Copy(w, resp.Body)
 	}))
+	if bytes.HasPrefix(paper, []byte("send:")) {
+		must(unix.Mount("tmpfs", "/tmp", "tmpfs", 0, "size=384m"))
+		os.Setenv("HOME", "/tmp")
+		os.Setenv("TMPDIR", "/tmp")
+		b, step := send(paper[5:])
+		serial.Lock()
+		if step != 0 {
+			fmt.Fprintln(console, "FAIL", step)
+		} else {
+			fmt.Fprintln(console, "R"+base64.StdEncoding.EncodeToString(b))
+		}
+		for {
+			unix.Pause()
+		}
+	}
 	c := exec.Command("/receiver")
 	c.Env = []string{"DRC_TEST_KOPIA=/kopia", "DRC_TEST_C7_PORT=17865", "HOME=/tmp", "TMPDIR=/tmp", "GOMAXPROCS=2", "PATH=/"}
 	c.Stdin = bytes.NewReader(paper)

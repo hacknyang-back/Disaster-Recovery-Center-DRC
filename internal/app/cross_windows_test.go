@@ -68,14 +68,25 @@ func checkReply(t *testing.T, cmd *exec.Cmd, p paper.Paper, data []byte, wantOS,
 	}
 	want, e := fixture.Tree(src)
 	must(t, e)
-	if len(got.Tree) != len(want) || len(want) < 10 {
+	compareC7(t, want, got.Tree, wantOS)
+}
+
+func compareC7(t *testing.T, want, got []fixture.Entry, wantOS string) {
+	t.Helper()
+	if len(got) != len(want) || len(want) < 10 {
 		t.Fatal("폴더 또는 파일 수")
 	}
+	var dirs, subTick int
 	times, perm, modes, extra, unknown := 0, 0, 0, 0, 0
 	for i, w := range want {
-		v := got.Tree[i]
+		v := got[i]
 		if v.Modified != w.Modified {
 			times++
+			if v.Dir {
+				dirs++
+			} else if d := v.Modified - w.Modified; d > -100 && d < 100 {
+				subTick++
+			}
 		}
 		if v.ReadOnly != w.ReadOnly {
 			perm++
@@ -90,7 +101,7 @@ func checkReply(t *testing.T, cmd *exec.Cmd, p paper.Paper, data []byte, wantOS,
 				extra++
 			}
 		}
-		if wantOS == "windows" && !v.StreamsKnown {
+		if wantOS == "windows" && (!v.StreamsKnown || v.Extra && !w.Extra) {
 			t.Fatal("수신기 스트림 확인 누락")
 		}
 		v.Mode, v.Extra, v.StreamsKnown = w.Mode, w.Extra, w.StreamsKnown
@@ -100,7 +111,7 @@ func checkReply(t *testing.T, cmd *exec.Cmd, p paper.Paper, data []byte, wantOS,
 			t.Fatal("경로·크기·SHA-256 불일치")
 		}
 	}
-	t.Logf("entries=%d modifiedDiff=%d readOnlyDiff=%d permBitsDiff=%d streamsMissing=%d streamsUnknown=%d", len(want), times, perm, modes, extra, unknown)
+	t.Logf("entries=%d modifiedDiff=%d readOnlyDiff=%d permBitsDiff=%d streamsMissing=%d streamsUnknown=%d dirTimeDiff=%d fileDiffUnder100ns=%d", len(want), times, perm, modes, extra, unknown, dirs, subTick)
 }
 
 func TestC7RejectJunction(t *testing.T) {
