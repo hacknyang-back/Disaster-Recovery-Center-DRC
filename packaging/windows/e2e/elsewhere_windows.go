@@ -67,9 +67,16 @@ func elsewhere(zipFile, from string) {
 		into := `C:\되살린자료`
 		x := exec.Command(exe[0], "rescue", "--into", into)
 		x.Stdin = strings.NewReader(`U:\노아` + "\n" + pw[0] + "\n" + pw[1] + "\n")
-		err = x.Run()
+		// 이 정답지는 일부러 빠진 7개를 포함한다. 임의의 실패도, 전체 성공도 거절한다.
+		// 명령 출력에는 시험 종이 내용이 들어갈 수 있어 진단 문구만 검사한다.
+		result, err := x.CombinedOutput()
+		text := string(result)
+		partial := err != nil && x.ProcessState != nil && x.ProcessState.ExitCode() == 1 &&
+			strings.Contains(text, "[확인 필요] 사무실 문서") && strings.Contains(text, "개는 비교하지 못했습니다") &&
+			strings.Contains(text, "개는 백업할 때의 기록과 같다고 말할 수 없습니다") && !strings.Contains(text, "되살리지 못했습니다")
+		check(partial, "누락된 합성 자료를 전체 성공으로 표시하지 않고 비교 제한을 알린다")
 		got, _ := filepath.Glob(filepath.Join(into, "사무실 문서*"))
-		if check(err == nil && len(got) == 1, "종이의 값만으로 되살아난다", err, got) {
+		if check(len(got) == 1, "종이의 값만으로 새 폴더 하나에 되살아난다") {
 			g := key.Mark(got[0])
 			fmt.Println("  채점:", g)
 			check(g.Perfect(), "다른 PC에서 되살린 것이 정답지와 모두 같다", g)
