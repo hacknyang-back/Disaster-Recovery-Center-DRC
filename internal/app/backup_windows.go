@@ -259,7 +259,9 @@ func (a *App) backupWindows(ctx context.Context, j *Job, it core.Item, s core.St
 	reread := len(past) > 0 && past[len(past)-1].Snapshot == ""
 	for i := len(past) - 1; i >= 0 && o.Prev == nil; i-- {
 		if past[i].Snapshot != "" {
+			loaded := workload.Time(ctx, "manifest_read_ns")
 			o.Prev, _ = manifest.Read(a.manifest(past[i].Snapshot))
+			loaded()
 			trueNames(o.Prev)
 		}
 	}
@@ -315,16 +317,22 @@ func (a *App) backupWindows(ctx context.Context, j *Job, it core.Item, s core.St
 		return nil, err
 	}
 	built()
+	authorize := workload.Time(ctx, "authorize_ns")
 	hidden, err := hideDenied(t, &notes, from, may)
+	authorize()
 	if err != nil {
 		return nil, err
 	}
 	links := a.canLink()
+	dedup := workload.Time(ctx, "names_ns")
 	bad := slices.Concat(setAside(t), hidden, setLinks(t, from, links))
+	dedup()
 	var view coverage
 	view.rules(from, it.Scope.Exclude, may)
 	access := workload.Time(ctx, "access_ns")
-	view.access(from, t, hidden, from == root)
+	if err := view.access(ctx, from, t, hidden, from == root); err != nil {
+		return nil, err
+	}
 	access()
 	bad = append(bad, unread(t, hidden)...)
 
@@ -340,14 +348,20 @@ func (a *App) backupWindows(ctx context.Context, j *Job, it core.Item, s core.St
 		return nil, err
 	}
 	settled()
+	authorize = workload.Time(ctx, "authorize_ns")
 	if _, err := hideDenied(t, nil, from, may); err != nil {
 		return nil, err
 	}
+	authorize()
 	setLinks(t, from, links)
 	sizes := workload.Time(ctx, "size_ns")
-	trueSizes(t, from, root)
+	if err := verifySizes(ctx, t, from, root); err != nil {
+		return nil, err
+	}
 	sizes()
-	setAside(t) // 그사이 새로 생긴 것 가운데에도 있을 수 있다
+	dedup = workload.Time(ctx, "names_ns")
+	setAside(t)
+	dedup() // 그사이 새로 생긴 것 가운데에도 있을 수 있다
 	r.Snapshot, r.Files, r.Bytes, r.Changed = snap.ID, t.Files(), t.Head.Bytes, notes.Changed
 	r.Problems = t.Problems(notes, lack)
 	checkStoredCount(t, snap, r)
@@ -371,7 +385,11 @@ func (a *App) backupWindows(ctx context.Context, j *Job, it core.Item, s core.St
 	record := recordedCoverage{coverage: view}
 	if r.Result == core.ResOK {
 		metadata := workload.Time(ctx, "attributes_ns")
-		record.Attributes = inspectAttributes(ctx, from, t)
+		a.step(j, "파일과 폴더의 속성을 확인합니다")
+		record.Attributes = inspectAttributes(ctx, from, t, a.progress(j, int64(len(t.Entries))))
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		metadata()
 		if record.Attributes.Created != "" {
 			if err := writeFile(a.creationPath(it.ID), record.Attributes.times); err != nil {

@@ -3,9 +3,11 @@
 package windows
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/workload"
 	"os"
 	"strings"
 	"unsafe"
@@ -28,24 +30,38 @@ type Properties struct {
 }
 
 func Inspect(root *os.Root, name string) (m Properties, err error) {
+	var reader Inspector
+	return reader.Read(context.Background(), root, name)
+}
+
+// Inspector는 일꾼 하나가 현재 순회 동안만 보유한다. 각 핸들에서 보안
+// 설명자를 다시 읽고 바이트가 동일할 때만 문자열 변환과 요약 계산을 재사용한다.
+type Inspector struct {
+	key      string
+	previous Properties
+}
+
+func (r *Inspector) Read(ctx context.Context, root *os.Root, name string) (m Properties, err error) {
+	started := workload.Time(ctx, "meta_open_ns")
 	file, err := root.Open(name)
+	started()
 	if err != nil {
 		return m, err
 	}
-	defer file.Close()
+	defer func() { defer workload.Time(ctx, "meta_close_ns")(); file.Close() }()
 	raw, err := file.SyscallConn()
 	if err != nil {
 		return m, err
 	}
 	if e := raw.Control(func(fd uintptr) {
-		m.ACL, m.Extra, err = metadata(win.Handle(fd), &m)
+		m.ACL, m.Extra, err = r.metadata(ctx, win.Handle(fd), &m)
 	}); e != nil {
 		return m, e
 	}
 	return m, err
 }
 
-func metadata(h win.Handle, m *Properties) (acl [32]byte, extra bool, err error) {
+func (r *Inspector) metadata(ctx context.Context, h win.Handle, m *Properties) (acl [32]byte, extra bool, err error) {
 	var info win.ByHandleFileInformation
 	if err := win.GetFileInformationByHandle(h, &info); err != nil {
 		return acl, false, err
@@ -53,33 +69,49 @@ func metadata(h win.Handle, m *Properties) (acl [32]byte, extra bool, err error)
 	if info.FileAttributes&win.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
 		return acl, false, ErrMoved
 	}
+	read := workload.Time(ctx, "acl_read_ns")
 	sd, err := win.GetSecurityInfo(h, win.SE_FILE_OBJECT, win.OWNER_SECURITY_INFORMATION|win.GROUP_SECURITY_INFORMATION|win.DACL_SECURITY_INFORMATION)
 	if err != nil {
 		return acl, false, err
 	}
-	text := sd.String()
-	if text == "" {
-		return acl, false, win.ERROR_INVALID_SECURITY_DESCR
-	}
-	acl = sha256.Sum256([]byte(text))
-	owner, rest, ok := strings.Cut(text, "G:")
-	group, dacl, found := strings.Cut(rest, "D:")
-	if !ok || !found {
-		return acl, false, win.ERROR_INVALID_SECURITY_DESCR
-	}
-	m.Owner = sha256.Sum256([]byte(owner))
-	m.Group = sha256.Sum256([]byte(group))
-	m.Access = sha256.Sum256([]byte(dacl))
-	// DACL 보호/자동 상속 표시 및 상속된 ACE만 따로 비교한다.
-	parts := strings.Split(dacl, "(")
-	inherited := parts[0]
-	for _, ace := range parts[1:] {
-		fields := strings.SplitN(ace, ";", 3)
-		if len(fields) == 3 && strings.Contains(fields[1], "ID") {
-			inherited += "(" + ace
+	key := string(unsafe.Slice((*byte)(unsafe.Pointer(sd)), sd.Length()))
+	read()
+	if key != "" && r.key == key {
+		v := r.previous
+		acl, m.Owner, m.Group, m.Access, m.Inherited = v.ACL, v.Owner, v.Group, v.Access, v.Inherited
+		if record := workload.Get(ctx).Measure; record != nil {
+			record("acl_reuse", 1)
 		}
+	} else {
+		convert := workload.Time(ctx, "acl_parse_ns")
+		text := sd.String()
+		if text == "" {
+			return acl, false, win.ERROR_INVALID_SECURITY_DESCR
+		}
+		acl = sha256.Sum256([]byte(text))
+		owner, rest, ok := strings.Cut(text, "G:")
+		group, dacl, found := strings.Cut(rest, "D:")
+		if !ok || !found {
+			return acl, false, win.ERROR_INVALID_SECURITY_DESCR
+		}
+		m.Owner = sha256.Sum256([]byte(owner))
+		m.Group = sha256.Sum256([]byte(group))
+		m.Access = sha256.Sum256([]byte(dacl))
+		// DACL 보호/자동 상속 표시 및 상속된 ACE만 따로 비교한다.
+		parts := strings.Split(dacl, "(")
+		inherited := parts[0]
+		for _, ace := range parts[1:] {
+			fields := strings.SplitN(ace, ";", 3)
+			if len(fields) == 3 && strings.Contains(fields[1], "ID") {
+				inherited += "(" + ace
+			}
+		}
+		m.Inherited = sha256.Sum256([]byte(inherited))
+		r.key = key
+		r.previous = *m
+		r.previous.ACL = acl
+		convert()
 	}
-	m.Inherited = sha256.Sum256([]byte(inherited))
 	m.Modified = info.LastWriteTime.Nanoseconds()
 	m.ReadOnly = info.FileAttributes&win.FILE_ATTRIBUTE_READONLY != 0
 	m.Created = info.CreationTime.Nanoseconds()
@@ -94,6 +126,7 @@ func metadata(h win.Handle, m *Properties) (acl [32]byte, extra bool, err error)
 		Size, Allocation int64
 		Name             [52]uint16
 	}
+	defer workload.Time(ctx, "streams_ns")()
 	e := win.GetFileInformationByHandleEx(h, win.FileStreamInfo, (*byte)(unsafe.Pointer(&b)), uint32(unsafe.Sizeof(b)))
 	switch {
 	case errors.Is(e, win.ERROR_HANDLE_EOF) && info.FileAttributes&win.FILE_ATTRIBUTE_DIRECTORY != 0:

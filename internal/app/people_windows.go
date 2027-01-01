@@ -1,11 +1,13 @@
 package app
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/workload"
 	"io/fs"
 	"os"
 	"path"
@@ -178,9 +180,11 @@ func hideDenied(t *manifest.Table, n *manifest.Notes, from string, r *windows.Re
 // 붙잡은 순간에 쓰던 파일은 끝부분이 아직 디스크에 내려가지 않아 0으로 담길 수 있다(시험에서 64KB가 그랬다). 사본끼리 견주면 똑같이 0이라 같다고 나온다.
 // 그래서 "정말로 쓰인 데"가 크기보다 짧은 파일은 원본(root)에도 물어, 원본은 더 쓰여 있으면 "도중에 바뀜"으로 적는다. 원본도 같으면 자리만 잡아 둔 파일이다.
 func trueSizes(t *manifest.Table, from, root string) {
+	_ = verifySizes(context.Background(), t, from, root)
+}
+func verifySizes(ctx context.Context, t *manifest.Table, from, root string) error {
 	frozen := from != root
-	t.Head.Bytes = 0
-	for i := range t.Entries {
+	err := workload.Parallel(ctx, len(t.Entries), func(_, i int) {
 		e := &t.Entries[i]
 		if e.Type == "f" && e.Why == "" {
 			rel := `\` + filepath.FromSlash(manifest.Name(*e))
@@ -189,7 +193,7 @@ func trueSizes(t *manifest.Table, from, root string) {
 			if frozen {
 				size, done, err = windows.Written(from + rel)
 			} else {
-				size, err = windows.LiveSize(from + rel)
+				size, err = windows.LiveSize(ctx, from+rel, e.Chg)
 			}
 			ok := err == nil && (frozen || size == e.Size)
 			if ok && frozen && done < 0 { // 어디까지 쓰였는지 모르면 견줄 수 없다
@@ -204,8 +208,15 @@ func trueSizes(t *manifest.Table, from, root string) {
 				e.Hash, e.Why = "", manifest.WhyChanging
 			}
 		}
+	})
+	if err != nil {
+		return err
+	}
+	t.Head.Bytes = 0
+	for _, e := range t.Entries {
 		t.Head.Bytes += e.Size
 	}
+	return nil
 }
 
 // rulesStay 는 규칙에 적은 이름이 부탁한 사람도 열어 볼 수 있는 자리의 것인지다. 규칙을 저장할 때 공통의 코드가 한글 이름의 모양을 맞추려고

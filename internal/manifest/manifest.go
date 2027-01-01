@@ -193,11 +193,13 @@ var smallBuffers = sync.Pool{New: func() any { b := make([]byte, 8192); return &
 var bigBuffers = sync.Pool{New: func() any { b := make([]byte, 1<<20); return &b }}
 
 func hashFile(ctx context.Context, p string) (string, error) {
+	opened := workload.Time(ctx, "hash_open_ns")
 	f, err := openPlain(p)
+	opened()
 	if err != nil {
 		return "", err
 	}
-	defer f.Close()
+	defer func() { defer workload.Time(ctx, "hash_close_ns")(); f.Close() }()
 	st, err := f.Stat()
 	if err != nil || !st.Mode().IsRegular() {
 		return "", errors.New("보통 파일이 아닙니다")
@@ -274,7 +276,7 @@ func Build(ctx context.Context, root string, head core.ManifestHead, o Options) 
 	var todo, peek []int
 	same := map[int]bool{}  // 늘 바뀌는 파일인데 크기와 시각이 지난번과 같은 것
 	was := map[int]string{} // 크기와 시각이 그대로인데 다시 읽는 파일의 지난 해시
-	err = walk(root, head.Scope, o.LiveDBs, func(rel, abs string, i fs.FileInfo, err error) {
+	err = scan(ctx, root, head.Scope, o.LiveDBs, func(rel, abs string, i fs.FileInfo, err error, chg int64) {
 		if err != nil {
 			if n := len(t.Entries); n > 0 && t.Entries[n-1].Type == "d" && Name(t.Entries[n-1]) == rel { // 폴더는 보이는데 안을 읽지 못한다. 한 번만 센다
 				t.Entries[n-1].Why = WhyUnreadable
@@ -289,7 +291,7 @@ func Build(ctx context.Context, root string, head core.ManifestHead, o Options) 
 		}
 		e := entryOf(rel, i)
 		if e.Type != "d" {
-			e.Chg = ctime(i)
+			e.Chg = chg
 		}
 		old, had := prev[rel]
 		delete(prev, rel)
@@ -430,7 +432,7 @@ func (t *Table) Settle(ctx context.Context, root string, live []string) error {
 		at[Name(e)] = i
 	}
 	seen := make([]bool, len(t.Entries))
-	err := walk(root, t.Head.Scope, live, func(rel, _ string, i fs.FileInfo, err error) {
+	err := scan(ctx, root, t.Head.Scope, live, func(rel, _ string, i fs.FileInfo, err error, chg int64) {
 		k, ok := at[rel]
 		if ok {
 			seen[k] = true
@@ -440,7 +442,7 @@ func (t *Table) Settle(ctx context.Context, root string, live []string) error {
 		}
 		e := entryOf(rel, i)
 		if e.Type != "d" {
-			e.Chg = ctime(i)
+			e.Chg = chg
 		}
 		if !ok { // 백업하는 사이에 생겼다. 사본에 들었는지 알 수 없다
 			if Match(t.Head.Scope.Volatile, rel) { // 늘 바뀌는 자리로 정해 둔 곳이다. 되살린 쪽에 있어도 세지 않는다

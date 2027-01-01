@@ -37,7 +37,8 @@ type Engine struct {
 	SHA256  string // 비우면 third_party에 정해 둔 값
 }
 
-func (e Engine) Info(context.Context) (engine.Info, error) {
+func (e Engine) Info(ctx context.Context) (engine.Info, error) {
+	defer workload.Time(ctx, "engine_check_ns")()
 	pin := third_party.PinnedEngine()
 	want := e.SHA256
 	if want == "" {
@@ -452,6 +453,7 @@ func lastJSON(b []byte) []byte {
 }
 
 func (x *session) List(ctx context.Context) ([]engine.Snapshot, error) {
+	defer workload.Time(ctx, "repository_list_ns")()
 	out, err := x.run(ctx, "snapshot", "list", "--all", "--json", "--show-identical", "--max-results=0")
 	if err != nil {
 		return nil, err

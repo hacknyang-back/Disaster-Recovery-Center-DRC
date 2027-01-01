@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/workload"
 	"os"
 	"path/filepath"
 	"slices"
@@ -81,27 +82,40 @@ func (c *coverage) rules(root string, rules []string, may *windows.Reader) {
 
 // 메타데이터가 그대로면 해시와 엔진이 모두 이전 내용을 쓸 수 있다.
 // 붙잡지 못한 디스크에서는 지금도 열 수 있는지 확인한다.
-func (c *coverage) access(root string, t *manifest.Table, hidden []string, live bool) {
+func (c *coverage) access(ctx context.Context, root string, t *manifest.Table, hidden []string, live bool) error {
 	denied := make(map[string]bool, len(hidden))
 	for _, n := range hidden {
 		denied[n] = true
 		samplePath(&c.Denied, n)
 	}
-	for i := range t.Entries {
+	failures := make([]error, len(t.Entries))
+	if err := workload.Parallel(ctx, len(t.Entries), func(_, i int) {
 		e := &t.Entries[i]
 		n := manifest.Name(*e)
 		if denied[n] || e.Type != "f" || e.Why != manifest.WhyUnreadable && (!live || e.Why != "") {
-			continue
+			return
 		}
 		p, err := win.UTF16PtrFromString(filepath.Join(root, filepath.FromSlash(n)))
 		if err != nil {
-			continue
+			return
 		}
+		opened := workload.Time(ctx, "access_open_ns")
 		h, err := win.CreateFile(p, win.FILE_READ_DATA, win.FILE_SHARE_READ|win.FILE_SHARE_WRITE|win.FILE_SHARE_DELETE, nil, win.OPEN_EXISTING, win.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+		opened()
 		if err == nil {
+			defer workload.Time(ctx, "access_close_ns")()
 			win.CloseHandle(h)
+		}
+		failures[i] = err
+	}); err != nil {
+		return err
+	}
+	for i, err := range failures {
+		if err == nil {
 			continue
 		}
+		e := &t.Entries[i]
+		n := manifest.Name(*e)
 		switch {
 		case errors.Is(err, win.ERROR_SHARING_VIOLATION), errors.Is(err, win.ERROR_LOCK_VIOLATION):
 			samplePath(&c.Locked, n)
@@ -113,6 +127,7 @@ func (c *coverage) access(root string, t *manifest.Table, hidden []string, live 
 		}
 		e.Hash, e.Why, e.Vol = "", manifest.WhyUnreadable, false
 	}
+	return nil
 }
 
 // 설정한 제외 규칙 밖에서 엔진이 말없이 거른 파일이 있으면 성공으로 세지 않는다.
@@ -281,7 +296,7 @@ type recordedCoverage struct {
 	Attributes attributes `json:"attributes"`
 }
 
-func inspectAttributes(ctx context.Context, root string, t *manifest.Table) attributes {
+func inspectAttributes(ctx context.Context, root string, t *manifest.Table, progress ...engine.Progress) attributes {
 	var a attributes
 	dir, err := os.OpenRoot(root)
 	if err != nil {
@@ -291,50 +306,72 @@ func inspectAttributes(ctx context.Context, root string, t *manifest.Table) attr
 	modified, readOnly := sha256.New(), sha256.New()
 	h := sha256.New()
 	owner, group, dacl, inherit, hidden := sha256.New(), sha256.New(), sha256.New(), sha256.New(), sha256.New()
-	for _, e := range t.Entries {
-		name := manifest.Name(e)
-		if ctx.Err() != nil || e.Why != "" || e.Vol || (e.Type != "f" && e.Type != "d") || !filepath.IsLocal(filepath.FromSlash(name)) {
+	// 결과를 기록표 순서대로 합쳐 병렬 실행에도 같은 비교값을 남긴다.
+	var readers [4]windows.Inspector
+	type observation struct {
+		m  windows.Properties
+		ok bool
+	}
+	var block [256]observation
+	for start := 0; start < len(t.Entries); start += len(block) {
+		entries := t.Entries[start:min(start+len(block), len(t.Entries))]
+		if err := workload.Parallel(ctx, len(entries), func(w, i int) {
+			e := entries[i]
+			name := filepath.FromSlash(manifest.Name(e))
+			block[i].ok = false
+			if e.Why != "" || e.Vol || (e.Type != "f" && e.Type != "d") || !filepath.IsLocal(name) {
+				return
+			}
+			m, err := readers[w].Read(ctx, dir, name)
+			block[i] = observation{m, err == nil}
+		}); err != nil {
 			return attributes{}
 		}
-		m, err := windows.Inspect(dir, filepath.FromSlash(name))
-		if err != nil {
-			return attributes{}
+		if len(progress) > 0 && progress[0] != nil {
+			progress[0](int64(start+len(entries)), int64(len(t.Entries)))
 		}
-		h.Write([]byte(name))
-		h.Write([]byte{0})
-		h.Write(m.ACL[:])
-		owner.Write(m.Owner[:])
-		group.Write(m.Group[:])
-		dacl.Write(m.Access[:])
-		inherit.Write(m.Inherited[:])
-		modified.Write(binary.LittleEndian.AppendUint64(nil, uint64(m.Modified)))
-		if m.ReadOnly {
-			readOnly.Write([]byte{1})
-		} else {
-			readOnly.Write([]byte{0})
-		}
-		if m.Hidden {
-			hidden.Write([]byte{1})
-		} else {
-			hidden.Write([]byte{0})
-		}
-		if e.Type == "f" {
-			a.times = binary.LittleEndian.AppendUint64(a.times, uint64(m.Created))
-		}
-		if m.Hard {
-			a.Hard++
-		}
-		if m.Sparse {
-			a.Sparse++
-		}
-		if m.Encrypted {
-			a.Encrypted++
-		}
-		if m.Zone {
-			a.Zones++
-		}
-		if m.Extra {
-			a.Streams++
+		for i, e := range entries {
+			if !block[i].ok {
+				return attributes{}
+			}
+			m := block[i].m
+			name := manifest.Name(e)
+			h.Write([]byte(name))
+			h.Write([]byte{0})
+			h.Write(m.ACL[:])
+			owner.Write(m.Owner[:])
+			group.Write(m.Group[:])
+			dacl.Write(m.Access[:])
+			inherit.Write(m.Inherited[:])
+			modified.Write(binary.LittleEndian.AppendUint64(nil, uint64(m.Modified)))
+			if m.ReadOnly {
+				readOnly.Write([]byte{1})
+			} else {
+				readOnly.Write([]byte{0})
+			}
+			if m.Hidden {
+				hidden.Write([]byte{1})
+			} else {
+				hidden.Write([]byte{0})
+			}
+			if e.Type == "f" {
+				a.times = binary.LittleEndian.AppendUint64(a.times, uint64(m.Created))
+			}
+			if m.Hard {
+				a.Hard++
+			}
+			if m.Sparse {
+				a.Sparse++
+			}
+			if m.Encrypted {
+				a.Encrypted++
+			}
+			if m.Zone {
+				a.Zones++
+			}
+			if m.Extra {
+				a.Streams++
+			}
 		}
 	}
 	a.Digest = hex.EncodeToString(h.Sum(nil))

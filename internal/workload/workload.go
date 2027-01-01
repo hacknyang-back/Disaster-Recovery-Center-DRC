@@ -10,8 +10,9 @@ import (
 type key struct{}
 type Record func(name string, value int64)
 type Settings struct {
-	Gentle  bool
-	Measure Record
+	Gentle       bool
+	ProbeWorkers int // 계측할 때만 동시 작업 수를 기본 한도보다 낮춘다
+	Measure      Record
 }
 
 func With(ctx context.Context, s Settings) context.Context { return context.WithValue(ctx, key{}, s) }
