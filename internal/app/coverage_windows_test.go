@@ -81,7 +81,20 @@ func TestWindowsCoverage(t *testing.T) {
 	}
 	must(t, o.web("GET", "/api/state", nil, &state))
 	f := state.Protection[first.Item]
-	if f.Good == "" || f.Snapshot != r.Snapshot || !slices.Equal(f.NewFolders.Sample, []string{"추가"}) || f.Excluded.Count != 2 || !slices.Contains(f.Locked.Sample, "잠김") || !slices.Contains(f.Denied.Sample, "권한") || f.Deleted != 10 {
+	// TestOfficeByAnswerKey와 같은 두 환경을 엄격히 구분한다.
+	// 관리자 NTFS 시험에서는 VSS가 잠긴 파일을 실제로 복원해야 한다.
+	frozen := win.GetCurrentProcessToken().IsElevated()
+	if os.Getenv("DRC_TEST_ADMIN") == "1" && !frozen {
+		t.Fatal("관리자 시험 환경 아님")
+	}
+	wantLocked := []string{"잠김"}
+	if frozen {
+		wantLocked = nil
+	}
+	if f.Locked.Count != len(wantLocked) || !slices.Equal(f.Locked.Sample, wantLocked) {
+		t.Fatal("VSS와 잠금 안내 불일치", f.Locked)
+	}
+	if f.Good == "" || f.Snapshot != r.Snapshot || !slices.Equal(f.NewFolders.Sample, []string{"추가"}) || f.Excluded.Count != 2 || !slices.Contains(f.Denied.Sample, "권한") || f.Deleted != 10 {
 		t.Fatalf("화면에 올린 기록 %+v", f)
 	}
 	j := o.job("/api/restore", map[string]string{"item": r.Item, "store": r.Store, "snapshot": r.Snapshot, "parent": t.TempDir()})
@@ -89,7 +102,13 @@ func TestWindowsCoverage(t *testing.T) {
 	if restored.Path == "" || restored.OK {
 		t.Fatal("빠진 사본의 판정", j.Error)
 	}
-	for _, name := range []string{"잠김", "제외", "권한"} {
+	if frozen {
+		got, e := os.ReadFile(filepath.Join(restored.Path, "잠김"))
+		if e != nil || string(got) != "b" {
+			t.Fatal("VSS로 담은 잠긴 파일 복원 불일치")
+		}
+	}
+	for _, name := range append(wantLocked, "제외", "권한") {
 		if _, err := os.Stat(filepath.Join(restored.Path, name)); !os.IsNotExist(err) {
 			t.Fatal("담지 않은 이름이 나타났다", name)
 		}
