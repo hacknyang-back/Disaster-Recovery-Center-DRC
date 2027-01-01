@@ -67,10 +67,16 @@ func elsewhere(zipFile, from string) {
 		into := `C:\되살린자료`
 		x := exec.Command(exe[0], "rescue", "--into", into)
 		x.Stdin = strings.NewReader(`U:\노아` + "\n" + pw[0] + "\n" + pw[1] + "\n")
-		b, err := x.CombinedOutput()
-		fmt.Printf("  %s\n", strings.ReplaceAll(string(b), "\n", "\n  "))
+		// 이 정답지는 일부러 빠진 7개를 포함한다. 임의의 실패도, 전체 성공도 거절한다.
+		// 명령 출력에는 시험 종이 내용이 들어갈 수 있어 진단 문구만 검사한다.
+		result, err := x.CombinedOutput()
+		text := string(result)
+		partial := err != nil && x.ProcessState != nil && x.ProcessState.ExitCode() == 1 &&
+			strings.Contains(text, "[확인 필요] 사무실 문서") && strings.Contains(text, "개는 비교하지 못했습니다") &&
+			strings.Contains(text, "개는 백업할 때의 기록과 같다고 말할 수 없습니다") && !strings.Contains(text, "되살리지 못했습니다")
+		check(partial, "누락된 합성 자료를 전체 성공으로 표시하지 않고 비교 제한을 알린다")
 		got, _ := filepath.Glob(filepath.Join(into, "사무실 문서*"))
-		if check(len(got) == 1, "종이의 값만으로 되살아난다", err, got) {
+		if check(len(got) == 1, "종이의 값만으로 새 폴더 하나에 되살아난다") {
 			g := key.Mark(got[0])
 			fmt.Println("  채점:", g)
 			check(g.Perfect(), "다른 PC에서 되살린 것이 정답지와 모두 같다", g)
@@ -78,9 +84,10 @@ func elsewhere(zipFile, from string) {
 	})
 
 	part("노아 없이 종이의 명령만으로", func() {
-		_, cmds, ok := strings.Cut(words, "# 엔진을 받아")
-		cmds, _, ok2 := strings.Cut(cmds, "Remove-Item \"$HOME\\noah\\c*\"")
-		if !ok || !ok2 {
+		_, rest, ok := strings.Cut(string(page), "<pre># 엔진을 받아")
+		cmds, _, ok2 := strings.Cut(rest, "</pre>")
+		cmds = html.UnescapeString(cmds)
+		if !ok || !ok2 || !strings.Contains(cmds, "--no-overwrite-symlinks") || !strings.Contains(cmds, "--no-use-credential-manager") {
 			need(fmt.Errorf("종이에 명령이 없다"))
 		}
 		plain := ""
@@ -88,22 +95,29 @@ func elsewhere(zipFile, from string) {
 			f := strings.Fields(l)
 			plain += strings.Join(f[:4], "")
 		}
-		pick := `((& $k --config-file "$HOME\noah\c" snapshot list --all --json | ConvertFrom-Json) | Where-Object { $_.stats.fileCount -gt 50 } | Sort-Object startTime | Select-Object -Last 1).rootEntry.obj`
-		if !strings.Contains(cmds, "no-overwrite-symlinks 번호") {
-			need(fmt.Errorf("종이의 명령이 바뀌었다"))
-		}
-		cmds = strings.Replace(cmds, "no-overwrite-symlinks 번호", "no-overwrite-symlinks $id", 1)
-		cmds = strings.Replace(cmds, "# 사본 목록", "$id = "+pick+"\n\"고른 번호: $id\"\n# 사본 목록", 1)
-		script := filepath.Join(os.TempDir(), "paper.ps1") // 사람이 읽고 치는 것을 대신한다: 암호를 묻는 말에 종이의 글자로 답한다
-		need(os.WriteFile(script, []byte("\ufefffunction Read-Host { param([Parameter(Position=0)]$p, [switch]$AsSecureString) ConvertTo-SecureString $env:PAPER -AsPlainText -Force }\n# 엔진을 받아"+cmds+"\n"), 0o600))
+		dir, err := os.MkdirTemp("", "paper-")
+		need(err)
+		defer os.RemoveAll(dir)
+		script := filepath.Join(dir, "paper.ps1")
+		const reply = `[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+function Read-Host {
+ param([Parameter(Position=0)]$p,[switch]$AsSecureString)
+ if($AsSecureString){return ConvertTo-SecureString ([Console]::In.ReadLine()) -AsPlainText -Force}
+ return ($folders | Where-Object { $_.stats.fileCount -gt 50 } | Sort-Object startTime | Select-Object -Last 1).id
+}
+# 엔진을 받아`
+		need(os.WriteFile(script, []byte("\ufeff"+reply+cmds+"\n"), 0600))
 		x := powershell("-ExecutionPolicy", "Bypass", "-File", script)
-		x.Env = append(x.Env, "PAPER="+plain)
+		x.Stdin = strings.NewReader(plain + "\n")
 		b, err := x.CombinedOutput()
 		said := string(b)
-		fmt.Printf("  %.3000s\n", strings.ReplaceAll(said, "\n", "\n  "))
-		check(strings.Contains(said, "성공"), "종이의 체크섬으로 엔진을 확인했다", err)
+		check(err == nil && strings.Contains(said, "성공"), "종이의 체크섬으로 엔진을 확인했다", err)
 		home, _ := os.UserHomeDir()
-		g := key.Mark(filepath.Join(home, "noah", "restored"))
+		match := regexp.MustCompile(`(?m)^성공\. 작업 폴더는 (.+?)[\r]?$`).FindStringSubmatch(said)
+		if len(match) != 2 || filepath.Dir(match[1]) != home || !regexp.MustCompile(`^noah-[0-9a-f]{32}$`).MatchString(filepath.Base(match[1])) {
+			need(fmt.Errorf("전용 작업 폴더를 찾지 못했습니다"))
+		}
+		g := key.Mark(filepath.Join(match[1], "restored"))
 		fmt.Println("  채점:", g)
 		check(g.Perfect(), "노아 없이 되살린 것도 정답지와 모두 같다", g)
 	})
