@@ -65,7 +65,7 @@ if ((Get-FileHash kopia.zip -Algorithm SHA256).Hash -eq '{{.P.Engine.Archive}}')
 $s = Read-Host '자료 암호 32글자' -AsSecureString
 $env:KOPIA_PASSWORD = (New-Object Net.NetworkCredential '', $s).Password
 {{if eq .P.Store.Kind "folder"}}& $k --config-file "$HOME\noah\c" repository connect filesystem --readonly --no-persist-credentials --path {{.P.Store.Path | ps}}
-{{else}}$env:AWS_ACCESS_KEY_ID = Read-Host '열쇠 이름'; $v = Read-Host '열쇠 비밀값' -AsSecureString; $env:AWS_SECRET_ACCESS_KEY = (New-Object Net.NetworkCredential '', $v).Password
+{{else}}$k = Read-Host '열쇠 이름' -AsSecureString; $env:AWS_ACCESS_KEY_ID = (New-Object Net.NetworkCredential '', $k).Password; $v = Read-Host '열쇠 비밀값' -AsSecureString; $env:AWS_SECRET_ACCESS_KEY = (New-Object Net.NetworkCredential '', $v).Password
 & $k --config-file "$HOME\noah\c" repository connect s3 --readonly --no-persist-credentials --endpoint {{.P.Store.Endpoint | ps}} --bucket {{.P.Store.Bucket | ps}} --prefix {{.P.Store.Prefix | ps}}{{if .P.Store.Region}} --region {{.P.Store.Region | ps}}{{end}}{{if .P.Store.Insecure}} --disable-tls{{end}}
 {{end}}
 # 사본 목록을 보고 되살릴 것의 번호(k로 시작)를 새 폴더에 풉니다. 위의 "들어 있는 것" 번호로 찾습니다

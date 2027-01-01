@@ -25,15 +25,17 @@ import (
 )
 
 type Options struct {
-	Paper  paper.Paper
-	Engine engine.Engine
-	Into   string            // 없는 폴더이거나 빈 폴더
-	Item   string            // 비우면 모두
-	Before time.Time         // 이 시각까지의 사본만. 공격을 받았으면 그 전으로
-	At     time.Time         // DB를 이 시각까지 되돌린다
-	Host   drill.Host        // DB를 켜 볼 칸. 비우면 DB는 받지 않는다
-	Bins   map[string]string // DB 종류마다의 프로그램 폴더와, 백업 도구(xtrabackup)의 폴더. 없으면 찾는다
-	Say    func(line string) // 지금 하는 일
+	Snapshot string // 지정하면 그 폴더 사본만 열고 다른 시점으로 넘어가지 않는다
+	Free     func(string) (int64, error)
+	Paper    paper.Paper
+	Engine   engine.Engine
+	Into     string            // 없는 폴더이거나 빈 폴더
+	Item     string            // 비우면 모두
+	Before   time.Time         // 이 시각까지의 사본만. 공격을 받았으면 그 전으로
+	At       time.Time         // DB를 이 시각까지 되돌린다
+	Host     drill.Host        // DB를 켜 볼 칸. 비우면 DB는 받지 않는다
+	Bins     map[string]string // DB 종류마다의 프로그램 폴더와, 백업 도구(xtrabackup)의 폴더. 없으면 찾는다
+	Say      func(line string) // 지금 하는 일
 }
 
 type Result struct {
@@ -117,12 +119,49 @@ func (r Result) newer(than Result) bool {
 }
 
 // Run 은 항목을 순위대로 하나씩 되살리고 견준다. 하나가 안 돼도 나머지를 계속한다.
-func Run(ctx context.Context, o Options) (out []Result, err error) {
+func validate(o Options) error {
 	// 복구 정보가 없으면 새 폴더도 만들지 않고, 빈 경로로 저장소를 찾지 않는다.
 	p0 := o.Paper
 	if p0.Password == "" || p0.Store.Bucket == "" && p0.Store.Path == "" ||
 		(p0.Store.Kind == "s3" || p0.Store.Bucket != "") && (p0.Store.Bucket == "" || p0.Store.Endpoint == "" || p0.AccessKey == "" || p0.SecretKey == "") {
-		return nil, errors.New("복구 종이의 저장소 주소와 자료 암호를 확인하세요. 다른 장소 사본은 읽기 열쇠도 필요합니다")
+		return errors.New("복구 종이의 저장소 주소와 자료 암호를 확인하세요. 다른 장소 사본은 읽기 열쇠도 필요합니다")
+	}
+	return nil
+}
+
+// Catalog는 지금 열리는 폴더 사본 중 기록표가 연결된 후보만 보여준다.
+// 목록 조회는 내용 검증도, 과거 저장소의 조사도 아니다.
+func Catalog(ctx context.Context, o Options) ([]engine.Snapshot, error) {
+	if err := validate(o); err != nil {
+		return nil, err
+	}
+	p := &search{o: o}
+	defer p.close()
+	_, all, err := p.open(ctx, time.Time{})
+	if err != nil {
+		return nil, err
+	}
+	truth := drill.Truths(all)
+	var result []engine.Snapshot
+	for _, s := range all {
+		id := s.Tags["item"]
+		if s.Tags["kind"] == "folder" && core.ValidID(id) && (o.Item == "" || id == o.Item) && truth[s.ID] != "" {
+			result = append(result, s)
+		}
+	}
+	slices.SortFunc(result, func(a, b engine.Snapshot) int { return b.Start.Compare(a.Start) })
+	if len(result) == 0 {
+		return nil, errors.New("기록표가 연결된 폴더 사본이 없습니다")
+	}
+	return result, nil
+}
+
+func Run(ctx context.Context, o Options) (out []Result, err error) {
+	if err := validate(o); err != nil {
+		return nil, err
+	}
+	if o.Snapshot != "" && (!o.Before.IsZero() || !o.At.IsZero()) {
+		return nil, errors.New("사본 번호와 시각 중 하나만 고르세요")
 	}
 	if o.Say == nil {
 		o.Say = func(string) {}
@@ -135,6 +174,15 @@ func Run(ctx context.Context, o Options) (out []Result, err error) {
 	p, err := newSearch(ctx, o)
 	if err != nil {
 		return nil, err
+	}
+	if o.Snapshot != "" {
+		defer p.close()
+		x, all, err := p.open(ctx, time.Time{})
+		if err != nil {
+			return nil, err
+		}
+		out, _, err = pass(ctx, x, all, 1, o, into, func(string) bool { return true }, nil)
+		return out, err
 	}
 	return run(ctx, o, p, into)
 }
@@ -490,6 +538,9 @@ func pass(ctx context.Context, x engine.Session, all []engine.Snapshot, n int, o
 	var folders []engine.Snapshot
 	for _, s := range all {
 		id := s.Tags["item"]
+		if o.Snapshot != "" && (s.ID != o.Snapshot || s.Tags["kind"] != "folder" || truth[s.ID] == "") {
+			continue
+		}
 		if !core.ValidID(id) || !need(id) || s.Tags["kind"] != "folder" && s.Tags["kind"] != "base" || s.Tags["kind"] == "base" && !o.At.IsZero() && !s.DBAt().Before(o.At) || o.Item != "" && o.Item != id || !o.Before.IsZero() && s.Start.After(o.Before) {
 			continue
 		}
@@ -518,6 +569,23 @@ func pass(ctx context.Context, x engine.Session, all []engine.Snapshot, n int, o
 	if len(last) == 0 {
 		return nil, nil, errors.New("되살릴 사본이 없습니다")
 	}
+	if o.Free != nil {
+		var need int64 = 64 << 20
+		for _, s := range last {
+			if s.Bytes < 0 || s.Bytes > 1<<63-1-need {
+				return nil, nil, errors.New("복원 크기를 계산할 수 없습니다")
+			}
+			need += s.Bytes
+		}
+		free, err := o.Free(into.Path())
+		if err != nil {
+			return nil, nil, err
+		}
+		o.Say(fmt.Sprintf("자료와 여유분에 필요한 공간 %d바이트 · 남은 공간 %d바이트", need, free))
+		if free < need {
+			return nil, nil, errors.New("복원 공간이 부족합니다. 여유 있는 곳에 새 폴더를 선택하세요")
+		}
+	}
 	notes := filepath.Join(into.Path(), "노아-기록"+nth(n))
 	if err := os.Mkdir(notes, 0o700); err != nil {
 		return nil, nil, err
@@ -542,10 +610,17 @@ func pass(ctx context.Context, x engine.Session, all []engine.Snapshot, n int, o
 			return nil, nil, ctx.Err()
 		}
 		if err != nil {
+			if o.Snapshot != "" {
+				return nil, nil, errors.New("선택한 사본의 기록표를 읽을 수 없습니다")
+			}
 			lost[id] = err
 			continue
 		}
-		if t, err := readTarget(filepath.Join(d.Path(), drill.TargetName)); err == nil {
+		t, targetErr := readTarget(filepath.Join(d.Path(), drill.TargetName))
+		if o.Snapshot != "" && o.Paper.Target != "" && (targetErr != nil || t.ID != o.Paper.Target) {
+			return nil, nil, errors.New("복구 종이와 사본의 대상이 일치하는지 확인할 수 없습니다")
+		}
+		if targetErr == nil {
 			for _, it := range t.Items {
 				if it.ID == id {
 					info[id] = it

@@ -199,7 +199,7 @@ func rescueHere(ctx context.Context, args []string) error {
 	at, err := filepath.Abs(into)
 	fresh := false
 	var me string
-	if into != "" && err == nil {
+	if _, listing := value("list"); !listing && into != "" && err == nil {
 		u, err := win.GetCurrentProcessToken().GetTokenUser()
 		if err != nil {
 			return err
@@ -244,7 +244,7 @@ func askPaper() error {
 			what   string
 			to     *string
 			secret bool
-		}{{"버킷", &p.Store.Bucket, false}, {"앞에 붙는 이름(없으면 그냥 엔터)", &p.Store.Prefix, false}, {"지역(없으면 그냥 엔터)", &p.Store.Region, false}, {"열쇠 이름", &p.AccessKey, false}, {"열쇠 비밀값", &p.SecretKey, true}} {
+		}{{"버킷", &p.Store.Bucket, false}, {"앞에 붙는 이름(없으면 그냥 엔터)", &p.Store.Prefix, false}, {"지역(없으면 그냥 엔터)", &p.Store.Region, false}, {"열쇠 이름", &p.AccessKey, true}, {"열쇠 비밀값", &p.SecretKey, true}} {
 			v, err := ask(in, q.what, q.secret)
 			if err != nil {
 				return err
