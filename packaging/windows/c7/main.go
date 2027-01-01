@@ -1,5 +1,5 @@
 // C7 시험을 받는 쪽이다. 격리 호스트의 이미 준비된 시험 통로만 사용한다.
-// 결과에는 운영체제, 복원한 자료의 SHA-256과 크기만 담는다.
+// 결과에는 운영체제, 합성 자료의 목록과 SHA-256, 크기, 수정 시각과 읽기 전용 여부만 담는다.
 package main
 
 import (
@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/packaging/windows/c7/fixture"
 	"io"
 	"net"
 	"os"
@@ -52,7 +53,7 @@ func receive() bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
 	results, err := rescue.Run(ctx, rescue.Options{Paper: p, Engine: kopia.Engine{Path: bin, TempDir: tmp}, Into: filepath.Join(tmp, "restored")})
-	if err != nil || len(results) != 1 || !results[0].OK || results[0].Files.HashEqual != 1 {
+	if err != nil || len(results) != 1 || !results[0].OK || results[0].Files.HashEqual != results[0].Files.Total || results[0].Files.Total < 1 {
 		return false
 	}
 	file := filepath.Join(results[0].Path, "장부.bin")
@@ -64,8 +65,13 @@ func receive() bool {
 	if err != nil {
 		return false
 	}
+	tree, err := fixture.Tree(results[0].Path)
+	if err != nil {
+		return false
+	}
 	return json.NewEncoder(os.Stdout).Encode(struct {
 		OS, Hash string
 		Bytes    int
-	}{runtime.GOOS, fmt.Sprintf("%x", sha256.Sum256(b)), len(b)}) == nil
+		Tree     []fixture.Entry
+	}{runtime.GOOS, fmt.Sprintf("%x", sha256.Sum256(b)), len(b), tree}) == nil
 }

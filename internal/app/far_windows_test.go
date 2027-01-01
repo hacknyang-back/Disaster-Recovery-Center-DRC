@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -27,6 +28,11 @@ func TestWindowsRemote(t *testing.T) {
 	rand.Read(data)
 	const name = "장부.bin"
 	must(t, os.WriteFile(filepath.Join(src, name), data, 0600))
+	deep := filepath.Join(src, "English", "한글 & 기호", strings.Repeat("길", 104), strings.Repeat("a", 120))
+	must(t, os.MkdirAll(filepath.Join(deep, "empty"), 0700))
+	for _, n := range []int{0, 17, 8191, 131073} {
+		must(t, os.WriteFile(filepath.Join(deep, fmt.Sprintf("문서[%d].bin", n)), data[:n], 0600))
+	}
 	first := o.job("/api/setup", map[string]string{"folder": src, "store": dst})
 	run := as[core.Run](t, first.Result)
 	if first.Error != "" || run.Snapshot == "" {
@@ -98,8 +104,8 @@ func TestWindowsRemote(t *testing.T) {
 		}
 		verify(t, r.Path)
 	})
-	t.Run("C7_receiver_Windows", func(t *testing.T) { localReceiver(t, sheet, data) })
-	t.Run("C7_other_OS", func(t *testing.T) { crossRestore(t, sheet, data) })
+	t.Run("C7_receiver_Windows", func(t *testing.T) { localReceiver(t, sheet, data, src) })
+	t.Run("C7_other_OS", func(t *testing.T) { crossRestore(t, sheet, data, src) })
 	t.Run("RemoteDrill", func(t *testing.T) {
 		j := good(t, "/api/drill", map[string]string{"store": s.ID, "item": run.Item})
 		d := as[core.Drill](t, j.Result)

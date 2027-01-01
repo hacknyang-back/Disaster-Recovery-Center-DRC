@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/packaging/windows/c7/fixture"
 	"net"
 	"os"
 	"os/exec"
@@ -18,7 +19,7 @@ import (
 
 // 이미 연결해 둔 격리 시험 장치에만 맡긴다. 실행 인수에는 시험용 포트만 보낸다.
 // 복구 종이는 표준 입력 한 번으로만 보내고 이쪽의 정답은 건네지 않는다.
-func crossRestore(t *testing.T, p paper.Paper, data []byte) {
+func crossRestore(t *testing.T, p paper.Paper, data []byte, src string) {
 	t.Helper()
 	runner := os.Getenv("DRC_TEST_C7_RUNNER")
 	if runner == "" {
@@ -30,12 +31,12 @@ func crossRestore(t *testing.T, p paper.Paper, data []byte) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
-	checkReply(t, exec.CommandContext(ctx, runner, port), p, data, "linux")
+	checkReply(t, exec.CommandContext(ctx, runner, port), p, data, "linux", src)
 }
 
 // 수신기가 실제 복구 종이만 받아 새 작업 폴더에서 파일을 여는지 확인한다.
 // 이 결과가 다른 운영체제에서의 복원을 대신하지 않는다.
-func localReceiver(t *testing.T, p paper.Paper, data []byte) {
+func localReceiver(t *testing.T, p paper.Paper, data []byte, src string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
@@ -45,10 +46,10 @@ func localReceiver(t *testing.T, p paper.Paper, data []byte) {
 	}
 	cmd := exec.CommandContext(ctx, bin)
 	cmd.Env = append(os.Environ(), "DRC_TEST_C7_PORT=", "DRC_HOME="+t.TempDir())
-	checkReply(t, cmd, p, data, "windows")
+	checkReply(t, cmd, p, data, "windows", src)
 }
 
-func checkReply(t *testing.T, cmd *exec.Cmd, p paper.Paper, data []byte, wantOS string) {
+func checkReply(t *testing.T, cmd *exec.Cmd, p paper.Paper, data []byte, wantOS, src string) {
 	t.Helper()
 	cmd.Stdin = bytes.NewReader(p.JSON())
 	reply, err := cmd.Output()
@@ -58,8 +59,30 @@ func checkReply(t *testing.T, cmd *exec.Cmd, p paper.Paper, data []byte, wantOS 
 	var got struct {
 		OS, Hash string
 		Bytes    int
+		Tree     []fixture.Entry
 	}
 	if json.Unmarshal(reply, &got) != nil || got.OS != wantOS || got.Hash != fmt.Sprintf("%x", sha256.Sum256(data)) || got.Bytes != len(data) {
 		t.Fatal(wantOS, "복원한 내용이 다릅니다")
 	}
+	want, e := fixture.Tree(src)
+	must(t, e)
+	if len(got.Tree) != len(want) || len(want) < 10 {
+		t.Fatal("폴더 또는 파일 수")
+	}
+	times, perm := 0, 0
+	for i, w := range want {
+		v := got.Tree[i]
+		if v.Modified != w.Modified {
+			times++
+		}
+		if v.ReadOnly != w.ReadOnly {
+			perm++
+		}
+		v.Modified = w.Modified
+		v.ReadOnly = w.ReadOnly
+		if v != w {
+			t.Fatal("경로·크기·SHA-256 불일치")
+		}
+	}
+	t.Logf("entries=%d modifiedDiff=%d readOnlyDiff=%d", len(want), times, perm)
 }
