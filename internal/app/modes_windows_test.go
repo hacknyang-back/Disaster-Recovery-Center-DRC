@@ -97,7 +97,9 @@ func startProbe(t *testing.T) func() {
 	must(t, err)
 	c := exec.CommandContext(t.Context(), exe, "-test.run=^TestNoahSyntheticReader$")
 	c.Dir = t.TempDir()
-	c.Env = append(os.Environ(), "NOAH_SYNTHETIC_READER="+c.Dir)
+	// TestMain은 DRC_TEST_KOPIA가 있으면 상대 경로로 보조 프로그램을
+	// 빌드한다. 독립 읽기 작업에는 빌드와 원격 시험 설정을 전달하지 않는다.
+	c.Env = []string{"SystemRoot=" + os.Getenv("SystemRoot"), "TEMP=" + os.TempDir(), "TMP=" + os.TempDir(), "GOMAXPROCS=1", "NOAH_SYNTHETIC_READER=" + c.Dir}
 	input, err := c.StdinPipe()
 	must(t, err)
 	out, err := c.StdoutPipe()
