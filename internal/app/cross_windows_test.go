@@ -5,8 +5,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/packaging/windows/c7/fixture"
+	"golang.org/x/sys/windows"
 	"net"
 	"os"
 	"os/exec"
@@ -69,7 +71,7 @@ func checkReply(t *testing.T, cmd *exec.Cmd, p paper.Paper, data []byte, wantOS,
 	if len(got.Tree) != len(want) || len(want) < 10 {
 		t.Fatal("폴더 또는 파일 수")
 	}
-	times, perm := 0, 0
+	times, perm, modes, extra, unknown := 0, 0, 0, 0, 0
 	for i, w := range want {
 		v := got.Tree[i]
 		if v.Modified != w.Modified {
@@ -78,11 +80,50 @@ func checkReply(t *testing.T, cmd *exec.Cmd, p paper.Paper, data []byte, wantOS,
 		if v.ReadOnly != w.ReadOnly {
 			perm++
 		}
+		if v.Mode != w.Mode {
+			modes++
+		}
+		if w.Extra {
+			if !v.StreamsKnown {
+				unknown++
+			} else if !v.Extra {
+				extra++
+			}
+		}
+		if wantOS == "windows" && !v.StreamsKnown {
+			t.Fatal("수신기 스트림 확인 누락")
+		}
+		v.Mode, v.Extra, v.StreamsKnown = w.Mode, w.Extra, w.StreamsKnown
 		v.Modified = w.Modified
 		v.ReadOnly = w.ReadOnly
 		if v != w {
 			t.Fatal("경로·크기·SHA-256 불일치")
 		}
 	}
-	t.Logf("entries=%d modifiedDiff=%d readOnlyDiff=%d", len(want), times, perm)
+	t.Logf("entries=%d modifiedDiff=%d readOnlyDiff=%d permBitsDiff=%d streamsMissing=%d streamsUnknown=%d", len(want), times, perm, modes, extra, unknown)
+}
+
+func TestC7RejectJunction(t *testing.T) {
+	root := t.TempDir()
+	target := t.TempDir()
+	link := filepath.Join(root, "link")
+	junction(t, link, target)
+	for _, start := range []string{root, link} {
+		if _, err := fixture.Tree(start); err == nil {
+			t.Fatal("정션을 정상 자료로 확인")
+		}
+	}
+}
+func TestC7RejectSymlink(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(t.TempDir(), "fixture")
+	must(t, os.WriteFile(target, []byte("outside"), 0600))
+	if err := os.Symlink(target, filepath.Join(root, "link")); errors.Is(err, windows.ERROR_PRIVILEGE_NOT_HELD) {
+		t.Skip("NOT RUN: 합성 심볼릭 링크를 만들 권한 없음")
+	} else {
+		must(t, err)
+	}
+	if _, err := fixture.Tree(root); err == nil {
+		t.Fatal("링크가 정규 파일로 확인됨")
+	}
 }

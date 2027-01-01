@@ -13,15 +13,17 @@ import (
 )
 
 type Entry struct {
-	Name           string
-	Dir            bool
-	Size, Modified int64
-	ReadOnly       bool
-	Hash           [32]byte
+	Name                string
+	Dir                 bool
+	Size, Modified      int64
+	ReadOnly            bool
+	Mode                uint32
+	StreamsKnown, Extra bool
+	Hash                [32]byte
 }
 
 func safe(name string, seen map[string]bool) bool {
-	if !fs.ValidPath(name) || strings.ContainsAny(name, "\\:*?\"<>|") {
+	if !fs.ValidPath(name) || strings.IndexFunc(name, func(r rune) bool { return r < 32 }) >= 0 || strings.ContainsAny(name, "\\:*?\"<>|") {
 		return false
 	}
 	for _, part := range strings.Split(name, "/") {
@@ -29,12 +31,16 @@ func safe(name string, seen map[string]bool) bool {
 			return false
 		}
 		stem, _, _ := strings.Cut(strings.ToUpper(part), ".")
+		stem = strings.TrimRight(stem, " ")
 		switch stem {
-		case "CON", "AUX", "PRN", "NUL":
+		case "CON", "AUX", "PRN", "NUL", "CONIN$", "CONOUT$":
 			return false
 		}
-		if len(stem) == 4 && (strings.HasPrefix(stem, "LPT") || strings.HasPrefix(stem, "COM")) && stem[3] >= '1' && stem[3] <= '9' {
-			return false
+		if strings.HasPrefix(stem, "LPT") || strings.HasPrefix(stem, "COM") {
+			switch stem[3:] {
+			case "1", "2", "3", "4", "5", "6", "7", "8", "9", "¹", "²", "³":
+				return false
+			}
 		}
 	}
 	key := strings.ToUpper(name)
@@ -45,9 +51,17 @@ func safe(name string, seen map[string]bool) bool {
 	return true
 }
 func Tree(root string) ([]Entry, error) {
+	base, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, err
+	}
+	defer base.Close()
 	var out []Entry
 	seen := map[string]bool{}
-	err := filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+	err = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+		if err == nil && p == root && !d.IsDir() {
+			return errors.New("시험 루트가 실제 폴더가 아닙니다")
+		}
 		if err != nil || p == root {
 			return err
 		}
@@ -64,8 +78,12 @@ func Tree(root string) ([]Entry, error) {
 			return err
 		}
 		e := Entry{Name: name, Dir: d.IsDir(), Modified: st.ModTime().UnixNano(), ReadOnly: st.Mode().Perm()&0200 == 0}
+		e.Mode = uint32(st.Mode().Perm())
+		if err := streams(base, n, &e); err != nil {
+			return err
+		}
 		if !e.Dir {
-			f, err := os.Open(p)
+			f, err := base.Open(n)
 			if err != nil {
 				return err
 			}
