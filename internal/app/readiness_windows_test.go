@@ -30,6 +30,11 @@ func TestWindowsPauseBothQueues(t *testing.T) {
 	}
 	control("gentle")
 	control("pause")
+	until := o.a.windowsLoad().Until
+	control("pause")
+	if until.IsZero() || o.a.windowsLoad().Until != until {
+		t.Fatal("pause deadline moved")
+	}
 	a := o.a
 	signal := make(chan bool, 4)
 	job := func(kind string, far bool) *Job {

@@ -22,7 +22,7 @@ var watched struct {
 }
 
 // WatchChangeTime 은 root가 있는 디스크의 파일은 상태가 바뀐 시각(NTFS의 ChangeTime)까지 보게 한다. 돌려준 함수를 부르면 그만 본다.
-// 부르지 않아도 usual의 디스크는 안다. 그 밖의 디스크이거나, 파일 번호로 열 수 없는 디스크(FAT, exFAT, 공유 폴더)에서는 ctime이 0(모름)이고, 바뀌지 않아 보이는 파일은 30번에 한 번 다시 읽는다.
+// 부르지 않아도 usual의 디스크는 안다. 그 밖의 디스크이거나, 파일 번호로 열 수 없는 디스크(FAT, exFAT, 공유 폴더)에서는 ctime이 0(모름)이어서 매번 다시 읽는다. 시각을 아는 파일도 30번에 한 번 다시 읽는다.
 func WatchChangeTime(root string) (stop func(), err error) {
 	h, serial, err := diskOf(root)
 	if err != nil {

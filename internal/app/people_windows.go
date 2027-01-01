@@ -184,7 +184,13 @@ func trueSizes(t *manifest.Table, from, root string) {
 		e := &t.Entries[i]
 		if e.Type == "f" && e.Why == "" {
 			rel := `\` + filepath.FromSlash(manifest.Name(*e))
-			size, done, err := windows.Written(from + rel)
+			var size, done int64
+			var err error
+			if frozen {
+				size, done, err = windows.Written(from + rel)
+			} else {
+				size, err = windows.LiveSize(from + rel)
+			}
 			ok := err == nil && (frozen || size == e.Size)
 			if ok && frozen && done < 0 { // 어디까지 쓰였는지 모르면 견줄 수 없다
 				ok = false

@@ -60,12 +60,25 @@ func finalOf(h win.Handle) (string, error) {
 // Written 은 파일의 진짜 크기와, 그 가운데 정말로 쓰인 데까지의 길이다. 뒤는 아직 아무것도 쓰지 않아 0으로 읽힌다.
 // 폴더 목록은 누가 열어 둔 파일의 크기를 옛 값으로 알려 주므로 파일을 열어서 묻는다. 물을 수 없으면 written은 -1이다(FAT, 공유 폴더에는 묻는 기능이 없다).
 func Written(p string) (size, written int64, err error) {
+	return writtenSize(p, true)
+}
+
+// LiveSize는 붙잡지 못한 원본을 다시 열어 크기를 확인한다.
+// 이 경로에서는 VSS 전용으로 쓰는 유효 영역 조사가 필요 없다.
+func LiveSize(p string) (int64, error) {
+	size, _, err := writtenSize(p, false)
+	return size, err
+}
+func writtenSize(p string, regions bool) (size, written int64, err error) {
 	h, i, err := openSelf(p, win.FILE_READ_ATTRIBUTES, holdShare|win.FILE_SHARE_DELETE)
 	if err != nil {
 		return 0, 0, err
 	}
 	defer win.CloseHandle(h)
 	size = int64(i.FileSizeHigh)<<32 | int64(i.FileSizeLow)
+	if !regions {
+		return size, -1, nil
+	}
 	const queryRegions, inUse = 0x90284, 1 // FSCTL_QUERY_FILE_REGIONS, FILE_REGION_USAGE_VALID_CACHED_DATA
 	ask := struct {
 		from, length int64

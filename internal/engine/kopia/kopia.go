@@ -260,6 +260,22 @@ const (
 	maxMiss  = 10                   // 공유 폴더가 잠깐 끊긴 것은 엔진이 스스로 견딘다
 )
 
+// CheckMarker는 기존 폴더 저장소에 대한 권한 변경보다 먼저 호출한다.
+// 표시가 있어도 최종 판정은 암호를 사용해 저장소를 연 결과로 한다.
+func CheckMarker(dir string) error {
+	st, err := os.Lstat(filepath.Join(dir, repoMark))
+	if errors.Is(err, os.ErrNotExist) {
+		return engine.ErrNoRepo
+	}
+	if err != nil {
+		return err
+	}
+	if !st.Mode().IsRegular() || st.Size() == 0 {
+		return engine.ErrNoRepo
+	}
+	return nil
+}
+
 var errVanished = fmt.Errorf("%w: 일하는 도중에 보관하는 폴더가 사라졌습니다", engine.ErrUnreachable)
 
 // whileThere 는 폴더 저장소가 일하는 도중에 사라지면 엔진을 끝낸다. Kopia는 연 뒤에 저장소가 사라지면 실패하지 않고

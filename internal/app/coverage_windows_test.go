@@ -12,6 +12,7 @@ import (
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/core"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/engine"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/manifest"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/platform/windows"
 	sheet "github.com/hacknyang-back/Disaster-Recovery-Center-DRC/packaging/windows/answer"
 )
 
@@ -94,6 +95,63 @@ func TestWindowsCoverage(t *testing.T) {
 		}
 	}
 }
+func TestWindowsMassRenameAndEmptyStore(t *testing.T) {
+	o := newOffice(t)
+	src := t.TempDir()
+	store := filepath.Join(t.TempDir(), "repo")
+	for i := range 8 {
+		must(t, os.WriteFile(filepath.Join(src, fmt.Sprint(i)), []byte{byte(i)}, 0600))
+	}
+	first := as[core.Run](t, o.job("/api/setup", map[string]string{"folder": src, "store": store}).Result)
+	if first.Result != core.ResOK {
+		t.Fatal("initial")
+	}
+	for i := range 8 {
+		must(t, os.Rename(filepath.Join(src, fmt.Sprint(i)), filepath.Join(src, fmt.Sprintf("new%d", i))))
+	}
+	backup := func() Job { return o.job("/api/backup", map[string]string{"item": first.Item}) }
+	changed := as[core.Run](t, backup().Result)
+	if !changed.SuddenChange || changed.Files != 8 || changed.Snapshot == "" {
+		t.Fatal("mass rename")
+	}
+	status := o.a.coverageOf(o.a.State())[first.Item]
+	if status.GoodID != first.Snapshot || status.Deleted != 8 {
+		t.Fatal("lost previous recovery point")
+	}
+	must(t, os.Rename(store, store+"-offline"))
+	if j := backup(); j.Error == "" {
+		t.Fatal("absent store")
+	}
+	must(t, os.Mkdir(store, 0700))
+	marker := func() [32]byte {
+		root, e := os.OpenRoot(store)
+		must(t, e)
+		defer root.Close()
+		v, _, e := windows.Metadata(root, ".")
+		must(t, e)
+		return v
+	}
+	before := marker()
+	if j := backup(); j.Error == "" {
+		t.Fatal("empty store accepted")
+	}
+	contents, e := os.ReadDir(store)
+	must(t, e)
+	if len(contents) != 0 || before != marker() {
+		t.Fatal("initialized replacement store")
+	}
+	must(t, os.Remove(store))
+	must(t, os.Rename(store+"-offline", store))
+	j := o.job("/api/restore", map[string]string{"item": first.Item, "store": first.Store, "snapshot": first.Snapshot, "parent": t.TempDir()})
+	if j.Error != "" {
+		t.Fatal("previous version")
+	}
+	restored := as[Restored](t, j.Result)
+	if !restored.OK || restored.Files.HashEqual != 8 {
+		t.Fatal("missing old files")
+	}
+}
+
 func TestWindowsChanging(t *testing.T) {
 	src := t.TempDir()
 	put(t, src, map[string]string{"변경": "원본", "삭제": "원본"})

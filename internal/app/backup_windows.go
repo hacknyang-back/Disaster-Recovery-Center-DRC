@@ -97,7 +97,9 @@ func (a *App) doWindows(ctx context.Context, j *Job) (any, error) {
 	}
 	if err == nil && s.Kind == "folder" {
 		if err = a.reach(s.Path); err == nil && !gone(s.Path) { // 없는 까닭은 엔진이 가려서 말한다. 되살려 보다가 꺼졌으면 칸의 허락이 남아 있다
-			if err = a.guardStore(s.Path); err == nil {
+			if err = kopia.CheckMarker(s.Path); err != nil {
+				err = fmt.Errorf("%w. 보관하던 저장소 표시가 없습니다. 연결한 디스크와 폴더를 확인하세요", err)
+			} else if err = a.guardStore(s.Path); err == nil {
 				err = windows.LeaveRoom(s.Path)
 			}
 		}
@@ -321,7 +323,9 @@ func (a *App) backupWindows(ctx context.Context, j *Job, it core.Item, s core.St
 	bad := slices.Concat(setAside(t), hidden, setLinks(t, from, links))
 	var view coverage
 	view.rules(from, it.Scope.Exclude, may)
+	access := workload.Time(ctx, "access_ns")
 	view.access(from, t, hidden, from == root)
+	access()
 	bad = append(bad, unread(t, hidden)...)
 
 	a.step(j, "저장합니다")
@@ -340,7 +344,9 @@ func (a *App) backupWindows(ctx context.Context, j *Job, it core.Item, s core.St
 		return nil, err
 	}
 	setLinks(t, from, links)
+	sizes := workload.Time(ctx, "size_ns")
 	trueSizes(t, from, root)
+	sizes()
 	setAside(t) // 그사이 새로 생긴 것 가운데에도 있을 수 있다
 	r.Snapshot, r.Files, r.Bytes, r.Changed = snap.ID, t.Files(), t.Head.Bytes, notes.Changed
 	r.Problems = t.Problems(notes, lack)
@@ -364,7 +370,9 @@ func (a *App) backupWindows(ctx context.Context, j *Job, it core.Item, s core.St
 	}
 	record := recordedCoverage{coverage: view}
 	if r.Result == core.ResOK {
+		metadata := workload.Time(ctx, "attributes_ns")
 		record.Attributes = inspectAttributes(ctx, from, t)
+		metadata()
 		if record.Attributes.Created != "" {
 			if err := writeFile(a.creationPath(it.ID), record.Attributes.times); err != nil {
 				a.note(j, "파일 생성 시각을 기록하지 못했습니다")
@@ -440,6 +448,9 @@ func unread(t *manifest.Table, had []string) (out []string) {
 // setLinks 는 담아도 되살릴 수 없는 링크를 "담지 않은 것"으로 적고, 엔진에게 뺄 것을 준다. 하나라도 담기면 그것 때문에 되살리기 전체가 멈춘다(시험에서 드러났다).
 // 폴더를 가리키는 링크는 엔진이 시각을 적지 못하고, 폴더 밖을 가리키는 링크는 어차피 내용이 사본에 없다. 담는 것은 이 사본 안의 파일을 가리키는 링크뿐이다.
 func setLinks(t *manifest.Table, from string, can bool) (out []string) {
+	if !slices.ContainsFunc(t.Entries, func(e manifest.Entry) bool { return e.Type == "l" && e.Why == "" }) {
+		return nil
+	}
 	file := map[string]bool{}
 	for _, e := range t.Entries {
 		file[manifest.Name(e)] = e.Type == "f" && e.Why == ""
