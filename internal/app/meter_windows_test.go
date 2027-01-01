@@ -18,7 +18,7 @@ var (
 	processHandles = win.NewLazySystemDLL("kernel32.dll").NewProc("GetProcessHandleCount")
 )
 
-type counts struct{ CPUms, Read, Write, Peak, Handles uint64 }
+type counts struct{ CPUms, Read, Write, Peak, Handles, Current uint64 }
 type childMeter struct {
 	h                win.Handle
 	group            string
@@ -26,6 +26,7 @@ type childMeter struct {
 	cpu, read, write uint64
 }
 type meter struct {
+	splitGUI bool
 	children map[uint32]*childMeter
 	total    map[string]counts
 }
@@ -113,6 +114,13 @@ func (m *meter) sample() {
 					continue
 				}
 			}
+			// 연속 시험에서는 Playwright 제어기와 실제 브라우저를 합산하지 않는다.
+			if m.splitGUI && group == "gui" {
+				group = "chrome"
+				if names[pid] == "node.exe" {
+					group = "node"
+				}
+			}
 			c := &childMeter{h: h, group: group, created: created}
 			m.children[pid], accepted[pid] = c, c
 		}
@@ -121,6 +129,10 @@ func (m *meter) sample() {
 		}
 	}
 	mem := map[string]uint64{}
+	for group, v := range m.total {
+		v.Current, v.Handles = 0, 0
+		m.total[group] = v
+	}
 	for pid, c := range m.children {
 		var start, end, k, u win.Filetime
 		if win.GetProcessTimes(c.h, &start, &end, &k, &u) != nil {
@@ -139,12 +151,13 @@ func (m *meter) sample() {
 		pm.Size = uint32(unsafe.Sizeof(pm))
 		processMemory.Call(uintptr(c.h), uintptr(unsafe.Pointer(&pm)), uintptr(pm.Size))
 		v := m.total[c.group]
-		if pid == root {
+		if pid == root || m.splitGUI {
 			var n uint32
 			processHandles.Call(uintptr(c.h), uintptr(unsafe.Pointer(&n)))
-			v.Handles = uint64(n)
+			v.Handles += uint64(n)
 		}
 		mem[c.group] += uint64(pm.Current)
+		v.Current = mem[c.group]
 		v.Peak = max(v.Peak, mem[c.group])
 		v.CPUms += cpu - c.cpu
 		if io[3] >= c.read {
@@ -174,7 +187,10 @@ const (
 
 // 호출하면 직전 호출 이후의 CPU 시간, 읽기 전송량과 최대 표본 작업 집합을 돌려준다.
 func startMeter() func(sampleMode) map[string]counts {
-	m := meter{map[uint32]*childMeter{}, map[string]counts{}}
+	return startProcessMeter(false)
+}
+func startProcessMeter(splitGUI bool) func(sampleMode) map[string]counts {
+	m := meter{splitGUI, map[uint32]*childMeter{}, map[string]counts{}}
 	m.sample()
 	m.total = map[string]counts{}
 	ask := make(chan sampleMode)

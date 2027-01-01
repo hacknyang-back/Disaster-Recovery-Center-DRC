@@ -23,10 +23,11 @@ import (
 )
 
 type pulse struct {
-	Phase, Failed          string
-	I, Pid, Tmp, Work      int
-	Cancel, Fault, Restart bool
-	Elapsed, Skew          int64
+	Phase, Failed                    string
+	I, Pid, Tmp, Work                int
+	Cancel, Fault, Restart           bool
+	Elapsed, Skew                    int64
+	Nodes, Listeners, Heap, NodeHeap int64
 }
 
 func TestWindowsBinarySmoke(t *testing.T)     { exerciseBinary(t, true) }
@@ -75,7 +76,7 @@ func exerciseBinary(t *testing.T, smoke bool) {
 	cmd.Stdin = bytes.NewReader(b)
 	out, e := cmd.StdoutPipe()
 	must(t, e)
-	meter := startMeter()
+	meter := startProcessMeter(true)
 	defer meter(stopMeter)
 	must(t, cmd.Start())
 	var last pulse
@@ -90,6 +91,10 @@ func exerciseBinary(t *testing.T, smoke bool) {
 		}
 		if p.Failed != "" {
 			t.Error("binary step", p.Failed)
+			continue
+		}
+		if smoke && p.Phase == "probe" {
+			t.Log(scanner.Text())
 			continue
 		}
 		if p.Phase != "work" && p.Phase != "idle" {
@@ -108,7 +113,7 @@ func exerciseBinary(t *testing.T, smoke bool) {
 		}
 		row, _ := json.Marshal(meter(active))
 		kinds := binaryKinds(t, p.Pid, filepath.Join(base, "drc.exe"))
-		t.Logf("cycle=%d phase=%s elapsed=%d mono=%.1f skew=%d tmp=%d work=%d restart=%t fault=%t cancel=%t %s metrics=%s", p.I, p.Phase, p.Elapsed, time.Since(start).Seconds(), p.Skew, p.Tmp, p.Work, p.Restart, p.Fault, p.Cancel, kinds, row)
+		t.Logf("cycle=%d phase=%s elapsed=%d mono=%.1f skew=%d tmp=%d work=%d restart=%t fault=%t cancel=%t nodes=%d listeners=%d heap=%d nodeheap=%d %s metrics=%s", p.I, p.Phase, p.Elapsed, time.Since(start).Seconds(), p.Skew, p.Tmp, p.Work, p.Restart, p.Fault, p.Cancel, p.Nodes, p.Listeners, p.Heap, p.NodeHeap, kinds, row)
 	}
 	must(t, scanner.Err())
 	if err := cmd.Wait(); err != nil {

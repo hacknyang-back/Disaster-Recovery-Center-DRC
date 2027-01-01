@@ -17,7 +17,7 @@ async function run(cfg){
  fs.mkdirSync(src);fs.mkdirSync(into);
  fs.writeFileSync(file,crypto.randomBytes(1024));
  cli('add',src);cli('keep',repo);cli('backup');
- let agent,browser,page;
+ let agent,browser,page,cdp;
  async function close(){
    if(browser){await browser.close();browser=null}
    if(agent&&agent.exitCode===null&&agent.signalCode===null){
@@ -36,6 +36,14 @@ async function run(cfg){
    browser=await pw.chromium.launch({executablePath:path.join(bin,'chrome-headless-shell-win64','chrome-headless-shell.exe'),args:['--disable-background-networking','--disable-component-update'],env});
    page=await browser.newPage();
    await page.route('**/*',route=>new URL(route.request().url()).hostname==='127.0.0.1'?route.continue():route.abort());
+   if(smoke && !cdp){
+     const probe=await browser.newPage();
+     await probe.route('**/*',route=>new URL(route.request().url()).hostname==='127.0.0.1'?route.continue():route.abort());
+     step='progress';
+     try{await require('./progress.cjs')(probe,url)}finally{await probe.close()}
+     url=cli('ui').match(/http:\/\/127\.0\.0\.1:\d+\/#enter=[0-9a-f]+/)[0];
+   }
+   cdp=await page.context().newCDPSession(page);
    await page.goto(url);await page.locator('.drc-answer').waitFor({timeout:90000});
  }
  const api=(p,body)=>page.evaluate(async([p,b])=>{
@@ -55,7 +63,13 @@ async function run(cfg){
  const control=action=>api('windows/load',{action});
  const sum=b=>crypto.createHash('sha256').update(b).digest('hex');
  const count=dir=>fs.existsSync(dir)?fs.readdirSync(dir).length:0;
- const pulse=(phase,i,extra={})=>console.log(JSON.stringify({phase,i,pid:agent.pid,tmp:count(path.join(home,'tmp')),work:count(path.join(home,'work')),...extra}));
+ // 자연 회수 상태를 보기 위해 연속 시험 중에는 GC를 강제하지 않는다.
+ const pulse=async(phase,i,extra={})=>{
+   const {nodes,jsEventListeners:listeners}=await cdp.send('Memory.getDOMCounters');
+   const {usedSize:heap}=await cdp.send('Runtime.getHeapUsage');
+   console.log(JSON.stringify({phase,i,pid:agent.pid,tmp:count(path.join(home,'tmp')),work:count(path.join(home,'work')),
+     nodes,listeners,heap,nodeHeap:process.memoryUsage().heapUsed,...extra}));
+ };
  try{
    await open();let s=await quiet();const item=s.target.items[0].id;
    step='configure';
@@ -68,7 +82,7 @@ async function run(cfg){
      if(i>0&&!smoke){
        const delay=start+i*120000-performance.now();
        if(delay>0)await sleep(delay);
-       pulse('idle',i,{skew:Math.round(Date.now()-wall-(performance.now()-start))});
+       await pulse('idle',i,{skew:Math.round(Date.now()-wall-(performance.now()-start))});
      }
      const restart=smoke?i===1:i===31||i===46;
      if(restart){await quiet();await close();await open();await quiet()}
@@ -105,7 +119,7 @@ async function run(cfg){
      assert.ok(restored.ok);
      assert.equal(sum(fs.readFileSync(path.join(restored.path,path.basename(file)))),sum(b));
      await quiet();
-     pulse('work',i,{cancel,fault,restart,elapsed:Math.round(performance.now()-start)});
+     await pulse('work',i,{cancel,fault,restart,elapsed:Math.round(performance.now()-start)});
    }
  }finally{await close()}
 }
