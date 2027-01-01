@@ -19,6 +19,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -39,14 +40,16 @@ var (
 // Error 는 저장소가 한 말이다. Code와 Status로 까닭을 가린다.
 type Error struct {
 	Status  int
-	Code    string
-	Message string
+	Code    string `json:"-"`
+	Message string `json:"-"`
 	Op      string
 	kind    error
 }
 
 func (e *Error) Error() string {
-	return fmt.Sprintf("%v (%s, %d %s: %s)", e.kind, e.Op, e.Status, e.Code, e.Message)
+	// 서버가 보낸 Code나 Message에는 요청의 열쇠가 그대로 들어 있을 수 있다.
+	// 분류에만 쓰고 화면, 검사 기록과 오류 문자열에는 내보내지 않는다.
+	return fmt.Sprintf("%v (%s, HTTP %d)", e.kind, e.Op, e.Status)
 }
 func (e *Error) Unwrap() error { return e.kind }
 
@@ -55,7 +58,8 @@ type Client struct {
 	Repo   engine.Repo
 	Access string
 	Secret engine.Secret
-	Limit  int64        // 올리기 속도. 초당 바이트. 0이면 끝없이
+	Limit  int64 // 올리기 속도. 초당 바이트. 0이면 끝없이
+	pace   uploadPace
 	skew   atomic.Int64 // 여러 갈래가 함께 쓴다
 	http   *http.Client
 }
@@ -192,8 +196,13 @@ func (c *Client) do(ctx context.Context, r req) (*http.Response, error) {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, fmt.Errorf("%w (%s: %v)", engine.ErrUnreachable, r.op, errors.Unwrap(err))
+		// URL과 서명은 버리고 전송 계층의 원인은 남긴다. 연결 재설정과 권한 오류를 구분한다.
+		if cause := errors.Unwrap(err); cause != nil {
+			return nil, fmt.Errorf("%w (%s: %w)", engine.ErrUnreachable, r.op, cause)
+		}
+		return nil, engine.ErrUnreachable
 	}
+	monitorResponse(res)
 	if d, err := http.ParseTime(res.Header.Get("Date")); err == nil {
 		c.skew.Store(int64(d.Sub(now).Round(time.Second)))
 	}
@@ -204,7 +213,7 @@ func (c *Client) do(ctx context.Context, r req) (*http.Response, error) {
 	b, _ := io.ReadAll(io.LimitReader(res.Body, 64<<10))
 	var x struct{ Code, Message string }
 	_ = xml.Unmarshal(b, &x)
-	return nil, &Error{res.StatusCode, x.Code, x.Message, r.op, kind(res.StatusCode, x.Code, x.Message)}
+	return nil, &Error{Status: res.StatusCode, Code: x.Code, Op: r.op, kind: kind(res.StatusCode, x.Code, x.Message)}
 }
 
 // 저장소마다 잠겨서 거절할 때 하는 말. "잠금 설정이 없다"거나 통의 이름에 worm이 든 것까지 잠금으로 세지 않는다.
@@ -250,7 +259,7 @@ func (c *Client) put(ctx context.Context, name string, body io.ReadSeeker, h map
 		return "", err
 	}
 	h["content-md5"] = base64.StdEncoding.EncodeToString(m.Sum(nil)) // 잠긴 저장소에 올릴 때 꼭 있어야 한다. 도중에 깨진 것도 저장소가 거절한다
-	res, err := c.do(ctx, req{op: "올리기", method: "PUT", key: c.Repo.Prefix + name, h: h, body: io.NopCloser(&slow{ctx: ctx, r: io.LimitReader(body, n), rate: c.Limit, t: time.Now()}), size: n, sum: hex.EncodeToString(s.Sum(nil))})
+	res, err := c.do(ctx, req{op: "올리기", method: "PUT", key: c.Repo.Prefix + name, h: h, body: io.NopCloser(&slow{ctx: ctx, r: io.LimitReader(body, n), rate: c.Limit, pace: &c.pace}), size: n, sum: hex.EncodeToString(s.Sum(nil))})
 	if err != nil {
 		return "", err
 	}
@@ -262,28 +271,46 @@ func drain(r *http.Response) error {
 	return r.Body.Close()
 }
 
+// uploadPace는 한 복사의 모든 PUT이 공유한다. 조각마다 처음 한 덩어리를
+// 공짜로 보내거나, 한 갈래만 일할 때 한도의 1/4만 쓰는 것을 막는다.
+type uploadPace struct {
+	mu   sync.Mutex
+	next time.Time
+}
+
 // slow 는 정한 속도보다 빨리 읽히지 않는다.
 type slow struct {
 	ctx  context.Context
 	r    io.Reader
 	rate int64
-	t    time.Time
-	n    int64
+	pace *uploadPace
 }
 
 func (s *slow) Read(p []byte) (int, error) {
 	if s.rate > 0 {
 		p = p[:min(int64(len(p)), max(s.rate/10, 1))]
-		if wait := time.Duration(float64(s.n)/float64(s.rate)*float64(time.Second)) - time.Since(s.t); wait > 0 {
-			select {
-			case <-time.After(wait):
-			case <-s.ctx.Done():
-				return 0, s.ctx.Err()
-			}
-		}
 	}
 	n, err := s.r.Read(p)
-	s.n += int64(n)
+	if n == 0 || s.rate <= 0 {
+		return n, err
+	}
+	q := s.pace
+	q.mu.Lock()
+	now := time.Now()
+	// 운영체제의 타이머 오차까지만 따라잡는다. 오래 쉰 시간을 쌓아 두지 않는다.
+	if q.next.Before(now.Add(-10 * time.Millisecond)) {
+		q.next = now
+	}
+	q.next = q.next.Add(time.Duration(float64(n) / float64(s.rate) * float64(time.Second)))
+	wait := time.Until(q.next)
+	q.mu.Unlock()
+	if wait > 0 {
+		select {
+		case <-time.After(wait):
+		case <-s.ctx.Done():
+			return 0, s.ctx.Err()
+		}
+	}
 	return n, err
 }
 

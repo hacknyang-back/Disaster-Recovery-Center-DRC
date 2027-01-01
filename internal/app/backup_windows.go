@@ -2,13 +2,16 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/workload"
 	"os"
 	"path"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/core"
@@ -28,25 +31,41 @@ import (
 // DB는 Windows에서 아직 받지 않는다(접수대가 거절한다). 그래서 변경 기록을 담는 일과, 운영 DB의 디스크를 지키는 일(spare)이 여기에는 없다.
 // 0.4부터 공통의 backupFolder도 원본에 다시 묻는 일(App.again)을 건네주면 붙잡아서 읽는다. 그래도 위의 셋과 원본에 다시 묻는 일(trueSizes)이 여기에만 있어서 이 파일은 남아 있다(docs/windows/REQUESTS.md의 1번). 그때까지 공통이 바뀌면 TestCopiedFromCommon이 떨어져 알려 준다.
 
-// RunWindows 는 일을 하나씩 한다. schedule이 켜져 있으면 때가 된 일을 스스로 넣는다.
+// RunWindows 는 복사와 잠금 관리를 별도로 돌린다. VSS와 되살리기는 한 번에 하나씩 한다.
 func (a *App) RunWindows(ctx context.Context, schedule bool) {
+	var remote sync.WaitGroup
+	remote.Go(func() { a.windowsLane(ctx, true, schedule, a.wakeFar, a.planFar) })
+	a.windowsLane(ctx, false, schedule, a.wake, a.plan)
+	remote.Wait()
+}
+
+func (a *App) windowsLane(ctx context.Context, far, schedule bool, wake <-chan struct{}, plan func()) {
 	tick := time.NewTicker(15 * time.Second)
 	defer tick.Stop()
 	for {
 		if schedule {
-			a.plan()
+			plan()
 		}
 		for {
 			a.mu.Lock()
-			if len(a.jobs) == 0 || ctx.Err() != nil {
+			paused := a.now().Before(a.pauseUntil)
+			i := slices.IndexFunc(a.jobs, func(j *Job) bool { return j.far == far && !(paused && heldJob(j)) })
+			if i < 0 || ctx.Err() != nil {
 				a.mu.Unlock()
 				break
 			}
-			j := a.jobs[0]
+			j := a.jobs[i]
 			jctx, cancel := context.WithCancel(ctx)
+			if heldJob(j) {
+				jctx = workload.With(jctx, a.loadMode)
+			}
 			j.cancel, j.Start = cancel, a.now()
 			a.mu.Unlock()
-			res, err := a.doWindows(jctx, j)
+			run := j.do
+			if !far {
+				run = a.doWindows
+			}
+			res, err := run(jctx, j)
 			cancel()
 			a.mu.Lock()
 			j.Result, j.End, j.cancel = res, a.now(), nil
@@ -54,14 +73,14 @@ func (a *App) RunWindows(ctx context.Context, schedule bool) {
 				j.Error, j.Detail = explain(err)
 			}
 			j.Step = "끝났습니다"
-			a.jobs = a.jobs[1:]
+			a.jobs = slices.DeleteFunc(a.jobs, func(o *Job) bool { return o == j })
 			a.finish(j)
 			a.mu.Unlock()
 		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-a.wake:
+		case <-wake:
 		case <-tick.C:
 		}
 	}
@@ -78,7 +97,9 @@ func (a *App) doWindows(ctx context.Context, j *Job) (any, error) {
 	}
 	if err == nil && s.Kind == "folder" {
 		if err = a.reach(s.Path); err == nil && !gone(s.Path) { // 없는 까닭은 엔진이 가려서 말한다. 되살려 보다가 꺼졌으면 칸의 허락이 남아 있다
-			if err = a.guardStore(s.Path); err == nil {
+			if err = kopia.CheckMarker(s.Path); err != nil {
+				err = fmt.Errorf("%w. 보관하던 저장소 표시가 없습니다. 연결한 디스크와 폴더를 확인하세요", err)
+			} else if err = a.guardStore(s.Path); err == nil {
 				err = windows.LeaveRoom(s.Path)
 			}
 		}
@@ -96,14 +117,45 @@ func (a *App) doWindows(ctx context.Context, j *Job) (any, error) {
 		if _, in := nests.Load(filepath.Dir(at)); in {
 			at = filepath.Dir(at)
 		}
-		if open, e := a.handOver(at); open {
+		// 원래 ACL을 그대로 옮기지 않는다. 같은 것으로 확인된 경우에만 범위를 넓힌다.
+		r.Quality = "limited"
+		if err == nil && r.OK {
+			a.restoreCreated(ctx, j.Item, r)
+		}
+		openDisk, e := a.handOver(at)
+		if openDisk {
 			r.Text += ". 이 디스크에는 폴더 권한이 없어서, 이 디스크를 여는 사람은 누구나 되살린 자료를 볼 수 있습니다"
-			res = r
 		} else if e != nil && err == nil {
 			err = fmt.Errorf("되살렸지만 폴더의 권한을 넘기지 못했습니다. 관리자로 열어 보세요: %s\n%w", r.Path, e)
 		}
+		if err == nil && !openDisk {
+			a.checkAttributes(ctx, j.Item, &r)
+		}
+		describeRestore(&r, err)
+		res = r
 	}
 	return res, err
+}
+
+func describeRestore(r *Restored, err error) {
+	switch {
+	case err != nil || r.Files.Missing+r.Files.Mismatch > 0 || len(r.Missing) > 0:
+		r.Quality = "failed"
+		r.OK = false
+	case !r.OK || r.Files.HashEqual != r.Files.Total || r.Files.HashEqual == 0 || r.Files.Extra+r.Files.SkippedDB > 0:
+		r.Quality = "partial"
+		r.OK = false
+		r.Text = "일부만 확인했습니다. " + r.Text
+	case r.Quality == "limited" || r.Files.MetaDiff > 0 || r.Files.LinksOut > 0:
+		r.Quality = "limited"
+		r.Text = fmt.Sprintf("내용 복원 성공 · 속성 제한. 시각이나 읽기 전용 속성 등이 다른 항목 %d개. ", r.Files.MetaDiff) + r.Text
+	default:
+		r.Quality = "complete"
+		r.Text = "검사한 범위에서 완전 복원. " + r.Text
+	}
+	if r.Quality != "failed" {
+		r.Text += fmt.Sprintf(". SHA-256 일치 %d개, %d바이트. Windows 권한은 새로 설정합니다. 숨김과 추가 스트림은 강제로 옮기지 않습니다. 생성 시각은 이 PC에 기록이 있는 쓰기 가능한 일반 파일만 복원을 시도합니다", r.Files.HashEqual, r.Bytes)
+	}
 }
 
 // gone 은 보관하는 폴더가 지금 보이지 않는지다.
@@ -207,7 +259,9 @@ func (a *App) backupWindows(ctx context.Context, j *Job, it core.Item, s core.St
 	reread := len(past) > 0 && past[len(past)-1].Snapshot == ""
 	for i := len(past) - 1; i >= 0 && o.Prev == nil; i-- {
 		if past[i].Snapshot != "" {
+			loaded := workload.Time(ctx, "manifest_read_ns")
 			o.Prev, _ = manifest.Read(a.manifest(past[i].Snapshot))
+			loaded()
 			trueNames(o.Prev)
 		}
 	}
@@ -257,16 +311,30 @@ func (a *App) backupWindows(ctx context.Context, j *Job, it core.Item, s core.St
 
 	a.step(j, "원본을 읽어 기록표를 만듭니다")
 	h := a.plat.Describe()
+	built := workload.Time(ctx, "build_ns")
 	t, notes, err := manifest.Build(ctx, from, core.ManifestHead{Item: it.ID, AsOf: r.AsOf.UTC(), Scope: it.Scope, Host: h.Name, OS: h.OS}, o)
 	if err != nil {
 		return nil, err
 	}
+	built()
+	authorize := workload.Time(ctx, "authorize_ns")
 	hidden, err := hideDenied(t, &notes, from, may)
+	authorize()
 	if err != nil {
 		return nil, err
 	}
 	links := a.canLink()
-	bad := slices.Concat(setAside(t), hidden, setLinks(t, from, links), unread(t, hidden))
+	dedup := workload.Time(ctx, "names_ns")
+	bad := slices.Concat(setAside(t), hidden, setLinks(t, from, links))
+	dedup()
+	var view coverage
+	view.rules(from, it.Scope.Exclude, may)
+	access := workload.Time(ctx, "access_ns")
+	if err := view.access(ctx, from, t, hidden, from == root); err != nil {
+		return nil, err
+	}
+	access()
+	bad = append(bad, unread(t, hidden)...)
 
 	a.step(j, "저장합니다")
 	snap, err := x.Backup(ctx, engine.BackupSpec{ReadFrom: from, RecordAs: "/" + it.ID, Exclude: slices.Concat(it.Scope.Exclude, t.Head.Skipped, bad),
@@ -275,38 +343,82 @@ func (a *App) backupWindows(ctx context.Context, j *Job, it core.Item, s core.St
 		return nil, err
 	}
 	a.step(j, "그사이 바뀐 것이 있는지 다시 봅니다")
+	settled := workload.Time(ctx, "settle_ns")
 	if err := t.Settle(ctx, from, nil); err != nil {
 		return nil, err
 	}
+	settled()
+	authorize = workload.Time(ctx, "authorize_ns")
 	if _, err := hideDenied(t, nil, from, may); err != nil {
 		return nil, err
 	}
+	authorize()
 	setLinks(t, from, links)
-	trueSizes(t, from, root)
-	setAside(t) // 그사이 새로 생긴 것 가운데에도 있을 수 있다
+	sizes := workload.Time(ctx, "size_ns")
+	if err := verifySizes(ctx, t, from, root); err != nil {
+		return nil, err
+	}
+	sizes()
+	dedup = workload.Time(ctx, "names_ns")
+	setAside(t)
+	dedup() // 그사이 새로 생긴 것 가운데에도 있을 수 있다
 	r.Snapshot, r.Files, r.Bytes, r.Changed = snap.ID, t.Files(), t.Head.Bytes, notes.Changed
 	r.Problems = t.Problems(notes, lack)
-	if snap.Failed > 0 && !slices.ContainsFunc(r.Problems, func(p core.Problem) bool { return p.Code == core.ProbUnreadable }) {
-		r.Problems = append(r.Problems, core.Problem{Code: core.ProbUnreadable, Count: int(snap.Failed)})
-	}
-	r.SuddenChange = sudden(past, *r)
+	checkStoredCount(t, snap, r)
+	view.Snapshot = snap.ID
+	view.changes(o.Prev, t)
+	r.SuddenChange = sudden(past, *r) || shrunk(view.PreviousBytes, r.Bytes) || view.Deleted >= 5 && view.Deleted*5 >= view.Previous
 	if r.Result = core.ResOK; len(r.Problems) > 0 {
 		r.Result = core.ResPartial
 	}
 
 	a.step(j, "기록표와 설정을 함께 저장합니다")
+	written := workload.Time(ctx, "manifest_write_ns")
 	safeNames(t)
 	if err := t.Write(a.manifest(snap.ID)); err != nil {
 		return nil, err
 	}
+	written()
 	if err := a.saveRecords(ctx, x, it.ID, snap.ID, a.manifest(snap.ID), drill.ManifestName); err != nil {
 		return nil, err
+	}
+	record := recordedCoverage{coverage: view}
+	if r.Result == core.ResOK {
+		metadata := workload.Time(ctx, "attributes_ns")
+		a.step(j, "파일과 폴더의 속성을 확인합니다")
+		record.Attributes = inspectAttributes(ctx, from, t, a.progress(j, int64(len(t.Entries))))
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		metadata()
+		if record.Attributes.Created != "" {
+			if err := writeFile(a.modifiedPath(it.ID), record.Attributes.modified); err != nil {
+				a.note(j, "하위 폴더 수정 시각을 기록하지 못했습니다")
+			}
+			if err := writeFile(a.creationPath(it.ID), record.Attributes.times); err != nil {
+				a.note(j, "파일 생성 시각을 기록하지 못했습니다")
+			}
+		}
+	}
+	if b, e := json.Marshal(record); e == nil {
+		if err := writeFile(a.coveragePath(it.ID), b); err != nil {
+			a.note(j, "파일 증감 요약을 저장하지 못했습니다")
+		}
 	}
 	all, err := x.List(ctx)
 	if err != nil {
 		return nil, nil
 	}
 	if k, ok := a.keep(*r, all); ok {
+		// 정상 폴더 사본과 그 기록표는 자동 정리에서 제외한다. 보존 설정은 그대로 둔다.
+		for _, q := range all {
+			if q.Tags["kind"] == "folder" && q.Failed == 0 {
+				k.Always = append(k.Always, q.ID)
+			}
+		}
+		if len(engine.Expired(all, k)) == 0 {
+			return all, nil
+		}
 		a.step(j, "오래된 사본을 정리합니다")
 		if _, err := x.Prune(ctx, k); err != nil && ctx.Err() == nil {
 			a.mu.Lock()
@@ -357,6 +469,9 @@ func unread(t *manifest.Table, had []string) (out []string) {
 // setLinks 는 담아도 되살릴 수 없는 링크를 "담지 않은 것"으로 적고, 엔진에게 뺄 것을 준다. 하나라도 담기면 그것 때문에 되살리기 전체가 멈춘다(시험에서 드러났다).
 // 폴더를 가리키는 링크는 엔진이 시각을 적지 못하고, 폴더 밖을 가리키는 링크는 어차피 내용이 사본에 없다. 담는 것은 이 사본 안의 파일을 가리키는 링크뿐이다.
 func setLinks(t *manifest.Table, from string, can bool) (out []string) {
+	if !slices.ContainsFunc(t.Entries, func(e manifest.Entry) bool { return e.Type == "l" && e.Why == "" }) {
+		return nil
+	}
 	file := map[string]bool{}
 	for _, e := range t.Entries {
 		file[manifest.Name(e)] = e.Type == "f" && e.Why == ""
@@ -416,4 +531,8 @@ func trueNames(t *manifest.Table) {
 			e.Path = strings.ReplaceAll(e.Path, setAsideMark, "")
 		}
 	}
+	if !slices.IsSortedFunc(t.Entries, byName) {
+		slices.SortStableFunc(t.Entries, byName)
+	}
 }
+func byName(a, b manifest.Entry) int { return strings.Compare(manifest.Name(a), manifest.Name(b)) }

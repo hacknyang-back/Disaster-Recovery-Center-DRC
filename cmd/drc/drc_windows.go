@@ -49,15 +49,13 @@ func init() {
 	switch args[0] {
 	case "help", "-h", "--help":
 		fmt.Fprintf(out1, help, app.Version, app.DefaultDir())
-		fmt.Fprintln(out1, "\nWindows에서는 DB(PostgreSQL, MariaDB, MySQL)를 아직 지키지 않습니다(add-db, db-password, restore --at). 다른 장소로 보내는 일(far)과 재해 훈련(exercise)도 아직 하지 않습니다.")
+		fmt.Fprintln(out1, "\nWindows에서는 DB(PostgreSQL, MariaDB, MySQL)를 아직 지키지 않습니다(add-db, db-password, restore --at). 재해 훈련(exercise)도 아직 하지 않습니다.")
 		done(nil)
 	case "version", "--version":
 		off()
 		return
 	case "add-db", "db-account", "db-password":
 		done(errors.New("DB를 지키는 일은 Windows에서 아직 하지 않습니다. 리눅스의 노아를 쓰세요"))
-	case "far":
-		done(app.ErrNoFar)
 	case "exercise":
 		done(app.ErrNoExercise)
 	case "agent":
@@ -201,7 +199,7 @@ func rescueHere(ctx context.Context, args []string) error {
 	at, err := filepath.Abs(into)
 	fresh := false
 	var me string
-	if into != "" && err == nil {
+	if _, listing := value("list"); !listing && into != "" && err == nil {
 		u, err := win.GetCurrentProcessToken().GetTokenUser()
 		if err != nil {
 			return err
@@ -246,7 +244,7 @@ func askPaper() error {
 			what   string
 			to     *string
 			secret bool
-		}{{"버킷", &p.Store.Bucket, false}, {"앞에 붙는 이름(없으면 그냥 엔터)", &p.Store.Prefix, false}, {"지역(없으면 그냥 엔터)", &p.Store.Region, false}, {"열쇠 이름", &p.AccessKey, false}, {"열쇠 비밀값", &p.SecretKey, true}} {
+		}{{"버킷", &p.Store.Bucket, false}, {"앞에 붙는 이름(없으면 그냥 엔터)", &p.Store.Prefix, false}, {"지역(없으면 그냥 엔터)", &p.Store.Region, false}, {"열쇠 이름", &p.AccessKey, true}, {"열쇠 비밀값", &p.SecretKey, true}} {
 			v, err := ask(in, q.what, q.secret)
 			if err != nil {
 				return err

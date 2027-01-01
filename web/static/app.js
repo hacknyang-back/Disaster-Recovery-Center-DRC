@@ -67,10 +67,11 @@ const JOB = { backup: '백업', drill: '되살려 보기', restore: '되살리�
 function progress() {
   const on = state.jobs.filter(j => j.start), rest = state.jobs.length - on.length; // 다른 장소로 보내는 일은 백업과 나란히 돈다
   if (!state.jobs.length) return null;
-  return h('section.hn-panel', h('div.hn-panel-body', h('div.drc-stack', on.map(j => { const pct = j.total > 0 ? Math.min(100, Math.floor(j.done / j.total * 100)) : null, amount = j.kind === 'lock' ? n => `조각 ${num(n)}개` : size;
+  return h('section.hn-panel', h('div.hn-panel-body', h('div.drc-stack', on.map(j => { const pct = j.total > 0 ? Math.min(100, Math.floor(j.done / j.total * 100)) : null, amount = j.step === '파일과 폴더의 속성을 확인합니다' ? n => num(n) + '개' : j.kind === 'lock' ? n => `조각 ${num(n)}개` : size;
     return h('div.drc-stack', h('div.drc-row', h('strong.grow', `${JOB[j.kind] || j.kind}${j.item ? ' · ' + label(itemOf(j.item)) : ''}: ${plain(j.step)}`), button('멈추기', () => post('/api/cancel', { job: j.id }).then(refresh))),
+      j.detail?.startsWith('복원 ') ? h('p.drc-note', plain(j.detail)) : null,
       pct == null ? h('p.drc-note', j.done > 0 ? `${amount(j.done)} 했습니다` : '하고 있습니다') : h('div', { role: 'progressbar', 'aria-valuenow': String(pct), 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-label': j.step }, h('div.drc-bar', h('i', { style: `width:${pct}%` })), h('p.drc-note', `${amount(j.done)} / ${amount(j.total)} (${pct}%)`))); }),
-    rest > 0 ? h('p.drc-note', `기다리는 일 ${rest}개`) : null)));
+    rest > 0 ? h('p.drc-note', `기다리는 일 ${rest}개${state.load?.until ? " · 일시정지 중입니다. 지금 재개하거나 자동 재개 시각까지 기다리세요." : ""}`) : null)));
 }
 /** 시킨 일이 끝날 때까지 기다렸다가 결과를 알린다 */
 async function follow(j, title, done) {
@@ -83,8 +84,8 @@ async function follow(j, title, done) {
     return done ? done(r) : good(title, '끝났습니다');
   }
 }
-const backupNow = it => post('/api/backup', { item: it.id }).then(j => follow(j, '백업', r => told(r.result.result, '백업', `${when(r.result.as_of)} 사본, ${it.kind === 'folder' ? `파일 ${num(r.result.files)}개` : size(r.result.bytes)}. ${r.result.result === 'ok' ? '' : '비교하지 못할 것이 있습니다. '}되살려 보기 전에는 "모름"입니다`)));
-const drillNow = (it, store, snapshot, past) => post('/api/drill', { item: it.id, store, snapshot, ...(past ? { at: past } : {}) }).then(j => follow(j, '되살려 보기', r => { const f = r.result.files, m = r.result.db || {}; told(r.result.result, '되살려 보기', `${f ? `파일 ${num(f.total)}개 가운데 ${num(f.hash_equal)}개` : `표 ${num(m.tables)}개 가운데 ${num(m.content_equal)}개`}의 내용이 원본 기록과 같음. ${span(r.result.seconds.total)} 걸림`); }));
+const backupNow = it => post('/api/backup', { item: it.id }).then(j => follow(j, '백업', r => told(r.result.result === 'ok' && (it.scope?.exclude?.length || it.scope?.volatile?.length || r.result.sudden_change) ? 'partial' : r.result.result, '백업', `${when(r.result.as_of)} 사본, ${it.kind === 'folder' ? `파일 ${num(r.result.files)}개` : size(r.result.bytes)}. ${r.result.result === 'ok' ? '' : '비교하지 못할 것이 있습니다. '}되살려 보기 전에는 "모름"입니다`)));
+const drillNow = (it, store, snapshot, past) => post('/api/drill', { item: it.id, store, snapshot, ...(past ? { at: past } : {}) }).then(j => follow(j, '되살려 보기', r => { const f = r.result.files, m = r.result.db || {}; told(r.result.result === 'ok' && (r.result.range?.exclude?.length || f?.volatile || f?.meta_diff) ? 'partial' : r.result.result, '되살려 보기', `${f ? `파일 ${num(f.total)}개 가운데 ${num(f.hash_equal)}개` : `표 ${num(m.tables)}개 가운데 ${num(m.content_equal)}개`}의 내용이 원본 기록과 같음. ${span(r.result.seconds.total)} 걸림`); }));
 
 // ── 처음 시작
 function hello(box) {
@@ -105,8 +106,27 @@ function hello(box) {
 
 // ── 첫 화면
 const ACT = { add_far: '#/stores', paper: '#/paper', lock: '#/stores', goal: '#/items', add_item: '#/items' };
+function backupControls() {
+  const m = state.load;
+  if (!m) return null;
+  const choose = async action => {
+    await post('/api/windows/load', { action });
+    await refresh(false); show(at);
+  };
+  return h('section.hn-panel.drc-pad', h('div.drc-row',
+    h('strong.grow', m.until ? '다음 백업과 전송 대기 중' : m.gentle ? '저부하 백업' : '일반 백업'),
+    button(m.gentle ? '일반으로 전환' : '저부하로 전환', () => choose(m.gentle ? 'normal' : 'gentle')),
+    button(m.until ? '지금 재개' : '30분 일시정지', () => choose(m.until ? 'resume' : 'pause'))),
+    m.until ? h('p', when(m.until) + '부터 자동 재개합니다. 일꾼을 다시 켜도 재개합니다.') : null,
+    h('p.drc-note', '진행 중인 작업은 마칩니다. 다음 백업과 복사부터 적용하며 복원과 잠금 연장은 계속합니다.'),
+    m.gentle ? h('p.drc-note', '해시와 전송을 각각 한 줄로 처리합니다. 전송은 초당 최대 4 MiB이며 더 낮게 정한 한도를 지킵니다. 완료가 늦어질 수 있습니다.') : null);
+}
 function answer(v) {
-  const a = v.answer, n = a.next, it = n.item && itemOf(n.item);
+  const lag = Object.values(state.protection || {}).some(f => f.lag);
+  const a = lag && v.answer.color === 'green' ? { ...v.answer, color: 'yellow', word: '원격 사본 확인 필요',
+    reasons: ['최근 로컬 사본을 다른 장소에 보냈다는 기록이 없습니다.', ...(v.answer.reasons || [])],
+    next: { code: 'add_far', text: '원격 복사 확인하기' } } : v.answer;
+  const n = a.next, it = n.item && itemOf(n.item);
   let act = null;
   if (n.code === 'drill' && it) act = button(n.text, () => drillNow(it, n.store), '.primary');
   else if (n.code === 'backup' && it) act = button(n.text, () => backupNow(it), '.primary');
@@ -127,16 +147,76 @@ function cell(c, withItem) {
     (c.declared || []).length ? h('ul.drc-plain.drc-note', c.declared.map(d => h('li', '· ' + plain(d)))) : null,
     h('dl.drc-axes', axes.filter(([, a]) => a).flatMap(([k, a]) => [h('dt', k), h('dd', plain(a.text), a.fix && AXIS[a.state] !== 'green' ? h('span.drc-note', ' → ' + plain(a.fix)) : null)])));
 }
+// Windows가 백업할 때 기록한 범위다. 화면을 열 때 원본 폴더를 훑지 않는다.
+function protection(it, v) {
+  const f = state.protection?.[it.id];
+  if (!f) return null;
+  const r = f.last, latest = r?.start || r?.end || r?.as_of;
+  const verified = v.cells.filter(c => c.item === it.id && c.proven).map(c => c.proven).sort((a,b) => Date.parse(b.tested_at) - Date.parse(a.tested_at))[0];
+  const since = t => {
+    const elapsed = (Date.parse(state.now) - Date.parse(t)) / 1000;
+    if (!Number.isFinite(elapsed) || elapsed < 0) return '시계를 확인하세요';
+    return elapsed < 60 ? '방금' : elapsed < 86400 ? span(Math.floor(elapsed / 60) * 60) + ' 전' : num(Math.floor(elapsed / 86400)) + '일 전';
+  };
+  const names = (title, p) => !p?.count ? null : h('details',
+    h('summary', title + ' ' + num(p.count) + '개'),
+    h('ul.drc-plain', (p.sample || []).map(n => h('li.drc-path', plain(n)))),
+    p.count > (p.sample?.length || 0) ? h('p.drc-note', '일부 이름만 표시합니다.') : null);
+  const causes = { file_unreadable: '읽지 못함', file_changing: '백업 중 바뀜', file_special: '지원하지 않는 파일이나 링크', file_bad_name: '담지 못한 이름', db_folder: '사용 중인 DB 폴더', must_missing: '필수 자료 없음' };
+  const issues = (r?.problems || []).filter(p => causes[p.code]);
+  const far = state.target.stores.find(s => s.place === 'far');
+  const remoteProof = far && v.cells.find(c => c.item === it.id && c.store === far.id)?.proven;
+  const lock = far && v.locks?.[far.id];
+  const copy = far && state.done.findLast(j => j.kind === 'copy' && j.store === far.id);
+  const scoped = r?.scope?.exclude?.length || r?.scope?.volatile?.length;
+  const last = !r ? '기록 없음' : r.result === 'partial' ? '일부 누락 또는 확인 필요' :
+    r.result !== 'ok' ? '끝내지 못함' : r.sudden_change ? '큰 변화 확인 필요' : scoped ? '정한 범위만 백업' : '백업 완료';
+  return h('div.drc-stack',
+    h('p.drc-path', '보호 중인 폴더 · ', plain(it.scope.path)),
+    h('dl.drc-axes', h('dt', '마지막 백업 시도'), h('dd', latest ? when(latest) + ' · ' + last : last),
+      h('dt', '마지막 정상 백업'), h('dd', f.good ? when(f.good) + ' (' + since(f.good) + ')' + (f.prior_scope ? ' · 이전 범위' : '') : '아직 없음'),
+      h('dt', '백업 이후 지난 시간'), h('dd', f.good ? since(f.good).replace(/ 전$/, '') + ' · 그 뒤의 변경은 잃을 수 있습니다' : '정상 사본이 없어 계산할 수 없습니다'),
+      h('dt', '정상 원격 사본'), h('dd', !far ? '설정 안 함' : f.remote ? when(f.remote) + ' 자료 · ' + since(f.remote) : '확인할 수 없음'),
+      h('dt', '원격 전송 완료'), h('dd', f.sent ? when(f.sent) : '정상 사본 전송 기록 없음'),
+      h('dt', '원격 잠금'), h('dd', lock?.text || (far ? '확인할 수 없음' : '설정 안 함')),
+      h('dt', '원격 복원 검증'), h('dd', remoteProof ? when(remoteProof.tested_at) + ' · ' + when(remoteProof.as_of) + ' 사본' : '검증 기록 없음'),
+      h('dt', '복구 준비'), h('dd', v.paper?.text || '복구 종이 확인 필요'),
+      h('dt', '마지막 복원 검증'), h('dd', verified ? when(verified.tested_at) + ' 검사 · ' + when(verified.as_of) + (verified.store === far?.id ? ' 원격 사본' : ' 로컬 사본') : '실제로 복원해 비교한 기록이 없습니다')),
+    h('p.drc-note', '마지막 정상 백업은 로컬 기준입니다. 백업을 마치고 원격에 보낸 뒤에도 복원 검증은 따로 해야 합니다.'),
+    !f.good || r?.result !== 'ok' ? h('p', h('strong', '먼저 할 일 '), !r ? '보호할 폴더가 맞는지 확인하고 지금 백업을 누르세요.' : '아래의 누락과 실패 원인을 확인하고 지금 백업을 다시 누르세요.') :
+    !verified || Date.parse(verified.as_of) < Date.parse(f.good) ? h('p', '최근 정상 사본을 확인하려면 아래에서 되살려 보기를 실행하세요.') : null,
+    f.lag ? h('p', badge('yellow', '원격 사본이 뒤처졌습니다'), ' ', h('a', { href: '#/stores' }, '연결 확인 후 지금 복사')) : null,
+    f.previous_bytes >= 1048576 && r?.snapshot && (r.bytes || 0) < f.previous_bytes / 2 ? h('p', '파일 용량이 절반 미만으로 줄었습니다. 올바른 폴더인지 확인하세요.') : null,
+    (r?.sudden_change || r?.result === 'partial') && f.good ? h('p', h('a', {href:'#/restore'}, '되살리기에서 ' + when(f.good) + ' 정상 사본을 찾아 새 폴더에 복원하세요.')) : null,
+    f.previous && r?.snapshot && f.previous > (r.files || 0) ? h('p', '파일 ' + num(f.previous) + '개에서 ' + num(r.files) + '개로 줄었습니다.') : null,
+    f.deleted ? h('p', '이전 이름으로 찾을 수 없는 파일 ' + num(f.deleted) + '개. 삭제하거나 옮겼는지 확인하세요.') : null,
+    names('새 하위 폴더', f.new_folders),
+    names('이름이 길어 Linux에서 복원하지 못할 수 있습니다. 이 사본은 Windows에서 복원하세요', f.long_names),
+    names('규칙으로 제외한 파일 또는 폴더', f.excluded),
+    scoped ? h('p.drc-note', '제외한 자료는 복원되지 않습니다. 늘 바뀌는 파일은 내용을 확인하지 않습니다. 고치기에서 범위를 확인하세요.') : null,
+    issues.length ? h('strong', '백업하지 못한 파일과 확인이 필요한 항목') : null,
+    issues.map(p => names(causes[p.code], p)),
+    names('다른 프로그램이 잠근 파일', f.locked), names('읽기 권한이 없는 항목', f.denied),
+    f.locked?.count || issues.some(p => p.code === 'file_changing') ? h('p', '작업을 저장하고 파일을 닫은 뒤 지금 백업을 누르세요.') : null,
+    f.denied?.count ? h('p', '이 폴더를 등록한 계정으로 파일을 열 수 있는지 확인하세요.') : null,
+    !far ? h('a', { href: '#/stores' }, '원격 사본 없음 · 다른 장소 설정하기') : null,
+    copy?.error ? h('p', badge('yellow', '원격 복사 중단'), ' ', plain(copy.error), ' ', h('a', { href: '#/stores' }, '연결과 빈 공간 확인 후 다시 검사하기')) : null);
+}
+function suddenText(r) {
+  const f = state.protection?.[r.item];
+  const compared = f?.last?.id === r.id && f.previous ? '이전 ' + num(f.previous) + '개, ' : '';
+  return label(itemOf(r.item)) + ' · ' + when(r.as_of) + ' 백업. ' + compared + '현재 ' + num(r.files) + '개. 추가·변경·사라진 파일이 ' + num(r.changed) + '개입니다. 본인이 한 작업인지 먼저 확인하세요.';
+}
 function home(box) {
   const v = state.verdict;
   if (!state.target.items.length || !state.target.stores.length) return hello(box);
   const sudden = state.runs.filter(r => r.sudden_change && !state.checks.some(c => c.what === 'ack' && c.value.run === r.id));
-  box.append(h('div.drc', out, progress(), state.broken ? panel('기록장이 깨졌습니다', h('p', '무엇이 되살아났는지 알 수 없어 모두 "모름"입니다. 백업은 정한 시각에 계속합니다. 새로 시작하면 깨진 기록장은 옆에 옮겨 두고, 사본은 그대로 둡니다.'), h('div.drc-row', button('기록장을 새로 시작하기', () => post('/api/records/reset').then(refresh).then(() => { show(at); good('기록장', '새로 시작했습니다. 곧 다시 백업하고 되살려 봅니다'); }), '.primary'))) : null, ...(v.alarms || []).map(a => h('section.hn-panel.drc-pad', badge('red', '경보'), ' ', plain(a.text))), answer(v),
-    ...sudden.slice(-1).map(r => { const why = input('', { placeholder: '예: 사진을 정리해서 옮겼음', 'aria-label': '무엇을 했는지' }); return panel('갑자기 많이 바뀌었습니다', h('p', `${label(itemOf(r.item))}: ${when(r.as_of)} 백업에서 파일 ${num(r.files)}개 가운데 ${num(r.changed)}개가 바뀌었습니다. 랜섬웨어일 수도 있고, 이사나 프로그램 업데이트일 수도 있습니다.`), h('div.drc-row', h('div.grow', why), button('내가 한 일이 맞음', () => post('/api/ack', { run: r.id, reason: why.value }).then(refresh).then(() => good('확인', '기록에 남겼습니다'))))); }),
-    h('div.drc-cols', state.target.items.map(it => panel(label(it), ...v.cells.filter(c => c.item === it.id).map(c => cell(c)),
+  box.append(h('div.drc', out, progress(), state.broken ? panel('기록장이 깨졌습니다', h('p', '무엇이 되살아났는지 알 수 없어 모두 "모름"입니다. 백업은 정한 시각에 계속합니다. 새로 시작하면 깨진 기록장은 옆에 옮겨 두고, 사본은 그대로 둡니다.'), h('div.drc-row', button('기록장을 새로 시작하기', () => post('/api/records/reset').then(refresh).then(() => { show(at); good('기록장', '새로 시작했습니다. 곧 다시 백업하고 되살려 봅니다'); }), '.primary'))) : null, ...(v.alarms || []).map(a => h('section.hn-panel.drc-pad', badge('red', '경보'), ' ', plain(a.text))), answer(v), backupControls(),
+    ...sudden.slice(-1).map(r => { const why = input('', { placeholder: '예: 사진을 정리해서 옮겼음', 'aria-label': '무엇을 했는지' }); return panel('갑자기 많이 바뀌었습니다', h('p', suddenText(r)), h('div.drc-row', h('div.grow', why), button('내가 한 일이 맞음', () => post('/api/ack', { run: r.id, reason: why.value }).then(refresh).then(() => good('확인', '기록에 남겼습니다'))))); }),
+    h('div.drc-cols', state.target.items.map(it => panel(label(it), protection(it, v), ...v.cells.filter(c => c.item === it.id).map(c => cell(c)),
       h('div.drc-row', button('지금 백업', () => backupNow(it)), button('지금 되살려 보기', () => drillNow(it)), h('a.hn-btn.ghost', { href: '#/items' }, '고치기')),
       h('p.drc-note', state.next[it.id] ? `다음 백업: ${when(state.next[it.id])}` : it.schedule.full === 'manual' ? '사람이 누를 때만 백업합니다' : '곧 백업합니다')))),
-    panel('복구 종이', h('div.drc-row', h('p.grow', plain(v.paper.text)), v.paper.state === 'ok' ? badge('green', '확인함') : h('a.hn-btn', { href: '#/paper' }, plain(v.paper.fix || '보기'))))));
+    panel('복구 종이', h('p', '이 컴퓨터와 복구 종이를 함께 잃으면 사본이 있어도 암호를 풀 수 없습니다. 인쇄해 컴퓨터와 다른 안전한 곳에 보관하세요.'), h('div.drc-row', h('p.grow', plain(v.paper.text)), v.paper.state === 'ok' ? badge('green', '확인함') : h('a.hn-btn', { href: '#/paper' }, plain(v.paper.fix || '보기'))))));
 }
 
 // ── 되살리기
@@ -146,8 +226,8 @@ function restore(box) {
   if (!state.target.items.length) return box.append(h('div.drc', head('되살리기'), HN.block('empty', { title: '아직 지키는 것이 없습니다' })));
   async function browse(snap, dir = '') {
     const r = await get('/api/files?' + q({ item: pick.value, store: store.value, snapshot: snap.id, dir })), to = input(state.home, { class: 'drc-path' });
-    const go = sub => post('/api/restore', { item: pick.value, store: store.value, snapshot: snap.id, sub, parent: to.value.trim() }).then(j => follow(j, '되살리기', x => told(x.result.ok ? 'ok' : x.result.files?.mismatch || x.result.files?.missing ? 'mismatch' : '', '되살리기', `${plain(x.result.path)} 에 두었습니다. ${plain(x.result.text)}`)));
-    files.replaceChildren(panel(`${when(snap.as_of)} 사본 ${dir ? '· ' + plain(dir) : ''}`, field('되살릴 곳 (이 안에 새 폴더를 만듭니다. 있던 파일은 덮지 않습니다)', to),
+    const go = sub => post('/api/restore', { item: pick.value, store: store.value, snapshot: snap.id, sub, parent: to.value.trim() }).then(j => follow(j, '되살리기', x => told(x.result.quality === 'limited' ? 'partial' : x.result.ok ? 'ok' : x.result.files?.mismatch || x.result.files?.missing ? 'mismatch' : '', '되살리기', `${plain(x.result.path)} 에 두었습니다. ${plain(x.result.text)}`)));
+    files.replaceChildren(panel(`${when(snap.as_of)} 사본 ${dir ? '· ' + plain(dir) : ''}`, h('p.drc-note', '사본 전체 크기 ' + size(snap.bytes || 0) + '. 고른 자료의 크기와 빈 공간을 되살리기 전에 확인합니다.'), field('되살릴 곳 (이 안에 새 폴더를 만듭니다. 있던 파일은 덮지 않습니다)', to),
       h('div.drc-row', button(dir ? '이 폴더 되살리기' : '전부 되살리기', () => go(dir), '.primary'), dir ? button('윗폴더로', () => browse(snap, dir.includes('/') ? dir.slice(0, dir.lastIndexOf('/')) : '')) : null),
       h('div.hn-table-wrap', h('table.hn-table.drc-fold', h('thead', h('tr', h('th', '이름'), h('th.num', '크기'), h('th', '바뀐 때'), h('th', ''))), h('tbody', r.files.map(f => { const path = dir ? dir + '/' + f.name : f.name; return h('tr', h('td', f.dir ? h('button.hn-btn.ghost', { type: 'button', onclick: () => browse(snap, path).catch(e => fail('폴더 열기', e)) }, icon('box'), ' ' + plain(f.name)) : plain(f.name)), h('td.num', f.dir ? '' : size(f.size)), h('td', f.dir ? '' : when(f.mod)), h('td', button('되살리기', () => go(path)))); })))),
       r.more ? h('p.drc-note', `너무 많아 ${num(r.more)}개는 보이지 않습니다. 폴더째 되살리세요.`) : null));
@@ -256,7 +336,7 @@ const ROLE = { up: ['올리는 열쇠', '새 사본을 올리기만 합니다. �
 function farForm(old) {
   const cloud = choice(old ? 'other' : 'aws', Object.entries(CLOUD).map(([k, v]) => [k, v[0]])), end = input(old ? old.endpoint : CLOUD.aws[1]), region = input(old ? old.region || '' : CLOUD.aws[2]), bucket = input(old?.bucket || '', { placeholder: '예: our-company-backup' }), prefix = input(old?.prefix || '', { placeholder: `비우면 noah/${state.target.id}` }), slow = input(old?.upload_kbps || '', { inputmode: 'numeric', placeholder: '비우면 끝없이' });
   cloud.addEventListener('change', () => { const v = CLOUD[cloud.value]; end.value = v[1]; region.value = v[2]; });
-  const keys = Object.fromEntries(Object.keys(ROLE).map(r => [r, [input('', { 'aria-label': ROLE[r][0] + ' 이름' }), input('', { type: 'password', 'aria-label': ROLE[r][0] + ' 비밀값' })]])), docs = h('div.drc-stack'), sum = h('div.drc-stack'), mbps = input('100', { inputmode: 'decimal' }), price = input('0.025', { inputmode: 'decimal' });
+  const keys = Object.fromEntries(Object.keys(ROLE).map(r => [r, [input('', { type: 'password', 'aria-label': ROLE[r][0] + ' 이름' }), input('', { type: 'password', 'aria-label': ROLE[r][0] + ' 비밀값' })]])), docs = h('div.drc-stack'), sum = h('div.drc-stack'), mbps = input('100', { inputmode: 'decimal' }), price = input('0.025', { inputmode: 'decimal' });
   const pair = r => h('div.drc-stack', h('strong', ROLE[r][0]), h('p.drc-note', ROLE[r][1]), h('div.drc-row', h('div.grow', field('이름', keys[r][0])), h('div.grow', field('비밀값', keys[r][1]))));
   return h('div.drc-stack', h('p.drc-note', '노아는 이 컴퓨터 안의 시험용 저장소에서만 확인했습니다. 실제 AWS와 네이버 클라우드에서는 아직 확인하지 않았습니다.'),
     h('div.drc-cols', field('저장소 회사', cloud), field('버킷 이름', bucket)),
@@ -268,7 +348,8 @@ function farForm(old) {
     h('p.drc-note', '검사하면서 1KB가 안 되는 시험 파일 몇 개를 올립니다. 잠금이 끝날 때까지 남습니다.'),
     h('div.drc-row', button(old ? '검사하고 바꾸기' : '검사하고 시작', async () => {
       const k = r => ({ access: keys[r][0].value.trim(), secret: keys[r][1].value.trim() });
-      const v = await post('/api/far', { endpoint: end.value.trim(), region: region.value.trim(), bucket: bucket.value.trim(), prefix: prefix.value.trim(), kbps: Number(slow.value) || 0, up: k('up'), read: k('read'), lock: k('lock'), clean: k('clean') });
+      const v = await post('/api/far', { endpoint: end.value.trim(), region: region.value.trim(), bucket: bucket.value.trim(), prefix: prefix.value.trim(), kbps: Number(slow.value) || 0, up: k('up'), read: k('read'), lock: k('lock'), clean: k('clean') })
+        .finally(() => Object.values(keys).flat().forEach(e => { e.value = ''; }));
       await refresh(); show(at);
       const bad = v.check.fit.filter(f => f.result === 'bad').length;
       told(v.check.lock === 'none' ? 'mismatch' : bad ? 'partial' : 'ok', '다른 장소', v.check.lock === 'none' ? '정했지만 잠기지 않는 저장소입니다. 열쇠를 빼앗기면 사본도 지워집니다' : bad ? `정했지만 고칠 것이 ${bad}개 있습니다. 아래 검사 결과를 보세요` : '정했습니다. 첫 복사를 시작했습니다. 복구 종이를 새로 만드세요');
@@ -292,15 +373,15 @@ function paper(box) {
   const made = !!state.target.paper_id, sheet = h('div.drc-stack'), test = h('div.drc-stack');
   const make = button(made ? '새 종이 만들기' : '복구 종이 만들기', async () => {
     if (made && !confirm('새 종이를 만들면 전의 종이를 확인한 기록은 효력이 없어집니다. 계속할까요?')) return;
-    const r = await post('/api/paper'), f = h('iframe.drc-paper', { title: '복구 종이', sandbox: 'allow-same-origin allow-modals', srcdoc: r.html });
-    sheet.replaceChildren(h('div.drc-row', button('인쇄', async () => { f.contentWindow.focus(); f.contentWindow.print(); }, '.primary'), h('span.drc-note', '암호가 보입니다. 두 장 인쇄한 다음 이 화면을 떠나면 사라집니다.')), f); await refresh(false); tellNow();
+    const r = await post('/api/paper'), f = h('iframe.drc-paper', { title: '복구 종이', hidden: true, sandbox: 'allow-same-origin allow-modals', srcdoc: r.html });
+    sheet.replaceChildren(h('div.drc-row', button('인쇄', async () => { f.contentWindow.focus(); f.contentWindow.print(); }, '.primary'), h('span.drc-note', '인쇄 미리보기와 출력물에는 암호가 있습니다. 혼자 볼 수 있는 곳에서 인쇄하세요.')), f); await refresh(false); tellNow();
     confirmBox();
   }, made ? '' : '.primary');
   async function confirmBox() {
-    const x = await post('/api/paper/ask'), a = input('', { maxlength: '4' }), b = input('', { maxlength: '4' }), id = input('', { maxlength: '4' }), nth = n => `자료 암호 ${n < 4 ? 1 : 2}줄의 ${n % 4 + 1}번째 묶음`;
-    const pid = input('', { maxlength: '4' }), pw = [input('', { type: 'password' }), input('', { type: 'password' })], far = state.target.stores.some(s => s.place === 'far'), acc = input(''), sec = input('', { type: 'password' });
+    const x = await post('/api/paper/ask'), a = input('', { type: 'password', maxlength: '4' }), b = input('', { type: 'password', maxlength: '4' }), id = input('', { maxlength: '4' }), nth = n => `자료 암호 ${n < 4 ? 1 : 2}줄의 ${n % 4 + 1}번째 묶음`;
+    const pid = input('', { maxlength: '4' }), pw = [input('', { type: 'password' }), input('', { type: 'password' })], far = state.target.stores.some(s => s.place === 'far'), acc = input('', { type: 'password' }), sec = input('', { type: 'password' });
     test.replaceChildren(h('div.drc-cols', panel('1. 인쇄가 제대로 됐나요', h('p.drc-note', '종이를 보고 네 글자씩 쳐 주세요. 종이 번호는 제목 아래에 있습니다.'), field('종이 번호의 끝 네 글자', id), field(nth(x[0]), a), field(nth(x[1]), b), h('div.drc-row', button('확인', () => post('/api/paper/confirm', { first: a.value, second: b.value, id: id.value }).then(refresh).then(() => good('종이 확인', '글자가 맞습니다. 이제 종이로 열어 보세요'), e => confirmBox().then(() => { throw e; }))))),
-      panel('2. 종이만 보고 정말 열리나요', h('p.drc-note', '이 컴퓨터에 저장된 암호를 쓰지 않고, 지금 친 글자만으로 열어 봅니다.'), field('종이 번호의 끝 네 글자', pid), field('자료 암호 1줄 (확인 글자까지)', pw[0]), field('자료 암호 2줄 (확인 글자까지)', pw[1]), far ? [field('열쇠 이름', acc), field('열쇠 비밀값', sec)] : null, h('div.drc-row', button('종이로 열어 보기', () => post('/api/paper/open', { id: pid.value, password: pw.map(e => e.value).join(' '), access: acc.value, secret: sec.value }).then(async r => { await refresh(); show(at); good('종이로 열어 보기', `열렸습니다. 사본 ${num(r.copies)}개가 보입니다`); }), '.primary')))));
+      panel('2. 종이만 보고 정말 열리나요', h('p.drc-note', '이 컴퓨터에 저장된 암호를 쓰지 않고, 지금 친 글자만으로 열어 봅니다.'), field('종이 번호의 끝 네 글자', pid), field('자료 암호 1줄 (확인 글자까지)', pw[0]), field('자료 암호 2줄 (확인 글자까지)', pw[1]), far ? [field('열쇠 이름', acc), field('열쇠 비밀값', sec)] : null, h('div.drc-row', button('종이로 열어 보기', () => post('/api/paper/open', { id: pid.value, password: pw.map(e => e.value).join(' '), access: acc.value, secret: sec.value }).finally(() => [...pw, acc, sec].forEach(e => { e.value = ''; })).then(async r => { await refresh(); show(at); good('종이로 열어 보기', `열렸습니다. 사본 ${num(r.copies)}개가 보입니다`); }), '.primary')))));
   }
   tellNow();
   box.append(h('div.drc', head('복구 종이', '컴퓨터가 사라져도 이 종이와 사본만 있으면 되살립니다.', ask('paper')), out,
@@ -395,29 +476,33 @@ function learn(box) {
 }
 
 // ── 틀
-let bars = [];
-function progressBox() { const b = h('div'); b.append(progress() || ''); bars.push(b); return b; }
+function progressBox() { return h('div.drc-progress-box', progress() || ''); }
 const pages = { home, restore, drills, exercise, items, stores, paper, history, learn };
 const nav = [{ id: 'now', label: '지금', icon: 'home', items: [{ id: 'home', label: '첫 화면', icon: 'home', href: '#/home' }, { id: 'items', label: '지킬 것', icon: 'box', href: '#/items' }, { id: 'stores', label: '보관하는 곳', icon: 'data', href: '#/stores' }] },
   { id: 'back', label: '되살리기', icon: 'refresh', items: [{ id: 'restore', label: '되살리기', icon: 'refresh', href: '#/restore' }, { id: 'drills', label: '되살려 보기', icon: 'check', href: '#/drills' }, { id: 'exercise', label: '재해 훈련', icon: 'list', href: '#/exercise' }, { id: 'paper', label: '복구 종이', icon: 'ticket', href: '#/paper' }] },
   { id: 'more', label: '기록과 설명', icon: 'list', items: [{ id: 'history', label: '기록', icon: 'list', href: '#/history' }, { id: 'learn', label: '배우기', icon: 'info', href: '#/learn' }] }];
 function show(item) {
-  at = item; page = item ? item.id : (location.hash.match(/^#\/(\w+)/) || [])[1] || 'home'; bars = [];
+  at = item; page = item ? item.id : (location.hash.match(/^#\/(\w+)/) || [])[1] || 'home';
   document.title = `${item ? item.label : '노아'} · 노아`; tell();
   view.show(box => (pages[page] || home)(box));
 }
 let seen = '', seenEx = '';
 async function refresh(draw = true) {
   if (dead) return;
-  state = await get('/api/state');
-  for (const b of bars) b.replaceChildren(progress() || '');
-  const v = state.verdict, sum = JSON.stringify([v.answer, v.cells.map(c => [c.state, c.word, c.untested]), v.paper, state.jobs, state.runs.length, state.drills.length]);
+  const next = await get('/api/state');
+  const targetChanged = state.target.name !== next.target.name;
+  const showProgress = state.jobs.length || next.jobs.length;
+  state = next;
+  if (showProgress) {
+    for (const b of shell.main.querySelectorAll('.drc-progress-box')) b.replaceChildren(progress() || '');
+  }
+  const v = state.verdict, sum = JSON.stringify([v.answer, v.cells.map(c => [c.state, c.word, c.untested]), v.paper, state.load, state.jobs, state.runs.at(-1)?.id, state.drills.at(-1)?.id, state.done.at(-1)?.id, state.now?.slice(0, 16)]);
   if (draw && sum !== seen && page === 'home' && !document.activeElement?.closest?.('.drc input, .drc textarea, .drc-hello')) { const keep = [...out.childNodes], y = scrollY; view.show(box => home(box)); out.replaceChildren(...keep); scrollTo(0, y); }
   const ex = JSON.stringify([state.exercise, state.opened]);
   if (draw && page === 'exercise' && ex !== seenEx && !document.activeElement?.closest?.('.drc input, .drc select')) { const y = scrollY; view.show(box => exercise(box)); scrollTo(0, y); }
   seenEx = ex;
   seen = sum;
-  shell?.setTarget({ name: plain(state.target.name) || '이 컴퓨터', icon: 'server' });
+  if (targetChanged) shell?.setTarget({ name: plain(state.target.name) || '이 컴퓨터', icon: 'server' });
 }
 function locked(text) {
   dead = true; sessionStorage.removeItem(KEY);

@@ -396,7 +396,7 @@ func (a *App) manifest(snap string) string { return a.path("manifests", snap+".g
 
 // saveRecords 는 노아의 설정과 기록과 이 사본의 기록표를 같은 저장소에 넣는다. 비밀은 넣지 않는다.
 func (a *App) saveRecords(ctx context.Context, x engine.Session, item, snap, truth, name string) error {
-	d, err := os.MkdirTemp(a.path("tmp"), "records-")
+	d, err := os.MkdirTemp(a.path("tmp"), "records-"+a.tempTag)
 	if err != nil {
 		return err
 	}
