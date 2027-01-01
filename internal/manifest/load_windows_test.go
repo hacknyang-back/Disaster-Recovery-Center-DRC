@@ -96,3 +96,35 @@ func TestUsualReleasesDuplicateVolumes(t *testing.T) {
 		t.Fatalf("디스크 핸들 누수 %d -> %d", before, got)
 	}
 }
+
+func TestVolumeWatchLifecycle(t *testing.T) {
+	root := t.TempDir()
+	var start, end uint32
+	count := windows.NewLazySystemDLL("kernel32.dll").NewProc("GetProcessHandleCount")
+	read := func(dst *uint32) {
+		if ok, _, err := count.Call(uintptr(windows.CurrentProcess()), uintptr(unsafe.Pointer(dst))); ok == 0 {
+			t.Fatal(err)
+		}
+	}
+	read(&start)
+	for range 128 {
+		stop, err := WatchChangeTime(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if again, e := WatchChangeTime(root); e == nil {
+			again()
+			stop()
+			t.Fatal("동시 디스크 감시")
+		}
+		stop()
+		if watched.root != 0 || watched.serial != 0 {
+			t.Fatal("디스크 반환 누락")
+		}
+	}
+	read(&end)
+	t.Logf("volume watch + duplicate rejection ×128: %d -> %d", start, end)
+	if end > start+8 {
+		t.Fatal("반복 감시 핸들 누적")
+	}
+}
