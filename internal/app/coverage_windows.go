@@ -24,13 +24,14 @@ import (
 // coverage는 설명용이다. 판정은 계속 원본 기록표와 격리 시험으로만 한다.
 // 항목마다 마지막 한 건만 남기고, 사본 번호가 다르면 쓰지 않는다.
 type coverage struct {
-	Snapshot   string       `json:"snapshot"`
-	NewFolders core.Problem `json:"new_folders"`
-	Excluded   core.Problem `json:"excluded"`
-	Locked     core.Problem `json:"locked"`
-	Denied     core.Problem `json:"denied"`
-	Previous   int64        `json:"previous"`
-	Deleted    int64        `json:"deleted"`
+	Snapshot      string       `json:"snapshot"`
+	NewFolders    core.Problem `json:"new_folders"`
+	Excluded      core.Problem `json:"excluded"`
+	Locked        core.Problem `json:"locked"`
+	Denied        core.Problem `json:"denied"`
+	PreviousBytes int64        `json:"previous_bytes"`
+	Previous      int64        `json:"previous"`
+	Deleted       int64        `json:"deleted"`
 }
 
 func samplePath(p *core.Problem, n string) {
@@ -140,6 +141,7 @@ func (c *coverage) changes(prev, next *manifest.Table) {
 		return
 	}
 	c.Previous = prev.Files()
+	c.PreviousBytes = prev.Head.Bytes
 	// 두 기록표의 이름은 정렬되어 있다. 대형 자료에서도 세 번째 색인을 만들지 않는다.
 	old := prev.Entries
 	lost := func(e manifest.Entry) {
@@ -177,8 +179,13 @@ func (a *App) coveragePath(item string) string { return a.path("coverage-" + dig
 
 type folderStatus struct {
 	*coverage
-	Last *core.Run `json:"last,omitempty"`
-	Good time.Time `json:"good,omitzero"`
+	Last       *core.Run `json:"last,omitempty"`
+	Good       time.Time `json:"good,omitzero"`
+	PriorScope bool      `json:"prior_scope,omitempty"`
+	GoodID     string    `json:"good_id,omitempty"`
+	Remote     time.Time `json:"remote,omitzero"`
+	Sent       time.Time `json:"sent,omitzero"`
+	Lag        bool      `json:"lag,omitempty"`
 }
 
 func (a *App) coverageOf(s State) map[string]*folderStatus {
@@ -186,14 +193,44 @@ func (a *App) coverageOf(s State) map[string]*folderStatus {
 	if s.Broken {
 		return out
 	}
+	scopes := map[string]core.Scope{}
+	var office, far string
+	for _, store := range s.Target.Stores {
+		switch store.Place {
+		case core.PlaceOffice:
+			office = store.ID
+		case core.PlaceFar:
+			far = store.ID
+		}
+	}
 	for _, it := range s.Target.Items {
 		if it.Kind == "folder" {
 			out[it.ID] = &folderStatus{}
+			scopes[it.ID] = it.Scope
 		}
 	}
-	for _, e := range a.Evidence() {
+	eligible := map[string]*core.Run{}
+	evs := a.Evidence()
+	pending := map[string]bool{}
+	for _, e := range evs {
+		if e.Check != nil && e.Check.What == "ack" {
+			pending[e.Check.Value.Run] = true
+		}
+	}
+	blocked := map[string]bool{}
+	for _, e := range evs {
 		r := e.Run
-		if r == nil || r.Job != "backup" {
+		if r != nil && r.Job == "copy" && far != "" && r.Store == far && r.Result == core.ResOK && !r.End.After(s.Now) {
+			for _, h := range r.Holds {
+				good := eligible[h.Snapshot]
+				f := out[h.Item]
+				if f != nil && good != nil && good.Item == h.Item && good.AsOf.Equal(h.AsOf) && h.AsOf.After(f.Remote) {
+					f.Remote = h.AsOf
+					f.Sent = r.End
+				}
+			}
+		}
+		if r == nil || r.Job != "backup" || r.Store != office || office == "" {
 			continue
 		}
 		f := out[r.Item]
@@ -201,11 +238,23 @@ func (a *App) coverageOf(s State) map[string]*folderStatus {
 			continue
 		}
 		f.Last = r
-		if r.Result == core.ResOK && r.Snapshot != "" && len(r.Problems) == 0 && !r.SuddenChange {
+		if r.Scope == nil || !strings.EqualFold(r.Scope.Path, scopes[r.Item].Path) {
+			continue
+		}
+		if r.SuddenChange && !pending[r.ID] {
+			blocked[r.Item] = true
+		}
+		if r.Result == core.ResOK && r.Snapshot != "" && len(r.Problems) == 0 && !r.SuddenChange && !blocked[r.Item] && !r.AsOf.IsZero() && !r.AsOf.After(s.Now) {
 			f.Good = r.AsOf
+			f.GoodID = r.Snapshot
+			f.PriorScope = !r.Scope.Same(scopes[r.Item])
+			if !f.PriorScope {
+				eligible[r.Snapshot] = r
+			}
 		}
 	}
 	for id, f := range out {
+		f.Lag = far != "" && f.Good.After(f.Remote)
 		if f.Last == nil || f.Last.Snapshot == "" {
 			continue
 		}
@@ -285,3 +334,5 @@ func (a *App) checkAttributes(ctx context.Context, item string, r *Restored) {
 		r.Text += fmt.Sprintf(". 추가 데이터 스트림이 있는 원본 항목 %d개", stored.Attributes.Streams)
 	}
 }
+
+func shrunk(before, after int64) bool { return before >= 1<<20 && after < before/2 }

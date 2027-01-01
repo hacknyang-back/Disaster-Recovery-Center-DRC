@@ -112,6 +112,10 @@ func (x winSession) Restore(ctx context.Context, id, sub string, into engine.Emp
 func openWindows(o Options) (*App, error) {
 	a, err := Open(o)
 	if err == nil {
+		if err := a.readLoad(); err != nil {
+			_ = a.Close()
+			return nil, err
+		}
 		a.plat = windowsDrill{a.plat, kopia.Engine{Path: a.o.Engine, TempDir: a.path("tmp"), TempTag: a.tempTag}}
 		a.eng = overShare{a.eng, a.path("work"), a.tempTag, a.reach}
 	}

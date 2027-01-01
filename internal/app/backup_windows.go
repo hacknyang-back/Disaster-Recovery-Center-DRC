@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/workload"
 	"os"
 	"path"
 	"path/filepath"
@@ -33,26 +34,38 @@ import (
 // RunWindows 는 복사와 잠금 관리를 별도로 돌린다. VSS와 되살리기는 한 번에 하나씩 한다.
 func (a *App) RunWindows(ctx context.Context, schedule bool) {
 	var remote sync.WaitGroup
-	remote.Go(func() { a.lane(ctx, true, schedule, a.wakeFar, a.planFar) })
-	defer remote.Wait()
+	remote.Go(func() { a.windowsLane(ctx, true, schedule, a.wakeFar, a.planFar) })
+	a.windowsLane(ctx, false, schedule, a.wake, a.plan)
+	remote.Wait()
+}
+
+func (a *App) windowsLane(ctx context.Context, far, schedule bool, wake <-chan struct{}, plan func()) {
 	tick := time.NewTicker(15 * time.Second)
 	defer tick.Stop()
 	for {
 		if schedule {
-			a.plan()
+			plan()
 		}
 		for {
 			a.mu.Lock()
-			i := slices.IndexFunc(a.jobs, func(j *Job) bool { return !j.far })
+			paused := a.now().Before(a.pauseUntil)
+			i := slices.IndexFunc(a.jobs, func(j *Job) bool { return j.far == far && !(paused && heldJob(j)) })
 			if i < 0 || ctx.Err() != nil {
 				a.mu.Unlock()
 				break
 			}
 			j := a.jobs[i]
 			jctx, cancel := context.WithCancel(ctx)
+			if heldJob(j) {
+				jctx = workload.With(jctx, a.loadMode)
+			}
 			j.cancel, j.Start = cancel, a.now()
 			a.mu.Unlock()
-			res, err := a.doWindows(jctx, j)
+			run := j.do
+			if !far {
+				run = a.doWindows
+			}
+			res, err := run(jctx, j)
 			cancel()
 			a.mu.Lock()
 			j.Result, j.End, j.cancel = res, a.now(), nil
@@ -67,7 +80,7 @@ func (a *App) RunWindows(ctx context.Context, schedule bool) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-a.wake:
+		case <-wake:
 		case <-tick.C:
 		}
 	}
@@ -291,10 +304,12 @@ func (a *App) backupWindows(ctx context.Context, j *Job, it core.Item, s core.St
 
 	a.step(j, "원본을 읽어 기록표를 만듭니다")
 	h := a.plat.Describe()
+	built := workload.Time(ctx, "build_ns")
 	t, notes, err := manifest.Build(ctx, from, core.ManifestHead{Item: it.ID, AsOf: r.AsOf.UTC(), Scope: it.Scope, Host: h.Name, OS: h.OS}, o)
 	if err != nil {
 		return nil, err
 	}
+	built()
 	hidden, err := hideDenied(t, &notes, from, may)
 	if err != nil {
 		return nil, err
@@ -313,9 +328,11 @@ func (a *App) backupWindows(ctx context.Context, j *Job, it core.Item, s core.St
 		return nil, err
 	}
 	a.step(j, "그사이 바뀐 것이 있는지 다시 봅니다")
+	settled := workload.Time(ctx, "settle_ns")
 	if err := t.Settle(ctx, from, nil); err != nil {
 		return nil, err
 	}
+	settled()
 	if _, err := hideDenied(t, nil, from, may); err != nil {
 		return nil, err
 	}
@@ -327,16 +344,18 @@ func (a *App) backupWindows(ctx context.Context, j *Job, it core.Item, s core.St
 	checkStoredCount(t, snap, r)
 	view.Snapshot = snap.ID
 	view.changes(o.Prev, t)
-	r.SuddenChange = sudden(past, *r) || view.Deleted >= 5 && view.Deleted*5 >= view.Previous
+	r.SuddenChange = sudden(past, *r) || shrunk(view.PreviousBytes, r.Bytes) || view.Deleted >= 5 && view.Deleted*5 >= view.Previous
 	if r.Result = core.ResOK; len(r.Problems) > 0 {
 		r.Result = core.ResPartial
 	}
 
 	a.step(j, "기록표와 설정을 함께 저장합니다")
+	written := workload.Time(ctx, "manifest_write_ns")
 	safeNames(t)
 	if err := t.Write(a.manifest(snap.ID)); err != nil {
 		return nil, err
 	}
+	written()
 	if err := a.saveRecords(ctx, x, it.ID, snap.ID, a.manifest(snap.ID), drill.ManifestName); err != nil {
 		return nil, err
 	}
@@ -354,6 +373,15 @@ func (a *App) backupWindows(ctx context.Context, j *Job, it core.Item, s core.St
 		return nil, nil
 	}
 	if k, ok := a.keep(*r, all); ok {
+		// 정상 폴더 사본과 그 기록표는 자동 정리에서 제외한다. 보존 설정은 그대로 둔다.
+		for _, q := range all {
+			if q.Tags["kind"] == "folder" && q.Failed == 0 {
+				k.Always = append(k.Always, q.ID)
+			}
+		}
+		if len(engine.Expired(all, k)) == 0 {
+			return all, nil
+		}
 		a.step(j, "오래된 사본을 정리합니다")
 		if _, err := x.Prune(ctx, k); err != nil && ctx.Err() == nil {
 			a.mu.Lock()

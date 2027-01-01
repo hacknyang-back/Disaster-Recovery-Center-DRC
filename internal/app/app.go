@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/workload"
 	"net"
 	"os"
 	"path/filepath"
@@ -37,12 +38,14 @@ type Options struct {
 }
 
 type App struct {
-	tempTag string // Windows 상태 폴더에서 노아가 만든 임시 자료의 이름표
-	o       Options
-	plat    platform.Platform
-	eng     engine.Engine
-	lock    net.Listener // 이 상태 폴더를 쓰는 일꾼은 하나뿐이다
-	ledger  *core.Ledger
+	loadMode   workload.Settings
+	pauseUntil time.Time
+	tempTag    string // Windows 상태 폴더에서 노아가 만든 임시 자료의 이름표
+	o          Options
+	plat       platform.Platform
+	eng        engine.Engine
+	lock       net.Listener // 이 상태 폴더를 쓰는 일꾼은 하나뿐이다
+	ledger     *core.Ledger
 
 	mu      sync.Mutex
 	target  core.Target

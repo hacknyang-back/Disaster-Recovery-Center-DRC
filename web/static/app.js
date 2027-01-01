@@ -106,8 +106,27 @@ function hello(box) {
 
 // ── 첫 화면
 const ACT = { add_far: '#/stores', paper: '#/paper', lock: '#/stores', goal: '#/items', add_item: '#/items' };
+function backupControls() {
+  const m = state.load;
+  if (!m) return null;
+  const choose = async action => {
+    await post('/api/windows/load', { action });
+    await refresh(false); show(at);
+  };
+  return h('section.hn-panel.drc-pad', h('div.drc-row',
+    h('strong.grow', m.until ? '다음 백업과 전송 대기 중' : m.gentle ? '저부하 백업' : '일반 백업'),
+    button(m.gentle ? '일반으로 전환' : '저부하로 전환', () => choose(m.gentle ? 'normal' : 'gentle')),
+    button(m.until ? '지금 재개' : '30분 일시정지', () => choose(m.until ? 'resume' : 'pause'))),
+    m.until ? h('p', when(m.until) + '부터 자동 재개합니다. 일꾼을 다시 켜도 재개합니다.') : null,
+    h('p.drc-note', '진행 중인 작업은 마칩니다. 다음 백업과 복사부터 적용하며 복원과 잠금 연장은 계속합니다.'),
+    m.gentle ? h('p.drc-note', '해시와 전송을 각각 한 줄로 처리합니다. 전송은 초당 최대 4 MiB이며 더 낮게 정한 한도를 지킵니다. 완료가 늦어질 수 있습니다.') : null);
+}
 function answer(v) {
-  const a = v.answer, n = a.next, it = n.item && itemOf(n.item);
+  const lag = Object.values(state.protection || {}).some(f => f.lag);
+  const a = lag && v.answer.color === 'green' ? { ...v.answer, color: 'yellow', word: '원격 사본 확인 필요',
+    reasons: ['최근 로컬 사본을 다른 장소에 보냈다는 기록이 없습니다.', ...(v.answer.reasons || [])],
+    next: { code: 'add_far', text: '원격 복사 확인하기' } } : v.answer;
+  const n = a.next, it = n.item && itemOf(n.item);
   let act = null;
   if (n.code === 'drill' && it) act = button(n.text, () => drillNow(it, n.store), '.primary');
   else if (n.code === 'backup' && it) act = button(n.text, () => backupNow(it), '.primary');
@@ -146,15 +165,26 @@ function protection(it, v) {
   const causes = { file_unreadable: '읽지 못함', file_changing: '백업 중 바뀜', file_special: '지원하지 않는 파일이나 링크', file_bad_name: '담지 못한 이름', db_folder: '사용 중인 DB 폴더', must_missing: '필수 자료 없음' };
   const issues = (r?.problems || []).filter(p => causes[p.code]);
   const far = state.target.stores.find(s => s.place === 'far');
+  const remoteProof = far && v.cells.find(c => c.item === it.id && c.store === far.id)?.proven;
+  const lock = far && v.locks?.[far.id];
   const copy = far && state.done.findLast(j => j.kind === 'copy' && j.store === far.id);
   const scoped = r?.scope?.exclude?.length || r?.scope?.volatile?.length;
   const last = !r ? '기록 없음' : r.result === 'partial' ? '일부 누락 또는 확인 필요' :
     r.result !== 'ok' ? '끝내지 못함' : r.sudden_change ? '큰 변화 확인 필요' : scoped ? '정한 범위만 백업' : '백업 완료';
   return h('div.drc-stack',
     h('p.drc-path', '보호 중인 폴더 · ', plain(it.scope.path)),
-    h('dl.drc-axes', h('dt', '마지막 백업'), h('dd', latest ? when(latest) + ' · ' + last : last),
-      h('dt', '마지막 정상 백업'), h('dd', f.good ? when(f.good) + ' (' + since(f.good) + ')' : '아직 없음'),
+    h('dl.drc-axes', h('dt', '마지막 백업 시도'), h('dd', latest ? when(latest) + ' · ' + last : last),
+      h('dt', '마지막 정상 백업'), h('dd', f.good ? when(f.good) + ' (' + since(f.good) + ')' + (f.prior_scope ? ' · 이전 범위' : '') : '아직 없음'),
+      h('dt', '정상 원격 사본'), h('dd', !far ? '설정 안 함' : f.remote ? when(f.remote) + ' 자료 · ' + since(f.remote) : '확인할 수 없음'),
+      h('dt', '원격 전송 완료'), h('dd', f.sent ? when(f.sent) : '정상 사본 전송 기록 없음'),
+      h('dt', '원격 잠금'), h('dd', lock?.text || (far ? '확인할 수 없음' : '설정 안 함')),
+      h('dt', '원격 복원 검증'), h('dd', remoteProof ? when(remoteProof.tested_at) + ' · ' + when(remoteProof.as_of) + ' 사본' : '검증 기록 없음'),
+      h('dt', '복구 준비'), h('dd', v.paper?.text || '복구 종이 확인 필요'),
       h('dt', '마지막 복원 검증'), h('dd', verified ? when(verified) + ' · 아래에서 사본 날짜를 확인하세요' : '아직 확인하지 못함')),
+    h('p.drc-note', '마지막 정상 백업은 로컬 기준입니다. 이후에 바뀐 내용은 잃을 수 있습니다. 검증 시각은 아래에서 실제로 복원한 사본에만 해당합니다.'),
+    f.lag ? h('p', badge('yellow', '원격 사본이 뒤처졌습니다'), ' ', h('a', { href: '#/stores' }, '연결 확인 후 지금 복사')) : null,
+    f.previous_bytes >= 1048576 && r?.snapshot && (r.bytes || 0) < f.previous_bytes / 2 ? h('p', '파일 용량이 절반 미만으로 줄었습니다. 올바른 폴더인지 확인하세요.') : null,
+    (r?.sudden_change || r?.result === 'partial') && f.good ? h('p', h('a', {href:'#/restore'}, '되살리기에서 ' + when(f.good) + ' 정상 사본을 찾아 새 폴더에 복원하세요.')) : null,
     f.previous && r?.snapshot && f.previous > (r.files || 0) ? h('p', '파일 ' + num(f.previous) + '개에서 ' + num(r.files) + '개로 줄었습니다.') : null,
     f.deleted ? h('p', '이전 이름으로 찾을 수 없는 파일 ' + num(f.deleted) + '개. 삭제하거나 옮겼는지 확인하세요.') : null,
     names('새 하위 폴더', f.new_folders),
@@ -177,7 +207,7 @@ function home(box) {
   const v = state.verdict;
   if (!state.target.items.length || !state.target.stores.length) return hello(box);
   const sudden = state.runs.filter(r => r.sudden_change && !state.checks.some(c => c.what === 'ack' && c.value.run === r.id));
-  box.append(h('div.drc', out, progress(), state.broken ? panel('기록장이 깨졌습니다', h('p', '무엇이 되살아났는지 알 수 없어 모두 "모름"입니다. 백업은 정한 시각에 계속합니다. 새로 시작하면 깨진 기록장은 옆에 옮겨 두고, 사본은 그대로 둡니다.'), h('div.drc-row', button('기록장을 새로 시작하기', () => post('/api/records/reset').then(refresh).then(() => { show(at); good('기록장', '새로 시작했습니다. 곧 다시 백업하고 되살려 봅니다'); }), '.primary'))) : null, ...(v.alarms || []).map(a => h('section.hn-panel.drc-pad', badge('red', '경보'), ' ', plain(a.text))), answer(v),
+  box.append(h('div.drc', out, progress(), state.broken ? panel('기록장이 깨졌습니다', h('p', '무엇이 되살아났는지 알 수 없어 모두 "모름"입니다. 백업은 정한 시각에 계속합니다. 새로 시작하면 깨진 기록장은 옆에 옮겨 두고, 사본은 그대로 둡니다.'), h('div.drc-row', button('기록장을 새로 시작하기', () => post('/api/records/reset').then(refresh).then(() => { show(at); good('기록장', '새로 시작했습니다. 곧 다시 백업하고 되살려 봅니다'); }), '.primary'))) : null, ...(v.alarms || []).map(a => h('section.hn-panel.drc-pad', badge('red', '경보'), ' ', plain(a.text))), answer(v), backupControls(),
     ...sudden.slice(-1).map(r => { const why = input('', { placeholder: '예: 사진을 정리해서 옮겼음', 'aria-label': '무엇을 했는지' }); return panel('갑자기 많이 바뀌었습니다', h('p', suddenText(r)), h('div.drc-row', h('div.grow', why), button('내가 한 일이 맞음', () => post('/api/ack', { run: r.id, reason: why.value }).then(refresh).then(() => good('확인', '기록에 남겼습니다'))))); }),
     h('div.drc-cols', state.target.items.map(it => panel(label(it), protection(it, v), ...v.cells.filter(c => c.item === it.id).map(c => cell(c)),
       h('div.drc-row', button('지금 백업', () => backupNow(it)), button('지금 되살려 보기', () => drillNow(it)), h('a.hn-btn.ghost', { href: '#/items' }, '고치기')),
@@ -458,7 +488,7 @@ async function refresh(draw = true) {
   if (dead) return;
   state = await get('/api/state');
   for (const b of bars) b.replaceChildren(progress() || '');
-  const v = state.verdict, sum = JSON.stringify([v.answer, v.cells.map(c => [c.state, c.word, c.untested]), v.paper, state.jobs, state.runs.at(-1)?.id, state.drills.at(-1)?.id, state.done.at(-1)?.id, state.now?.slice(0, 16)]);
+  const v = state.verdict, sum = JSON.stringify([v.answer, v.cells.map(c => [c.state, c.word, c.untested]), v.paper, state.load, state.jobs, state.runs.at(-1)?.id, state.drills.at(-1)?.id, state.done.at(-1)?.id, state.now?.slice(0, 16)]);
   if (draw && sum !== seen && page === 'home' && !document.activeElement?.closest?.('.drc input, .drc textarea, .drc-hello')) { const keep = [...out.childNodes], y = scrollY; view.show(box => home(box)); out.replaceChildren(...keep); scrollTo(0, y); }
   const ex = JSON.stringify([state.exercise, state.opened]);
   if (draw && page === 'exercise' && ex !== seenEx && !document.activeElement?.closest?.('.drc input, .drc select')) { const y = scrollY; view.show(box => exercise(box)); scrollTo(0, y); }

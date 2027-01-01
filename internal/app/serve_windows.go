@@ -260,17 +260,28 @@ func (d *desk) serve(r *http.Request) (*kept, error) {
 		return keep(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { answer(w, v) }), r), nil
 	}
 	route := r.Method + " " + r.URL.Path
-	if who == nil && (slices.Contains(farRoutes, route) || slices.Contains([]string{"GET /api/state", "GET /api/dirs", "POST /api/folder", "POST /api/setup", "POST /api/office", "POST /api/office/move", "POST /api/restore", "POST /api/item"}, route)) {
+	if who == nil && (route == "POST /api/windows/load" || slices.Contains(farRoutes, route) || slices.Contains([]string{"GET /api/state", "GET /api/dirs", "POST /api/folder", "POST /api/setup", "POST /api/office", "POST /api/office/move", "POST /api/restore", "POST /api/item"}, route)) {
 		return nil, errors.New("누가 부탁했는지 알 수 없습니다. 시작 메뉴에서 노아를 다시 여세요")
 	}
 	switch route {
+	case "POST /api/windows/load":
+		var q struct{ Action string }
+		if err := decode(r, &q); err != nil {
+			return nil, err
+		}
+		v, err := d.a.setLoad(q.Action)
+		if err != nil {
+			return nil, err
+		}
+		return give(v)
 	case "GET /api/state":
 		s := d.a.State()
 		s.Home = who.Home() // 서비스 계정의 폴더가 아니라 화면을 연 사람의 폴더다
 		return give(struct {
 			State
+			Load       loadStatus               `json:"load"`
 			Protection map[string]*folderStatus `json:"protection"`
-		}{s, d.a.coverageOf(s)})
+		}{s, d.a.windowsLoad(), d.a.coverageOf(s)})
 	case "GET /api/dirs":
 		v, err := dirsFor(who, r.URL.Query().Get("path"))
 		if err != nil {
