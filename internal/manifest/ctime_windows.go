@@ -66,12 +66,22 @@ var usual = sync.OnceValue(func() map[uint32]windows.Handle {
 	sys, _ := windows.GetSystemWindowsDirectory()
 	me, _ := os.Executable()
 	for _, p := range []string{sys, me, os.TempDir()} {
-		if h, n, err := diskOf(p); err == nil && all[n] == 0 {
-			all[n] = h
-		}
+		rememberVolume(all, p)
 	}
 	return all
 })
+
+func rememberVolume(all map[uint32]windows.Handle, p string) {
+	h, n, err := diskOf(p)
+	if err != nil {
+		return
+	}
+	if all[n] != 0 {
+		_ = windows.CloseHandle(h)
+		return
+	}
+	all[n] = h
+}
 
 const share = windows.FILE_SHARE_READ | windows.FILE_SHARE_WRITE | windows.FILE_SHARE_DELETE
 

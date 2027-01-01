@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/workload"
 	"hash/fnv"
 	"io"
 	"io/fs"
@@ -33,7 +34,6 @@ type Entry = core.ManifestEntry
 type Table struct {
 	Head    core.ManifestHead
 	Entries []Entry // 경로 순서
-	ctime   map[string]int64
 }
 
 var (
@@ -189,19 +189,43 @@ func Name(e Entry) string {
 }
 
 // hashFile 은 보통 파일만 읽는다. 훑은 뒤에 이름이 파이프나 링크로 바뀌어 있으면 읽지 않는다. 파이프는 영영 끝나지 않는다.
+var smallBuffers = sync.Pool{New: func() any { b := make([]byte, 8192); return &b }}
+var bigBuffers = sync.Pool{New: func() any { b := make([]byte, 1<<20); return &b }}
+
 func hashFile(ctx context.Context, p string) (string, error) {
 	f, err := openPlain(p)
 	if err != nil {
 		return "", err
 	}
 	defer f.Close()
-	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() {
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() {
 		return "", errors.New("보통 파일이 아닙니다")
 	}
-	h, buf := sha256.New(), make([]byte, 1<<20)
+	pool := &smallBuffers
+	if st.Size() > 8192 {
+		pool = &bigBuffers
+	}
+	ptr := pool.Get().(*[]byte)
+	buf := *ptr
+	defer func() { clear(buf); pool.Put(ptr) }()
+	h := sha256.New()
+	record := workload.Get(ctx).Measure
+	var start time.Time
 	for ctx.Err() == nil {
+		if record != nil {
+			start = time.Now()
+		}
 		n, err := f.Read(buf)
+		if record != nil {
+			record("source_bytes", int64(n))
+			record("source_ns", time.Since(start).Nanoseconds())
+			start = time.Now()
+		}
 		h.Write(buf[:n])
+		if record != nil {
+			record("hash_ns", time.Since(start).Nanoseconds())
+		}
 		if err == io.EOF {
 			return hex.EncodeToString(h.Sum(nil)), nil
 		}
@@ -235,7 +259,7 @@ func Build(ctx context.Context, root string, head core.ManifestHead, o Options) 
 	if looksLikeDB(root) || slices.Contains(o.LiveDBs, root) {
 		return nil, n, ErrIsDB
 	}
-	t := &Table{Head: head, ctime: map[string]int64{}}
+	t := &Table{Head: head}
 	t.Head.Format = core.FormatManifest
 	prev := map[string]Entry{}
 	var racy int64
@@ -264,7 +288,6 @@ func Build(ctx context.Context, root string, head core.ManifestHead, o Options) 
 			return
 		}
 		e := entryOf(rel, i)
-		t.ctime[rel] = ctime(i)
 		if e.Type != "d" {
 			e.Chg = ctime(i)
 		}
@@ -294,7 +317,7 @@ func Build(ctx context.Context, root string, head core.ManifestHead, o Options) 
 				e.Why = WhyUnreadable
 			}
 		case e.Type == "f":
-			if had && old.Hash != "" && old.Chg == e.Chg && e.Chg < racy && turn(rel) != o.Round%rounds {
+			if had && old.Hash != "" && old.Chg == e.Chg && e.Chg != 0 && e.Chg < racy && turn(rel) != o.Round%rounds {
 				e.Hash = old.Hash
 				break
 			}
@@ -370,7 +393,14 @@ func turn(rel string) int {
 
 func each(ctx context.Context, todo []int, do func(int)) error {
 	ch, wg := make(chan int), sync.WaitGroup{}
-	for range max(1, runtime.NumCPU()) {
+	if len(todo) == 0 {
+		return ctx.Err()
+	}
+	workers := min(len(todo), runtime.GOMAXPROCS(0))
+	if workload.Get(ctx).Gentle {
+		workers = 1
+	}
+	for range workers {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -423,13 +453,13 @@ func (t *Table) Settle(ctx context.Context, root string, live []string) error {
 			return
 		}
 		o := &t.Entries[k]
-		if o.Type != e.Type || o.Size != e.Size || o.Mod != e.Mod || o.Type != "d" && t.ctime[rel] != ctime(i) {
+		if o.Type != e.Type || o.Size != e.Size || o.Mod != e.Mod || o.Type != "d" && o.Chg != e.Chg {
 			// 엔진이 담은 것은 이 시각의 파일이다. 앞의 시각을 적어 두면, 그 뒤에 시각이 안 바뀌게 쓴 것을 다음 백업이 알아채지 못한다
 			o.Type, o.Size, o.Mod, o.Chg = e.Type, e.Size, max(o.Mod, e.Mod), e.Chg
 			if o.Vol = o.Vol && e.Type != "d"; !o.Vol && o.Why == "" {
 				o.Hash, o.Why = "", WhyChanging
 			}
-		} else if o.Type == "f" && o.Hash != "" && e.Chg > fresh {
+		} else if o.Type == "f" && o.Hash != "" && (e.Chg == 0 || e.Chg > fresh) {
 			again = append(again, k)
 		}
 	}, func(string) {})
@@ -444,7 +474,7 @@ func (t *Table) Settle(ctx context.Context, root string, live []string) error {
 	}); err != nil {
 		return err
 	}
-	left := t.Entries[:0:0]
+	left := t.Entries[:0]
 	for i, o := range t.Entries {
 		if i < len(seen) && !seen[i] && (o.Why == "" || o.Why == WhyChanging) {
 			if Match(t.Head.Scope.Volatile, Name(o)) {

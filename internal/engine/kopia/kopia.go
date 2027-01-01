@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/workload"
 	"io"
 	"os"
 	"path"
@@ -231,6 +232,10 @@ func (x *session) start1(ctx context.Context, c proc.Cmd) ([]byte, string, error
 	c.Path, c.Args, c.Dir = x.e.Path, append(global, c.Args...), x.dir
 	c.Env = []string{"HOME=" + x.dir, "TMPDIR=" + x.dir, "TZ=UTC", "LC_ALL=C.UTF-8", "KOPIA_CHECK_FOR_UPDATES=false", "SSL_CERT_DIR=/etc/ssl/certs",
 		"KOPIA_PASSWORD=" + x.sec.Password.Reveal(), "AWS_ACCESS_KEY_ID=" + x.sec.AccessKey, "AWS_SECRET_ACCESS_KEY=" + x.sec.SecretKey.Reveal()}
+	if workload.Get(ctx).Gentle {
+		c.Env = append(c.Env, "GOMAXPROCS=1")
+	}
+	defer workload.Time(ctx, "kopia_ns")()
 	watched, stop, lost := whileThere(ctx, x.repo, time.Second)
 	r, err := proc.Run(watched, c)
 	stop()

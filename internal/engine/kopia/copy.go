@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/workload"
 	"io"
 	"io/fs"
 	"os"
@@ -182,13 +183,22 @@ func (x *session) CopyTo(ctx context.Context, dst engine.Repo, sec engine.Secret
 	defer root.Close()
 	c := s3.New(dst, sec)
 	defer c.Close()
-	c.Limit = lim.UploadBytesPerSec // 작은 조각과 큰 조각이 같은 한도를 나눠 쓴다
+	c.Limit = lim.UploadBytesPerSec
+	parallel := senders
+	if workload.Get(ctx).Gentle {
+		parallel = 1
+		if c.Limit <= 0 || c.Limit > 4<<20 {
+			c.Limit = 4 << 20
+		}
+	}
 
 	// 다른 장소에 있는 것. 우리만 올리므로 한 번 보고 외워 둔다
+	listed := workload.Time(ctx, "remote_list_ns")
 	there := map[string]int64{}
 	if err = c.List(ctx, "", func(o s3.Object) error { there[o.Name] = o.Size; return nil }); err != nil {
 		return
 	}
+	listed()
 	st.Already = int64(len(there))
 	st.Heads = map[string][]byte{}
 	for _, h := range heads { // 다른 저장소의 조각과 섞이지 않게 머리부터 견준다
@@ -249,7 +259,7 @@ func (x *session) CopyTo(ctx context.Context, dst engine.Repo, sec engine.Secret
 		defer stop(nil)
 		work := make(chan blob)
 		var wg sync.WaitGroup
-		for range senders {
+		for range parallel {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
@@ -400,7 +410,7 @@ func put(ctx context.Context, c *s3.Client, root *os.Root, b blob) error {
 		if _, err := f.Seek(0, io.SeekStart); err != nil {
 			return err
 		}
-		err := c.Put(ctx, b.name, f)
+		err := c.Put(ctx, b.name, workload.Repository(ctx, f))
 		switch {
 		case err == nil:
 			return nil
