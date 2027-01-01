@@ -9,8 +9,30 @@
 ### 후속 검증 범위
 
 - 실험실에서 복구 종이의 값만으로 복원하는 명령 시험은 통과했습니다. 실제 초보자의 첫 화면 30초 이해도와 안내서 단독 복구는 참여자가 없어 NOT RUN입니다.
-- 60분 뒤 남는 핸들 증가가 계속되는지 확인해야 합니다. 8회 재시작 시험에서 이벤트와 스레드 핸들이 일부 남았습니다. 120분 이상과 8시간 시험은 NOT RUN입니다.
+- 60분 시험의 Go 시험 프로세스와 실행 파일 장기 시험의 drc.exe는 측정 대상이 다릅니다. 이전 핸들 증가의 정확한 소유자와 8시간 안정성은 아직 확인하지 못했습니다. [장기 시험과 재측정](STATUS.md)에서 시간 초과가 있었던 구간을 구분합니다.
 - 5만 파일에서 접근·크기·속성 확인의 편차가 컸습니다. 장치와 동시 부하를 고정한 추가 비교가 필요합니다. 세 번의 저부하 비교로 모든 환경의 화면 응답이나 메모리 감소를 보장하지 않습니다.
+
+### 대량 파일과 장기 시험을 다시 하려면
+
+전용 시험 폴더에 고정한 도구와 브라우저를 준비하는 방법은 [현황](STATUS.md)에 있습니다. 시험용 TEMP·TMP·DRC_HOME과 루프백 MinIO만 사용합니다. Windows PowerShell의 기본 파일 인코딩을 피하려면 Go 프로세스의 표준 출력을 파일로 직접 받아 UTF-8 JSON을 보존합니다. 브라우저와 계측 시험을 전체 회귀에 섞지 않습니다.
+
+```powershell
+go vet ./...
+go vet -tags noahmeasure ./internal/app
+$skip = go run ./packaging/windows/report -skip
+$go = (Get-Command go.exe).Source
+$argsList = @('test','-count=1','-timeout','75m','-skip',('"' + $skip + '"'),'-json','./...')
+$run = Start-Process -FilePath $go -ArgumentList $argsList -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput "$PWD\build\windows-suite.json" -RedirectStandardError "$PWD\build\windows-suite.err"
+go run ./packaging/windows/report build/windows-suite.json
+if ($run.ExitCode -ne 0 -or $LASTEXITCODE -ne 0) { throw '전체 시험 또는 집계 실패' }
+```
+
+별도 실행은 `go test -tags noahmeasure -count=1 -timeout 240m -v -run '정규식' ./internal/app`에서 아래 식으로 각각 바꿉니다. 2시간 시험을 시작하기 전에 실행 파일을 빌드하고 해시를 기록합니다. 서로 다른 시험을 겹치면 지연과 측정 간격이 크게 달라집니다.
+
+- `^TestWindowsFileMatrix$/^50000$`의 수를 1000, 10000, 50000, 100000으로 바꿔 한 규모씩 실행합니다. 초기 항목당 512 B입니다. `^TestWindowsSmallScale$/^50000$`은 기존판과 같은 최초·무변경 두 조건만 실행합니다.
+- `^(TestWindowsModes|TestWindowsUploadLimits|TestWindowsMetadataWorkers)$`로 응답 지연, 전송 상한, 동시 작업 수를 비교합니다.
+- `^TestWindowsBinarySmoke$`는 짧은 준비 검사입니다. `^TestWindowsBinaryEndurance$`는 실제 drc.exe로 2분 간격 61회 시행합니다. 취소 요청을 보낸 뒤 같은 시점의 사본을 다시 복사하고 새 복원 파일의 해시를 비교합니다. 작업이 길어져 유휴 시간이 없으면 바로 다음 작업을 시작합니다. 연속한 작업 완료 간격이 255초를 넘으면 실패로 남깁니다.
+- 일반 시험 `go test -count=1 -v -run '^TestWindowsEmptyRecovery$' ./internal/app`는 인쇄한 명령의 원격 복구 단계도 포함합니다. 사람이 선택하고 입력하는 부분과 인터넷에서 새 엔진을 받는 부분은 자동 확인 범위 밖입니다.
 
 ## 어디서 했나
 
@@ -63,6 +85,10 @@ Windows → Linux는 **NOT RUN**입니다. Windows가 만든 S3 폴더 사본을
 4. [Windows 시험 환경](STATUS.md)을 준비하고 `go test -count=1 -timeout 10m -v -run '^TestWindowsRemote$/^C7_other_OS$' ./internal/app`을 실행합니다. 시험이 합성 파일을 만들고 실제 백업·복사·잠금 점검 후 원래 사무실을 닫았다가 다시 엽니다. Linux 수신기가 `rescue.Run`으로 종이만 사용해 안에서 비교한 뒤 파일을 다시 읽습니다. Windows는 Linux가 돌려준 운영체제와 1 MiB 장부의 SHA-256 외에 폴더 5개와 파일 5개의 상대 경로, 종류, 크기와 내용 해시를 독립적으로 대조합니다. 한글과 영문, 기호, 긴 경로, 빈 폴더와 0·17·8191·131073바이트 파일이 포함됩니다. 수정 시각과 읽기 전용 차이도 따로 셉니다. Windows와 Linux의 접근 권한이 같다는 뜻은 아닙니다. 수신기 빌드, SKIP 또는 Windows 결과만으로 통과 처리하지 않습니다.
 
 수신기 자체의 오류는 `go test -count=1 -timeout 10m -v -run '^TestWindowsRemote$/^C7_receiver_Windows$' ./internal/app`으로 분리해 확인할 수 있습니다. 여기서는 Windows 수신기를 임시 폴더에서 빌드하고 표준 입력으로 시험용 복구 정보를 받습니다. 같은 운영체제 안에서만 도는 점검입니다.
+
+Windows와 Ubuntu용 기존 GitHub Actions 작업은 각자 다른 실행기에서 시작합니다. 현재 두 작업은 같은 잠금 설정과 같은 객체를 가진 시험 저장소를 공유하지 않습니다. 별도 버킷에 다시 백업하거나 교차 빌드만으로 C7을 판정하지 않습니다. 이번에는 승인된 수신 통로가 없어 Actions 실행, 가상 머신 접속과 네트워크 변경을 하지 않았습니다.
+
+Windows 수신기에서는 예약 이름, 제어 문자, 잘못된 루트, 정션, 심볼릭 링크를 별도로 시험했습니다. 일반 파일은 상대 경로와 바이트 수, SHA-256을 대조합니다. 모드 비트와 수정 시각은 차이를 세며, Linux에서 NTFS 추가 스트림을 확인할 수 없으면 미확인으로 둡니다. 출처가 다른 계정의 권한을 옮기지 않습니다.
 
 수신기는 대소문자만 다른 이름, 예약 장치 이름, 끝의 점·공백, 별도 스트림 표기와 범위 밖 경로를 거부합니다. 이 규칙은 합성 시험용이며 두 운영체제의 모든 문자 정규화 차이를 다루지 않습니다. 실제 사람의 안내서 단독 복구, 관리자 VSS, EFS 원본 재현, 컴퓨터 간 SID 이식, 8시간 안정성은 이번에도 **NOT RUN**입니다.
 
