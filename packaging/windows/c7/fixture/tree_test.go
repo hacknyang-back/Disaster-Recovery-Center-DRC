@@ -2,7 +2,7 @@ package fixture
 
 import "testing"
 
-func TestNames(t *testing.T) {
+func TestC7PortableNames(t *testing.T) {
 	seen := map[string]bool{}
 	if !safe("장부/ABC.txt", seen) {
 		t.Fatal("valid name")
