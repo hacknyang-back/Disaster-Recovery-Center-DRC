@@ -1,0 +1,55 @@
+# 이번에 검증한 main 병합 커밋 하나만 발행한다. main과 배포 파일에는 포함하지 않는다.
+name: noah-windows-tag-0.4.1
+on:
+  push:
+    branches: ["common/noah-tag-0.4.1"]
+permissions:
+  contents: read
+jobs:
+  paths:
+    if: github.repository == 'hacknyang-back/Disaster-Recovery-Center-DRC'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { fetch-depth: 0, persist-credentials: false }
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with: { go-version: "1.27.5", cache: false }
+      - name: 발행 작업 자체의 공통 담당 범위 확인
+        run: |
+          test "$(git branch --show-current)" = common/noah-tag-0.4.1
+          test "$(git rev-parse HEAD^)" = 1948b8b8d161585053f15174a0d3e1040d6eb202
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/noah-tag-041.yml
+          go run -mod=readonly ./tools/check_paths
+  publish-tag:
+    needs: paths
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { ref: "1948b8b8d161585053f15174a0d3e1040d6eb202", fetch-depth: 0, persist-credentials: false }
+      - name: 승인된 병합 이력·검증 트리·발행 문 확인
+        run: |
+          test "$(git rev-parse HEAD)" = 1948b8b8d161585053f15174a0d3e1040d6eb202
+          test "$(git rev-parse HEAD^1)" = 890baa54be2467eaac8bc6c1fea7a6dc63d7ba86
+          test "$(git rev-parse HEAD^2)" = 124108979d2c4be99055420c875e8b150899cb95
+          git diff --exit-code HEAD^2 HEAD
+          git merge-base --is-ancestor ad430fec354744abea25b894c464b6b58df3d87d HEAD
+          git diff --exit-code bb709143b03ba778ec2913397b6d9781d499cd7f HEAD -- . ':(exclude)*.md'
+          git -c alias.gate='!sh memory/gate.sh' gate start
+          test -x .git/hooks/pre-push
+          grep -q 'memory/gate.sh hook' .git/hooks/pre-push
+          git -c alias.gate='!sh memory/gate.sh' gate check v0.4.1
+          git -c user.name=github-actions[bot] -c user.email=41898282+github-actions[bot]@users.noreply.github.com tag -a v0.4.1 -m '노아 Windows v0.4.1' 1948b8b8d161585053f15174a0d3e1040d6eb202
+          git -c alias.gate='!sh memory/gate.sh' gate check v0.4.1
+      - name: 기존 pre-push 훅으로 새 태그 하나만 정상 등록
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = 1948b8b8d161585053f15174a0d3e1040d6eb202
+          test "$(gh api repos/hacknyang-back/Disaster-Recovery-Center-DRC/releases/latest --jq .tag_name)" = v0.6.0
+          test -z "$(git ls-remote origin refs/tags/v0.4.1)"
+          git -c credential.helper='!gh auth git-credential' push origin refs/tags/v0.4.1
+          test "$(git ls-remote origin 'refs/tags/v0.4.1^{}' | cut -f1)" = 1948b8b8d161585053f15174a0d3e1040d6eb202
