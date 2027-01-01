@@ -34,7 +34,13 @@ func observeFiles(t *testing.T, root string) map[string]observedFile {
 		if err != nil {
 			return err
 		}
-		s, err := d.Info()
+		// NTFS 열거 결과에는 자식이 생기기 전의 수정 시각이 남기도 한다.
+		f, err := os.Open(p)
+		if err != nil {
+			return err
+		}
+		s, err := f.Stat()
+		f.Close()
 		if err != nil {
 			return err
 		}
@@ -73,6 +79,9 @@ func TestWindowsRestoreQuality(t *testing.T) {
 	must(t, os.Chmod(readOnly, 0400))
 	defer os.Chmod(readOnly, 0600)
 	must(t, os.WriteFile(filepath.Join(src, "자료.bin")+":memo", []byte("추가 정보"), 0600))
+	folderTime := time.Date(2019, 3, 4, 5, 6, 7, 123456700, time.UTC)
+	must(t, os.Chtimes(filepath.Join(src, "빈 폴더"), folderTime, folderTime))
+	must(t, os.Chtimes(filepath.Dir(filepath.Join(src, long)), folderTime, folderTime))
 	before := observeFiles(t, src)
 	dir, err := os.OpenRoot(src)
 	must(t, err)
@@ -106,6 +115,12 @@ func TestWindowsRestoreQuality(t *testing.T) {
 	if len(before) != len(after) || !restored.OK || restored.Quality != "limited" || !strings.Contains(restored.Text, "추가 데이터 스트림이 있는 원본 항목 1개") || !strings.Contains(restored.Text, "권한이 다릅니다") {
 		t.Fatal("목록 또는 안내 오류", len(before), len(after), restored.Text)
 	}
+	if after["빈 폴더"].modified != folderTime.UnixNano() {
+		t.Error("빈 폴더 수정 시각 손실")
+	}
+	if !strings.Contains(restored.Text, "스트림 내용은 복원하지") {
+		t.Error("추가 스트림 내용 미복원 안내 누락")
+	}
 	var total, files, diffs, aclDiff int64
 	for path, a := range before {
 		b, ok := after[path]
@@ -114,6 +129,9 @@ func TestWindowsRestoreQuality(t *testing.T) {
 		}
 		if b.acl == "" || strings.Contains(b.acl, ";;;WD)") || strings.Contains(b.acl, ";;;BU)") {
 			t.Fatal("복원 결과 공개됨")
+		}
+		if a.dir && a.modified != b.modified {
+			t.Error("하위 폴더 수정 시각 손실", len(path), a.modified, b.modified)
 		}
 		if a.acl != b.acl {
 			aclDiff++
@@ -232,5 +250,45 @@ func TestWindowsLinkedMetadata(t *testing.T) {
 	after, err := windows.Inspect(root, "other")
 	if err != nil || after.Created != m.Created {
 		t.Fatal("link changed")
+	}
+}
+
+func TestWindowsZoneAmongManyStreams(t *testing.T) {
+	dir := t.TempDir()
+	name := "sample"
+	p := filepath.Join(dir, name)
+	must(t, os.WriteFile(p, []byte("file"), 0600))
+	for _, s := range []string{"one", "two", "three", "Zone.Identifier", "five"} {
+		must(t, os.WriteFile(p+":"+s, []byte("synthetic"), 0600))
+	}
+	root, e := os.OpenRoot(dir)
+	must(t, e)
+	defer root.Close()
+	m, e := windows.Inspect(root, name)
+	must(t, e)
+	if !m.Extra || !m.Zone {
+		t.Fatal("여러 스트림 속 출처 표시 누락")
+	}
+}
+
+func TestWindowsFolderTimeHandle(t *testing.T) {
+	base := t.TempDir()
+	p := filepath.Join(base, "folder")
+	must(t, os.Mkdir(p, 0700))
+	r, e := os.OpenRoot(base)
+	must(t, e)
+	defer r.Close()
+	at := time.Now().Add(-time.Hour).Truncate(100 * time.Nanosecond)
+	must(t, windows.RestoreFolderTime(r, "folder", at.UnixNano()))
+	st, e := os.Stat(p)
+	must(t, e)
+	if !st.ModTime().Equal(at) {
+		t.Fatal("folder timestamp")
+	}
+	target := t.TempDir()
+	j := filepath.Join(base, "outside")
+	junction(t, j, target)
+	if windows.RestoreFolderTime(r, "outside", at.UnixNano()) == nil {
+		t.Fatal("junction")
 	}
 }

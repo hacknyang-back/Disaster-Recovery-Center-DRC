@@ -289,7 +289,7 @@ type attributes struct {
 	Streams                                                              int    `json:"streams,omitempty"`
 	Owner, Group, DACL, Inheritance, Hidden, Created, Modified, ReadOnly string
 	Zones, Hard, Sparse, Encrypted                                       int
-	times                                                                []byte
+	times, modified                                                      []byte
 }
 type recordedCoverage struct {
 	coverage
@@ -343,7 +343,8 @@ func inspectAttributes(ctx context.Context, root string, t *manifest.Table, prog
 			group.Write(m.Group[:])
 			dacl.Write(m.Access[:])
 			inherit.Write(m.Inherited[:])
-			modified.Write(binary.LittleEndian.AppendUint64(nil, uint64(m.Modified)))
+			a.modified = binary.LittleEndian.AppendUint64(a.modified, uint64(m.Modified))
+			modified.Write(a.modified[len(a.modified)-8:])
 			if m.ReadOnly {
 				readOnly.Write([]byte{1})
 			} else {
@@ -404,7 +405,7 @@ func (a *App) checkAttributes(ctx context.Context, item string, r *Restored) {
 		return
 	}
 	original := stored.Attributes
-	if original.Created == "" {
+	if original.Created == "" || original.Owner == "" || original.Group == "" || original.DACL == "" || original.Inheritance == "" || original.Modified == "" || original.Hidden == "" || original.ReadOnly == "" {
 		r.Text += ". 예전 사본이라 생성 시각과 숨김 속성을 확인할 수 없습니다"
 		return
 	}
@@ -432,12 +433,13 @@ func (a *App) checkAttributes(ctx context.Context, item string, r *Restored) {
 		}
 	}
 	if stored.Attributes.Streams > 0 {
-		r.Text += fmt.Sprintf(". 추가 데이터 스트림이 있는 원본 항목 %d개", stored.Attributes.Streams)
+		r.Text += fmt.Sprintf(". 추가 데이터 스트림이 있는 원본 항목 %d개. 이 스트림 내용은 복원하지 않습니다. 인터넷 출처 표시가 사라질 수 있으니 열기 전에 검사하세요", stored.Attributes.Streams)
 	}
 }
 
 func shrunk(before, after int64) bool { return before >= 1<<20 && after < before/2 }
 
+func (a *App) modifiedPath(item string) string { return a.path("modified-" + digest(item) + ".bin") }
 func (a *App) creationPath(item string) string { return a.path("creation-" + digest(item) + ".bin") }
 
 // 저장소의 설정이나 명령을 실행하지 않는다. 이 PC의 마지막 기록과 번호·개수·
@@ -464,6 +466,24 @@ func (a *App) restoreCreated(ctx context.Context, item string, r Restored) {
 		return
 	}
 	defer dir.Close()
+	// 수정 시각 배열은 새 사본에만 있다. 같은 항목, 사본, 순서와 요약이 맞아야 쓴다.
+	mod, readErr := os.ReadFile(a.modifiedPath(item))
+	if readErr == nil && len(mod) == 8*len(t.Entries) && fmt.Sprintf("%x", sha256.Sum256(mod)) == rec.Attributes.Modified {
+		for i := len(t.Entries) - 1; i >= 0; i-- {
+			e := t.Entries[i]
+			if ctx.Err() != nil || e.Why != "" || e.Vol {
+				return
+			}
+			if e.Type != "d" {
+				continue
+			}
+			name := filepath.FromSlash(manifest.Name(e))
+			if !filepath.IsLocal(name) || strings.Contains(name, ":") {
+				return
+			}
+			_ = windows.RestoreFolderTime(dir, name, int64(binary.LittleEndian.Uint64(mod[i*8:]))) // 적용 여부는 다시 읽어 판정한다.
+		}
+	}
 	for _, e := range t.Entries {
 		if ctx.Err() != nil || e.Why != "" || e.Vol {
 			return

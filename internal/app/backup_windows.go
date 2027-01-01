@@ -392,6 +392,9 @@ func (a *App) backupWindows(ctx context.Context, j *Job, it core.Item, s core.St
 		}
 		metadata()
 		if record.Attributes.Created != "" {
+			if err := writeFile(a.modifiedPath(it.ID), record.Attributes.modified); err != nil {
+				a.note(j, "하위 폴더 수정 시각을 기록하지 못했습니다")
+			}
 			if err := writeFile(a.creationPath(it.ID), record.Attributes.times); err != nil {
 				a.note(j, "파일 생성 시각을 기록하지 못했습니다")
 			}

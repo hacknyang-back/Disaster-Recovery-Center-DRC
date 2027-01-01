@@ -9,6 +9,7 @@ import (
 	"errors"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/workload"
 	"os"
+	"path/filepath"
 	"strings"
 	"unsafe"
 
@@ -127,16 +128,19 @@ func (r *Inspector) metadata(ctx context.Context, h win.Handle, m *Properties) (
 		Name             [52]uint16
 	}
 	defer workload.Time(ctx, "streams_ns")()
-	e := win.GetFileInformationByHandleEx(h, win.FileStreamInfo, (*byte)(unsafe.Pointer(&b)), uint32(unsafe.Sizeof(b)))
+	raw := unsafe.Slice((*byte)(unsafe.Pointer(&b)), int(unsafe.Sizeof(b)))
+	e := win.GetFileInformationByHandleEx(h, win.FileStreamInfo, &raw[0], uint32(len(raw)))
+	for size := 1024; (errors.Is(e, win.ERROR_MORE_DATA) || errors.Is(e, win.ERROR_INSUFFICIENT_BUFFER)) && size <= 1<<20; size *= 2 {
+		raw = make([]byte, size)
+		e = win.GetFileInformationByHandleEx(h, win.FileStreamInfo, &raw[0], uint32(size))
+	}
 	switch {
 	case errors.Is(e, win.ERROR_HANDLE_EOF) && info.FileAttributes&win.FILE_ATTRIBUTE_DIRECTORY != 0:
 		return acl, false, nil
-	case errors.Is(e, win.ERROR_MORE_DATA):
-		return acl, true, nil
 	case e != nil:
 		return acl, false, e
 	}
-	raw := unsafe.Slice((*byte)(unsafe.Pointer(&b)), int(unsafe.Sizeof(b)))
+	first := raw
 	for len(raw) > 24 {
 		next := binary.LittleEndian.Uint32(raw)
 		size := binary.LittleEndian.Uint32(raw[4:])
@@ -152,14 +156,14 @@ func (r *Inspector) metadata(ctx context.Context, h win.Handle, m *Properties) (
 		}
 		raw = raw[next:]
 	}
-	n := b.NameBytes
+	n := binary.LittleEndian.Uint32(first[4:])
 	if n == 0 && info.FileAttributes&win.FILE_ATTRIBUTE_DIRECTORY != 0 {
 		return acl, false, nil
 	}
 	if n == 0 {
 		return acl, false, win.ERROR_INVALID_DATA
 	}
-	return acl, b.Next != 0 || n != 14 || win.UTF16ToString(b.Name[:7]) != "::$DATA", nil
+	return acl, binary.LittleEndian.Uint32(first) != 0 || n != 14 || win.UTF16ToString(unsafe.Slice((*uint16)(unsafe.Pointer(&first[24])), 7)) != "::$DATA", nil
 }
 
 // RestoreCreated는 검산을 마친 새 일반 파일에만 쓴다. 읽기 전용을 풀거나
@@ -194,4 +198,50 @@ func RestoreCreated(root *os.Root, name string, created int64) error {
 	}
 	t := win.NsecToFiletime(created)
 	return win.SetFileTime(h, &t, nil, nil)
+}
+
+// RestoreFolderTime은 검산한 새 폴더에서 부모 기준으로 한 단계만 열고
+// 같은 객체인지 확인한다. 권한과 읽기 전용은 바꾸지 않는다.
+func RestoreFolderTime(root *os.Root, name string, modified int64) error {
+	if modified <= 0 || !filepath.IsLocal(name) || filepath.Clean(name) != name || name == "." || strings.Contains(name, ":") {
+		return win.ERROR_INVALID_DATA
+	}
+	st, err := root.Lstat(name)
+	if err != nil {
+		return err
+	}
+	if !st.IsDir() || st.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+		return ErrMoved
+	}
+	parent, err := root.Open(filepath.Dir(name))
+	if err != nil {
+		return err
+	}
+	defer parent.Close()
+	base, err := win.NewNTUnicodeString(filepath.Base(name))
+	if err != nil {
+		return err
+	}
+	oa := win.OBJECT_ATTRIBUTES{RootDirectory: win.Handle(parent.Fd()), ObjectName: base, Attributes: win.OBJ_CASE_INSENSITIVE}
+	oa.Length = uint32(unsafe.Sizeof(oa))
+	var h win.Handle
+	err = win.NtCreateFile(&h, win.FILE_WRITE_ATTRIBUTES|win.FILE_READ_ATTRIBUTES|win.SYNCHRONIZE, &oa, &win.IO_STATUS_BLOCK{}, nil, win.FILE_ATTRIBUTE_NORMAL, win.FILE_SHARE_READ|win.FILE_SHARE_WRITE, win.FILE_OPEN, win.FILE_DIRECTORY_FILE|win.FILE_OPEN_REPARSE_POINT|win.FILE_SYNCHRONOUS_IO_NONALERT, 0, 0)
+	if err != nil {
+		return err
+	}
+	f := os.NewFile(uintptr(h), name)
+	defer f.Close()
+	current, err := f.Stat()
+	if err != nil || !os.SameFile(st, current) {
+		return ErrMoved
+	}
+	var info win.ByHandleFileInformation
+	if err := win.GetFileInformationByHandle(h, &info); err != nil {
+		return err
+	}
+	if info.FileAttributes&(win.FILE_ATTRIBUTE_DIRECTORY|win.FILE_ATTRIBUTE_READONLY|win.FILE_ATTRIBUTE_REPARSE_POINT|win.FILE_ATTRIBUTE_ENCRYPTED) != win.FILE_ATTRIBUTE_DIRECTORY {
+		return ErrMoved
+	}
+	t := win.NsecToFiletime(modified)
+	return win.SetFileTime(h, nil, nil, &t)
 }
