@@ -67,7 +67,7 @@ const JOB = { backup: '백업', drill: '되살려 보기', restore: '되살리�
 function progress() {
   const on = state.jobs.filter(j => j.start), rest = state.jobs.length - on.length; // 다른 장소로 보내는 일은 백업과 나란히 돈다
   if (!state.jobs.length) return null;
-  return h('section.hn-panel', h('div.hn-panel-body', h('div.drc-stack', on.map(j => { const pct = j.total > 0 ? Math.min(100, Math.floor(j.done / j.total * 100)) : null, amount = j.step === '파일과 폴더의 속성을 확인합니다' ? n => num(n) + '개' : j.kind === 'lock' ? n => `조각 ${num(n)}개` : size;
+  return h('section.hn-panel', h('div.hn-panel-body', h('div.drc-stack', on.map(j => { const pct = j.total > 0 ? Math.min(100, Math.floor(j.done * 100 / j.total)) : null, amount = j.step === '파일과 폴더의 속성을 확인합니다' ? n => num(n) + '개' : j.kind === 'lock' ? n => `조각 ${num(n)}개` : size;
     return h('div.drc-stack', h('div.drc-row', h('strong.grow', `${JOB[j.kind] || j.kind}${j.item ? ' · ' + label(itemOf(j.item)) : ''}: ${plain(j.step)}`), button('멈추기', () => post('/api/cancel', { job: j.id }).then(refresh))),
       j.detail?.startsWith('복원 ') ? h('p.drc-note', plain(j.detail)) : null,
       pct == null ? h('p.drc-note', j.done > 0 ? `${amount(j.done)} 했습니다` : '하고 있습니다') : h('div', { role: 'progressbar', 'aria-valuenow': String(pct), 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-label': j.step }, h('div.drc-bar', h('i', { style: `width:${pct}%` })), h('p.drc-note', `${amount(j.done)} / ${amount(j.total)} (${pct}%)`))); }),
@@ -211,7 +211,7 @@ function home(box) {
   const v = state.verdict;
   if (!state.target.items.length || !state.target.stores.length) return hello(box);
   const sudden = state.runs.filter(r => r.sudden_change && !state.checks.some(c => c.what === 'ack' && c.value.run === r.id));
-  box.append(h('div.drc', out, progress(), state.broken ? panel('기록장이 깨졌습니다', h('p', '무엇이 되살아났는지 알 수 없어 모두 "모름"입니다. 백업은 정한 시각에 계속합니다. 새로 시작하면 깨진 기록장은 옆에 옮겨 두고, 사본은 그대로 둡니다.'), h('div.drc-row', button('기록장을 새로 시작하기', () => post('/api/records/reset').then(refresh).then(() => { show(at); good('기록장', '새로 시작했습니다. 곧 다시 백업하고 되살려 봅니다'); }), '.primary'))) : null, ...(v.alarms || []).map(a => h('section.hn-panel.drc-pad', badge('red', '경보'), ' ', plain(a.text))), answer(v), backupControls(),
+  box.append(h('div.drc', out, progressBox(), state.broken ? panel('기록장이 깨졌습니다', h('p', '무엇이 되살아났는지 알 수 없어 모두 "모름"입니다. 백업은 정한 시각에 계속합니다. 새로 시작하면 깨진 기록장은 옆에 옮겨 두고, 사본은 그대로 둡니다.'), h('div.drc-row', button('기록장을 새로 시작하기', () => post('/api/records/reset').then(refresh).then(() => { show(at); good('기록장', '새로 시작했습니다. 곧 다시 백업하고 되살려 봅니다'); }), '.primary'))) : null, ...(v.alarms || []).map(a => h('section.hn-panel.drc-pad', badge('red', '경보'), ' ', plain(a.text))), answer(v), backupControls(),
     ...sudden.slice(-1).map(r => { const why = input('', { placeholder: '예: 사진을 정리해서 옮겼음', 'aria-label': '무엇을 했는지' }); return panel('갑자기 많이 바뀌었습니다', h('p', suddenText(r)), h('div.drc-row', h('div.grow', why), button('내가 한 일이 맞음', () => post('/api/ack', { run: r.id, reason: why.value }).then(refresh).then(() => good('확인', '기록에 남겼습니다'))))); }),
     h('div.drc-cols', state.target.items.map(it => panel(label(it), protection(it, v), ...v.cells.filter(c => c.item === it.id).map(c => cell(c)),
       h('div.drc-row', button('지금 백업', () => backupNow(it)), button('지금 되살려 보기', () => drillNow(it)), h('a.hn-btn.ghost', { href: '#/items' }, '고치기')),
@@ -491,12 +491,14 @@ async function refresh(draw = true) {
   if (dead) return;
   const next = await get('/api/state');
   const targetChanged = state.target.name !== next.target.name;
-  const showProgress = state.jobs.length || next.jobs.length;
+  // 진행량만 달라지면 첫 화면과 그 안의 입력·버튼은 그대로 둔다.
+  const showProgress = (state.jobs.length || next.jobs.length) &&
+    (state.load?.until !== next.load?.until || JSON.stringify(state.jobs) !== JSON.stringify(next.jobs));
   state = next;
   if (showProgress) {
     for (const b of shell.main.querySelectorAll('.drc-progress-box')) b.replaceChildren(progress() || '');
   }
-  const v = state.verdict, sum = JSON.stringify([v.answer, v.cells.map(c => [c.state, c.word, c.untested]), v.paper, state.load, state.jobs, state.runs.at(-1)?.id, state.drills.at(-1)?.id, state.done.at(-1)?.id, state.now?.slice(0, 16)]);
+  const v = state.verdict, sum = JSON.stringify([v.answer, v.cells.map(c => [c.state, c.word, c.untested]), v.paper, v.alarms, state.broken, state.load, state.runs.at(-1)?.id, state.drills.at(-1)?.id, state.done.at(-1)?.id, state.now?.slice(0, 16)]);
   if (draw && sum !== seen && page === 'home' && !document.activeElement?.closest?.('.drc input, .drc textarea, .drc-hello')) { const keep = [...out.childNodes], y = scrollY; view.show(box => home(box)); out.replaceChildren(...keep); scrollTo(0, y); }
   const ex = JSON.stringify([state.exercise, state.opened]);
   if (draw && page === 'exercise' && ex !== seenEx && !document.activeElement?.closest?.('.drc input, .drc select')) { const y = scrollY; view.show(box => exercise(box)); scrollTo(0, y); }
