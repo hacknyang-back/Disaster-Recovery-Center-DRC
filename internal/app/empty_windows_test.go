@@ -46,6 +46,8 @@ func TestWindowsEmptyRecovery(t *testing.T) {
 	save([]byte("later"))
 	job("backup", map[string]string{"item": run.Item})
 	job("far/copy", nil)
+	printed, _, err := o.a.MakePaperWindows()
+	must(t, err)
 	_, sheet, err := o.a.MakePaper("")
 	must(t, err)
 	o.stop()
@@ -53,6 +55,7 @@ func TestWindowsEmptyRecovery(t *testing.T) {
 		must(t, os.Rename(path, filepath.Join(t.TempDir(), "offline")))
 	}
 	t.Setenv("DRC_HOME", t.TempDir())
+	t.Run("KopiaOnly", func(t *testing.T) { checkPaperKopia(t, printed, sheet, o.eng, run.Snapshot, data) })
 	fresh := func() rescue.Options {
 		return rescue.Options{Engine: kopia.Engine{Path: o.eng, TempDir: t.TempDir()}, Paper: sheet, Snapshot: run.Snapshot, Into: filepath.Join(t.TempDir(), "new")}
 	}
@@ -156,6 +159,18 @@ func TestWindowsEmptyRecovery(t *testing.T) {
 		}
 		into := fresh().Into
 		call("--snapshot", run.Snapshot, "--into", into)
+		// 같은 출력에 다시 시도해 이미 복원된 자료를 덮지 않는지 확인한다.
+		marker := filepath.Join(into, "기존")
+		must(t, os.WriteFile(marker, []byte("preserve"), 0600))
+		cmd := exec.CommandContext(ctx, exe, "rescue", "--engine", o.eng, "--paper", "-", "--snapshot", run.Snapshot, "--into", into)
+		cmd.Stdin = bytes.NewReader(sheet.JSON())
+		if cmd.Run() == nil {
+			t.Fatal("existing destination accepted")
+		}
+		untouched, e := os.ReadFile(marker)
+		if e != nil || string(untouched) != "preserve" {
+			t.Fatal("changed existing destination")
+		}
 		var matches int
 		must(t, filepath.WalkDir(into, func(p string, d os.DirEntry, e error) error {
 			if e != nil || d.Name() != "처음.bin" {
