@@ -1,6 +1,10 @@
 # Windows 자리가 공통에 부탁하는 것
 
-## Windows 0.4.1 발행 전 통합 요청
+## Windows 0.4.1 통합 처리
+
+[공통 PR #1](https://github.com/hacknyang-back/Disaster-Recovery-Center-DRC/pull/1)에서 기존 서비스, 명령, 엔진, 기록표, 웹 화면과 플랫폼 판독의 의존성을 먼저 해결했습니다. Linux DB 코드는 그대로 두고 DB 실복원과 두 운영체제의 빌드를 확인합니다. Windows 자리에서는 그 결과를 기준으로 원래 56개 커밋을 연결하고 패키징·교차 시험·전용 회귀와 안내서를 검증합니다. 공통 브랜치와 Windows 브랜치에서 같은 담당 영역 검사를 유지합니다. 기존 제안의 범위와 남은 한계는 아래에 보존합니다.
+
+## Windows 0.4.1 발행 전 통합 요청 당시 기록
 
 `feature/noah-windows-remote-backup`은 공동 개발 이력을 보존한 가지입니다. DESIGN 16.1과 `tools/check_paths`의 발행 전 검사를 통과하지 못합니다. 공통 담당 자리에서 아래 공통 엔진 변경과 기존 Windows 파일에 대한 변경, 웹 화면, 명령, 문서 변경을 검토하고 공통 범위를 먼저 통합해야 합니다. Windows 범위는 그 기준에서 `windows/…`로 검증합니다. 경로 검사의 예외 확대나 이름만 바꾼 병합은 요청하지 않습니다.
 
