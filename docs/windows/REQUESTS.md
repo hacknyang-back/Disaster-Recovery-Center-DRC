@@ -1,8 +1,8 @@
 # Windows 자리가 공통에 부탁하는 것
 
-## Windows 0.4.1 통합 처리
+## Windows 0.4.1 통합 완료
 
-[공통 PR #1](https://github.com/hacknyang-back/Disaster-Recovery-Center-DRC/pull/1)에서 기존 서비스, 명령, 엔진, 기록표, 웹 화면과 플랫폼 판독의 의존성을 먼저 해결했습니다. Linux DB 코드는 그대로 두고 DB 실복원과 두 운영체제의 빌드를 확인합니다. Windows 자리에서는 그 결과를 기준으로 원래 56개 커밋을 연결하고 패키징·교차 시험·전용 회귀와 안내서를 검증합니다. 공통 브랜치와 Windows 브랜치에서 같은 담당 영역 검사를 유지합니다. 기존 제안의 범위와 남은 한계는 아래에 보존합니다.
+[공통 PR #1](https://github.com/hacknyang-back/Disaster-Recovery-Center-DRC/pull/1)에서 기존 서비스, 명령, 엔진, 기록표, 웹 화면과 플랫폼 판독의 의존성을 먼저 해결했습니다. DB 실복원 중 드러난 PostgreSQL 판독 문제도 공통 자리에서 고쳤습니다. [Windows PR #2](https://github.com/hacknyang-back/Disaster-Recovery-Center-DRC/pull/2)로 원래 56개 커밋을 연결하고 패키징·교차 시험·전용 회귀와 안내서를 검증했습니다. [정식판과 시험 결과](STATUS.md)를 확인하세요. 공통 브랜치와 Windows 브랜치에서 같은 담당 영역 검사를 유지합니다. 기존 제안의 범위와 남은 한계는 아래에 보존합니다.
 
 ## Windows 0.4.1 발행 전 통합 요청 당시 기록
 

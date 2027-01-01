@@ -1,5 +1,13 @@
 # Windows 자리의 현황
 
+## [Windows v0.4.1 정식판](https://github.com/hacknyang-back/Disaster-Recovery-Center-DRC/releases/tag/v0.4.1) · 2027-01-02
+
+[설치·업데이트·복구 안내](README.md)와 [아직 확인하지 못한 조건](TO_VERIFY.md)을 먼저 읽는다. 저장소의 Latest는 Linux v0.6.0이다. Windows 태그는 `1948b8b8d161585053f15174a0d3e1040d6eb202`을 가리킨다. 이 커밋과 최종 시험 코드의 차이는 검증 문서뿐이다.
+
+- [최종 PR 검사 10개](https://github.com/hacknyang-back/Disaster-Recovery-Center-DRC/actions/runs/53176060937), [병합된 main의 DB 검사 3개](https://github.com/hacknyang-back/Disaster-Recovery-Center-DRC/actions/runs/53179157249), [원본 발행 훅과 태그 검사](https://github.com/hacknyang-back/Disaster-Recovery-Center-DRC/actions/runs/53183437954)가 통과했다. main에서 새로 빌드한 설치 파일, ZIP, SHA256SUMS-windows와 GitHub에서 공개 후 다시 받은 세 파일의 SHA-256이 모두 아래 검산 표와 같다.
+- 공개 ZIP의 drc.exe 버전 0.4.1과 동봉된 Kopia의 고정 해시를 대조했다. 새 설정으로 실제 GUI에서 v0.3 사본을 열고 새 백업, S3 전송, 재시작, 원본 분리 후 두 시점 복원, 원격 장애 중 로컬 백업과 화면 복귀를 확인했다. TestWindowsExecutable 81.49초 통과.
+- [공개 설치 파일 재시험](https://github.com/hacknyang-back/Disaster-Recovery-Center-DRC/actions/runs/53183616147)은 `windows.yml`에 `tag=v0.4.1`을 지정한 별도 실행이다. 설치는 install, 구판 교체는 upgrade, 빈 PC에서 종이로 복구하는 검사는 elsewhere, VSS는 shadow의 결과를 본다. 아래 표의 발행 전 후보 검사와 합산하지 않는다.
+
 ## 2027-01-02 · Windows 0.4.1 최종 통합 검증
 
 - 기준은 `ad430fec354744abea25b894c464b6b58df3d87d`. [공통 PR #1](https://github.com/hacknyang-back/Disaster-Recovery-Center-DRC/pull/1)의 44개 변경을 먼저 검사했고 병합 결과 `890baa54be2467eaac8bc6c1fea7a6dc63d7ba86`에서 [Windows PR #2](https://github.com/hacknyang-back/Disaster-Recovery-Center-DRC/pull/2)를 시작했다. `ad88f6ac06247a38877dca35e2320203a6984108`의 두 번째 부모가 원래 56개 커밋의 마지막이다. Windows 49개 변경도 기존 `tools/check_paths`로 확인했다. 검사 도구, 발행 훅, 엔진 고정값을 변경하지 않았다.
