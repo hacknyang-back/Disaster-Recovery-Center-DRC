@@ -180,7 +180,7 @@ func (d *desk) fromWeb(in http.Handler) http.Handler {
 
 // 화면 코드에만 적용한다. 파일 이름이나 오류 문구를 담은 JSON에는 넣지 않는다.
 var scriptChanges = [][2]string{
-	{`out.replaceChildren(...n);`, `out.replaceChildren(...n); if (page === 'stores') for (const b of bars) b.replaceChildren(progress() || '');`},
+	{`out.replaceChildren(...n);`, `out.replaceChildren(...n); if (page === 'stores') for (const b of shell.main.querySelectorAll('.drc-progress-box')) b.replaceChildren(progress() || '');`},
 	{`old ? old.endpoint : CLOUD.aws[1]`, `old ? (old.insecure ? 'http://' : '') + old.endpoint : CLOUD.aws[1]`}, // 열쇠를 바꿀 때 시험 서버의 연결 방식도 유지한다
 	{`if (!state.jobs.length) return null;`, `if (!state.jobs.length) {
     const far = page === 'stores' && state.target.stores.find(s => s.place === 'far');

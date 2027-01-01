@@ -133,7 +133,7 @@ func TestWindowsWords(t *testing.T) {
 			t.Errorf("원격 화면에서 빠짐: %s", part)
 		}
 	}
-	for _, bad := range []string{"/home/me", "/media/", "/srv/", "예: /", "dbPanel(), panel", "drc ui", "터미널", "sudo", "리눅스", "ssh "} {
+	for _, bad := range []string{"/home/me", "/media/", "/srv/", "예: /", "dbPanel(), panel", "drc ui", "터미널", "sudo", "리눅스", "ssh ", "of bars)"} {
 		if bytes.Contains(k.b.Bytes(), []byte(bad)) {
 			t.Errorf("Windows 화면에 남았다: %s", bad)
 		}
