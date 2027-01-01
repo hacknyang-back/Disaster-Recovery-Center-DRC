@@ -35,7 +35,7 @@ func checkPaperKopia(t *testing.T, printed string, sheet paper.Paper, bin, id st
 	script := "$k = Join-Path $PWD 'kopia.exe'\nfunction Read-Host([string]$Prompt, [switch]$AsSecureString) {\n $answer = [Console]::In.ReadLine()\n if ($AsSecureString) {return (ConvertTo-SecureString $answer -AsPlainText -Force)}\n return $answer\n}\n# 별도 PowerShell"
 	script += html.UnescapeString(commands)
 	// 오류 본문에는 경로와 접속 정보가 들어갈 수 있어 중복 거부만 종료 번호로 구분한다.
-	script = "trap { if ($_.Exception.Message -eq '이미 사용한 폴더입니다') { exit 23 }; exit 1 }\n" + script
+	script = "trap { if ($_.Exception.Message -eq '이미 사용한 폴더입니다') { exit 23 }; if ($_.Exception.Message -eq '엔진을 확인하지 못했습니다') { exit 24 }; exit 1 }\n" + script
 	invoke := func() int {
 		var wide bytes.Buffer
 		must(t, binary.Write(&wide, binary.LittleEndian, utf16.Encode([]rune(script))))
@@ -57,6 +57,13 @@ func checkPaperKopia(t *testing.T, printed string, sheet paper.Paper, bin, id st
 		}
 		return 0
 	}
+	must(t, os.Rename(exe, exe+".saved"))
+	must(t, os.WriteFile(exe, []byte("synthetic"), 0600))
+	if invoke() != 24 {
+		t.Fatal("wrong engine not rejected before opening")
+	}
+	must(t, os.Remove(exe))
+	must(t, os.Rename(exe+".saved", exe))
 	if n := invoke(); n != 0 {
 		t.Fatal("Kopia only recovery failed", n)
 	}
@@ -75,6 +82,9 @@ func checkPaperKopia(t *testing.T, printed string, sheet paper.Paper, bin, id st
 }
 
 func TestRecoveryPaperCommandIsolation(t *testing.T) {
+	if strings.Count(sheet34, "{{.P.Engine.SHA256}}") < 2 || !strings.Contains(sheet34, "[guid]::NewGuid()") {
+		t.Error("새 작업 경로와 실행 직전 엔진 대조 누락")
+	}
 	if strings.Contains(sheet34, "$k = Read-Host") {
 		t.Error("읽기 열쇠가 Kopia 실행 경로를 덮어씀")
 	}

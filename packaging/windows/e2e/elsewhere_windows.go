@@ -92,7 +92,8 @@ func elsewhere(zipFile, from string) {
 		need(err)
 		defer os.RemoveAll(dir)
 		script := filepath.Join(dir, "paper.ps1")
-		const reply = `function Read-Host {
+		const reply = `[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+function Read-Host {
  param([Parameter(Position=0)]$p,[switch]$AsSecureString)
  if($AsSecureString){return ConvertTo-SecureString ([Console]::In.ReadLine()) -AsPlainText -Force}
  return ($folders | Where-Object { $_.stats.fileCount -gt 50 } | Sort-Object startTime | Select-Object -Last 1).id
@@ -105,7 +106,11 @@ func elsewhere(zipFile, from string) {
 		said := string(b)
 		check(err == nil && strings.Contains(said, "성공"), "종이의 체크섬으로 엔진을 확인했다", err)
 		home, _ := os.UserHomeDir()
-		g := key.Mark(filepath.Join(home, "noah", "restored"))
+		match := regexp.MustCompile(`(?m)^성공\. 작업 폴더는 (.+?)[\r]?$`).FindStringSubmatch(said)
+		if len(match) != 2 || filepath.Dir(match[1]) != home || !regexp.MustCompile(`^noah-[0-9a-f]{32}$`).MatchString(filepath.Base(match[1])) {
+			need(fmt.Errorf("전용 작업 폴더를 찾지 못했습니다"))
+		}
+		g := key.Mark(filepath.Join(match[1], "restored"))
 		fmt.Println("  채점:", g)
 		check(g.Perfect(), "노아 없이 되살린 것도 정답지와 모두 같다", g)
 	})
