@@ -7,7 +7,7 @@ from playwright.sync_api import sync_playwright, expect
 
 url, src, dst, back = sys.argv[1:5]; shots = Path(sys.argv[5]) if len(sys.argv) > 5 else None; bad = []
 def snap(g, n):
-    if shots: shots.mkdir(parents=True, exist_ok=True); g.screenshot(path=shots / f'flow-{n}.png', full_page=True)
+    if shots: shots.mkdir(parents=True, exist_ok=True); g.screenshot(path=shots / f'flow-{n}.png', full_page=True, mask=[g.locator('iframe.drc-paper, input[type=password]')])
 with sync_playwright() as p:
     b = p.chromium.launch(executable_path=os.environ.get('DRC_CHROMIUM')); g = b.new_context(viewport={'width': 1280, 'height': 860}).new_page()
     g.on('pageerror', lambda e: bad.append(str(e))); g.on('console', lambda m: m.type == 'error' and bad.append(m.text)); g.on('dialog', lambda d: d.accept())
@@ -18,7 +18,13 @@ with sync_playwright() as p:
     expect(g.locator('.hn-badge', has_text='되살려 봤음').first).to_be_visible(timeout=120000); snap(g, '2')
     assert '다른 장소에 보관한 사본이 없습니다' in g.locator('.drc-answer').inner_text()
     g.goto(url.split('/#')[0] + '/#/paper'); g.get_by_role('button', name=re.compile('복구 종이 만들기')).click()
-    f = g.frame_locator('iframe.drc-paper'); expect(f.locator('.pw').first).to_be_visible(timeout=15000)
+    # 인쇄용 프레임은 화면과 사진에 드러나면 안 된다. 두 줄을 모두 읽고 실제 열기까지 확인한다.
+    g.locator('iframe.drc-paper[hidden]').wait_for(state='attached', timeout=15000)
+    if g.locator('iframe.drc-paper').is_visible(): raise RuntimeError('인쇄 전용 영역이 보입니다')
+    expect(g.get_by_role('button', name='인쇄', exact=True)).to_be_visible()
+    f = g.frame_locator('iframe.drc-paper')
+    f.locator('.pw').nth(1).wait_for(state='attached', timeout=15000)
+    if f.locator('.pw').count() != 2: raise RuntimeError('인쇄 정보 형식 오류')
     lines = [re.sub(r'^\s*\d줄\s*', '', t).split() for t in f.locator('.pw').all_inner_texts()]; snap(g, '3')
     groups = [x for l in lines for x in l[:4]]; tail = re.search(r'종이 번호\s+(\S+)', f.locator('body').inner_text())[1][-4:]
     test = g.locator('section.hn-panel', has_text='1. 인쇄가 제대로 됐나요')

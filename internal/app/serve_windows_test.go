@@ -78,13 +78,21 @@ func TestDeskKnowsEveryRoute(t *testing.T) {
 	for _, m := range found {
 		r := string(m[1])
 		special := bytes.Contains(own, []byte("case \""+r+"\"")) || bytes.Contains(own, []byte("\", \""+r+"\":"))
-		if n := btoi(special) + btoi(slices.Contains(through, r)) + btoi(slices.Contains(noDB, r)) + btoi(slices.Contains(noFar, r)) + btoi(slices.Contains(noExercise, r)); n == 0 {
+		if n := btoi(special) + btoi(slices.Contains(through, r)) + btoi(slices.Contains(noDB, r)) + btoi(slices.Contains(farRoutes, r)) + btoi(slices.Contains(noExercise, r)); n == 0 {
 			t.Errorf("접수대가 모르는 부탁이다. 시스템 권한으로 해도 되는지 보고 정한다: %s", r)
+		}
+	}
+	for _, route := range farRoutes {
+		method, path, _ := strings.Cut(route, " ")
+		req, err := http.NewRequest(method, path, nil)
+		must(t, err)
+		if _, err := (&desk{}).serve(req); err == nil {
+			t.Errorf("사람을 확인하지 않음: %s", route)
 		}
 	}
 	o := newOffice(t)
 	evil := filepath.Join(t.TempDir(), "bin")
-	for _, r := range []string{"POST /api/db", "POST /api/db/check", "POST /api/db/change", "POST /api/far", "POST /api/far/copy", "POST /api/exercise/start", "GET /api/far/policy", "POST /api/새것"} {
+	for _, r := range []string{"POST /api/db", "POST /api/db/check", "POST /api/db/change", "POST /api/exercise/start", "POST /api/새것"} {
 		m, p, _ := strings.Cut(r, " ")
 		for _, by := range []func(string, string, any, any) error{o.web, func(m, p string, in, out any) error { return o.ask(o.pipe, "http://drc", m, p, in, out) }} {
 			err := by(m, p, map[string]any{"host": "127.0.0.1", "port": 1, "user": "x", "bin": evil}, nil)
@@ -119,8 +127,13 @@ func TestWindowsWords(t *testing.T) {
 	}
 	k := &kept{h: http.Header{}}
 	_, _ = k.Write(js)
-	inWindowsWords(k)
-	for _, bad := range []string{"/home/me", "/media/", "/srv/", "예: /", "dbPanel(), panel", "drc ui", "터미널", "sudo", "리눅스", "ssh "} {
+	inWindowsScript(k)
+	for _, part := range []string{"farForm())", "old.insecure", "마지막 원격 복사", "/api/far/check", "/api/far/copy", "/api/far/locks", "/api/restore", "progressbar"} {
+		if !bytes.Contains(k.b.Bytes(), []byte(part)) {
+			t.Errorf("원격 화면에서 빠짐: %s", part)
+		}
+	}
+	for _, bad := range []string{"/home/me", "/media/", "/srv/", "예: /", "dbPanel(), panel", "drc ui", "터미널", "sudo", "리눅스", "ssh ", "of bars)"} {
 		if bytes.Contains(k.b.Bytes(), []byte(bad)) {
 			t.Errorf("Windows 화면에 남았다: %s", bad)
 		}

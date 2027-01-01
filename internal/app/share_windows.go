@@ -2,12 +2,18 @@ package app
 
 import (
 	"context"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
+	"time"
+
+	win "golang.org/x/sys/windows"
 
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/engine"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/engine/kopia"
 	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/platform/windows"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/s3"
 )
 
 // 되살리는 엔진은 쓰기 울타리 안에서 돈다. 그런데 울타리를 친 프로그램은 Windows가 공유 폴더에 들여보내지 않는다(두 겹이 저마다 막는다. TestFenceReadsShare).
@@ -16,8 +22,8 @@ import (
 
 type overShare struct {
 	engine.Engine
-	work string
-	join func(string) error // 공유 폴더면 맡긴 계정으로 먼저 잇는다. PC를 켠 뒤 처음 하는 일이 "목록 보기"일 수도 있다
+	work, tempTag string
+	join          func(string) error // 공유 폴더면 맡긴 계정으로 먼저 잇는다. PC를 켠 뒤 처음 하는 일이 "목록 보기"일 수도 있다
 }
 
 func (e overShare) Open(ctx context.Context, r engine.Repo, s engine.Secrets, o engine.OpenOpts) (engine.Session, error) {
@@ -45,11 +51,46 @@ func (x winSession) Backup(ctx context.Context, b engine.BackupSpec, p engine.Pr
 	return kopia.LongBackup(ctx, x.Session, b, p)
 }
 
+// S3의 용량 오류도 5xx로 올 수 있다. 회선 문제로 안내하면
+// 자리를 비우지 않은 채 같은 복사를 계속 시도하게 된다.
+func (x winSession) CopyTo(ctx context.Context, dst engine.Repo, sec engine.Secrets, limits engine.Limits, p engine.Progress) (engine.CopyStats, error) {
+	stats, err := x.Session.CopyTo(ctx, dst, sec, limits, p)
+	// 저장소가 연결을 끊은 경우에만 한 번 새 연결로 목록부터 다시 본다.
+	// 이미 받은 조각은 공통 엔진이 건너뛴다. 종료 요청, 권한, 용량과 충돌은 재시도하지 않는다.
+	if errors.Is(err, engine.ErrUnreachable) && (errors.Is(err, win.WSAECONNRESET) || errors.Is(err, win.WSAECONNABORTED) || errors.Is(err, io.ErrUnexpectedEOF)) {
+		select {
+		case <-ctx.Done():
+			return stats, ctx.Err()
+		case <-time.After(time.Second):
+		}
+		progress := p
+		if p != nil {
+			offset := stats.Bytes
+			progress = func(n, total int64) {
+				if total > 0 {
+					total += offset
+				}
+				p(n+offset, total)
+			}
+		}
+		next, e := x.Session.CopyTo(ctx, dst, sec, limits, progress)
+		next.Blobs += stats.Blobs
+		next.Bytes += stats.Bytes
+		next.Already = stats.Already
+		stats, err = next, e
+	}
+	var response *s3.Error
+	if errors.As(err, &response) && (response.Status == 507 || response.Code == "XMinioStorageFull" || response.Code == "QuotaExceeded") {
+		return stats, engine.ErrFull
+	}
+	return stats, err
+}
+
 func (x winSession) Restore(ctx context.Context, id, sub string, into engine.EmptyDir, p engine.Progress) (engine.RestoreStats, error) {
 	if x.r.S3() || windows.ShareOf(x.r.Path) == "" {
 		return x.Session.Restore(ctx, id, sub, into, p)
 	}
-	tmp, err := os.MkdirTemp(x.e.work, "copy-")
+	tmp, err := os.MkdirTemp(x.e.work, "copy-"+x.e.tempTag)
 	if err != nil {
 		return engine.RestoreStats{}, err
 	}
@@ -71,7 +112,12 @@ func (x winSession) Restore(ctx context.Context, id, sub string, into engine.Emp
 func openWindows(o Options) (*App, error) {
 	a, err := Open(o)
 	if err == nil {
-		a.eng = overShare{a.eng, a.path("work"), a.joinStore}
+		if err := a.readLoad(); err != nil {
+			_ = a.Close()
+			return nil, err
+		}
+		a.plat = windowsDrill{a.plat, kopia.Engine{Path: a.o.Engine, TempDir: a.path("tmp"), TempTag: a.tempTag}}
+		a.eng = overShare{a.eng, a.path("work"), a.tempTag, a.reach}
 	}
 	return a, err
 }

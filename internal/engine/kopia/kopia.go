@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/hacknyang-back/Disaster-Recovery-Center-DRC/internal/workload"
 	"io"
 	"os"
 	"path"
@@ -31,11 +32,13 @@ const noIgnoreFile = ".drc-no-such-ignore-file-6b1f0c52e7"
 
 type Engine struct {
 	Path    string // 엔진 파일의 절대 경로
+	TempTag string // 이 상태 폴더가 만든 임시 설정에만 붙이는 이름표
 	TempDir string // 설정 파일(열쇠가 든다)을 잠깐 두는 곳. 0700
 	SHA256  string // 비우면 third_party에 정해 둔 값
 }
 
-func (e Engine) Info(context.Context) (engine.Info, error) {
+func (e Engine) Info(ctx context.Context) (engine.Info, error) {
+	defer workload.Time(ctx, "engine_check_ns")()
 	pin := third_party.PinnedEngine()
 	want := e.SHA256
 	if want == "" {
@@ -74,7 +77,7 @@ func (e Engine) start(ctx context.Context, r engine.Repo, s engine.Secrets, cach
 	if err := os.MkdirAll(e.TempDir, 0o700); err != nil {
 		return nil, err
 	}
-	dir, err := os.MkdirTemp(e.TempDir, "engine-")
+	dir, err := os.MkdirTemp(e.TempDir, "engine-"+e.TempTag)
 	if err != nil {
 		return nil, err
 	}
@@ -230,6 +233,10 @@ func (x *session) start1(ctx context.Context, c proc.Cmd) ([]byte, string, error
 	c.Path, c.Args, c.Dir = x.e.Path, append(global, c.Args...), x.dir
 	c.Env = []string{"HOME=" + x.dir, "TMPDIR=" + x.dir, "TZ=UTC", "LC_ALL=C.UTF-8", "KOPIA_CHECK_FOR_UPDATES=false", "SSL_CERT_DIR=/etc/ssl/certs",
 		"KOPIA_PASSWORD=" + x.sec.Password.Reveal(), "AWS_ACCESS_KEY_ID=" + x.sec.AccessKey, "AWS_SECRET_ACCESS_KEY=" + x.sec.SecretKey.Reveal()}
+	if workload.Get(ctx).Gentle {
+		c.Env = append(c.Env, "GOMAXPROCS=1")
+	}
+	defer workload.Time(ctx, "kopia_ns")()
 	watched, stop, lost := whileThere(ctx, x.repo, time.Second)
 	r, err := proc.Run(watched, c)
 	stop()
@@ -253,6 +260,22 @@ const (
 	repoMark = "kopia.repository.f" // 폴더 저장소에 늘 있는 표시 파일
 	maxMiss  = 10                   // 공유 폴더가 잠깐 끊긴 것은 엔진이 스스로 견딘다
 )
+
+// CheckMarker는 기존 폴더 저장소에 대한 권한 변경보다 먼저 호출한다.
+// 표시가 있어도 최종 판정은 암호를 사용해 저장소를 연 결과로 한다.
+func CheckMarker(dir string) error {
+	st, err := os.Lstat(filepath.Join(dir, repoMark))
+	if errors.Is(err, os.ErrNotExist) {
+		return engine.ErrNoRepo
+	}
+	if err != nil {
+		return err
+	}
+	if !st.Mode().IsRegular() || st.Size() == 0 {
+		return engine.ErrNoRepo
+	}
+	return nil
+}
 
 var errVanished = fmt.Errorf("%w: 일하는 도중에 보관하는 폴더가 사라졌습니다", engine.ErrUnreachable)
 
@@ -289,8 +312,8 @@ func whileThere(ctx context.Context, r engine.Repo, every time.Duration) (_ cont
 
 // hide 는 엔진이 한 말에서 비밀을 지운다.
 func (x *session) hide(s string) string {
-	for _, v := range []string{x.sec.Password.Reveal(), x.sec.SecretKey.Reveal()} {
-		if len(v) > 3 {
+	for _, v := range []string{x.sec.Password.Reveal(), x.sec.SecretKey.Reveal(), x.sec.AccessKey} {
+		if v != "" {
 			s = strings.ReplaceAll(s, v, "[가림]")
 		}
 	}
@@ -430,6 +453,7 @@ func lastJSON(b []byte) []byte {
 }
 
 func (x *session) List(ctx context.Context) ([]engine.Snapshot, error) {
+	defer workload.Time(ctx, "repository_list_ns")()
 	out, err := x.run(ctx, "snapshot", "list", "--all", "--json", "--show-identical", "--max-results=0")
 	if err != nil {
 		return nil, err

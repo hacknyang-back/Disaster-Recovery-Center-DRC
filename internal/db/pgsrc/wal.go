@@ -298,7 +298,7 @@ func (s Source) Tail(ctx context.Context, dir string, last core.LogHead, sum str
 	} else if now != sum {
 		return h, fmt.Errorf("%w\n마지막으로 담은 것과 다른 역사가 섞였습니다", ErrLogBroken)
 	}
-	d, _, err := plain(dir)
+	d, _, err := plainTimeline(dir, tli)
 	if err != nil {
 		return h, err
 	}

@@ -712,6 +712,8 @@ func moment(s string) (time.Time, error) {
 }
 
 func rescueCmd(ctx context.Context, f *flag.FlagSet, args []string) error {
+	list := f.Bool("list", false, "지금 보이는 폴더 사본의 시각과 번호 보기")
+	snapshot := f.String("snapshot", "", "고른 폴더 사본 번호 하나만 복원")
 	into, file := f.String("into", "", "되살릴 새 폴더"), f.String("paper", "", "QR에서 나온 글이 든 파일. -면 표준 입력")
 	item, before, eng := f.String("item", "", "항목 하나만"), f.String("before", "", "이 시각까지의 사본만. 예: 2026-12-25 03:00 (한국 시각)"), f.String("engine", app.FindEngine(), "엔진(kopia)의 자리")
 	report, since := f.String("report", "", "결과를 쓸 새 파일. .html이면 한 장 보고서, .csv면 표, 나머지는 JSON"), f.String("since", "", "재해가 난 때. 잃은 시간을 여기서부터 셉니다")
@@ -720,14 +722,17 @@ func rescueCmd(ctx context.Context, f *flag.FlagSet, args []string) error {
 	if _, err := parse(f, args); err != nil {
 		return err
 	}
-	if *into == "" {
+	if *list && (*snapshot != "" || *into != "" || *before != "" || *at != "") {
+		return errors.New("목록을 먼저 본 뒤 별도로 복원하세요")
+	}
+	if !*list && *into == "" {
 		return errors.New("--into 뒤에 되살릴 새 폴더를 적어 주세요")
 	}
 	dst, err := filepath.Abs(*into)
 	if err != nil {
 		return err
 	}
-	o := rescue.Options{Into: dst, Item: *item, Say: func(s string) { fmt.Fprintln(out1, "·", s) }}
+	o := rescue.Options{Snapshot: *snapshot, Into: dst, Item: *item, Say: func(s string) { fmt.Fprintln(out1, "·", s) }}
 	if *before != "" {
 		if o.Before, err = time.ParseInLocation("2006-01-02 15:04", *before, core.KST); err != nil {
 			return errors.New("시각은 2026-12-25 03:00처럼 적어 주세요")
@@ -756,7 +761,25 @@ func rescueCmd(ctx context.Context, f *flag.FlagSet, args []string) error {
 	}
 	o.Engine = kopia.Engine{Path: path, TempDir: tmp}
 	t0 := time.Now()
+	if *list {
+		candidates, err := rescue.Catalog(ctx, o)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintln(out1, "현재 보이는 후보입니다. 내용은 복원 후 검증합니다.")
+		for _, s := range candidates {
+			fmt.Fprintf(out1, "%s · %s · %d바이트 · %s\n", core.Stamp(s.Start), s.Tags["item"], s.Bytes, s.ID)
+		}
+		fmt.Fprintln(out1, "원하는 번호를 골라 rescue --snapshot 번호 --into 새폴더 로 진행하세요.")
+		return nil
+	}
+	if o.Host.Plat != nil {
+		o.Free = o.Host.Plat.FreeBytes
+	}
 	rs, err := rescue.Run(ctx, o)
+	if len(rs) > 0 {
+		fmt.Fprintln(out1, "내용 비교와 별도로 소유자, 상속 권한, 생성 시각, 숨김, 추가 스트림을 확인하세요. 출처가 불분명한 파일은 열지 마세요.")
+	}
 	if *report != "" && len(rs) > 0 {
 		b, rerr := rescueReport(*report, o, rs, t0, broke)
 		if rerr != nil {
@@ -835,7 +858,7 @@ func readPaper(file string) (p paper.Paper, err error) {
 			what   string
 			to     *string
 			secret bool
-		}{{"버킷", &p.Store.Bucket, false}, {"앞에 붙는 이름(없으면 그냥 엔터)", &p.Store.Prefix, false}, {"지역(없으면 그냥 엔터)", &p.Store.Region, false}, {"열쇠 이름", &p.AccessKey, false}, {"열쇠 비밀값", &p.SecretKey, true}} {
+		}{{"버킷", &p.Store.Bucket, false}, {"앞에 붙는 이름(없으면 그냥 엔터)", &p.Store.Prefix, false}, {"지역(없으면 그냥 엔터)", &p.Store.Region, false}, {"열쇠 이름", &p.AccessKey, true}, {"열쇠 비밀값", &p.SecretKey, true}} {
 			v, err := ask(in, q.what, q.secret)
 			if err != nil {
 				return p, err

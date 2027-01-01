@@ -13,6 +13,56 @@ env:
   GOTOOLCHAIN: local
   GOFLAGS: -mod=readonly
 jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 0, persist-credentials: false }
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: { go-version: "1.27.5", cache: false }
+      - name: 고친 폴더 확인
+        run: |
+          git checkout -q -B "$GITHUB_REF_NAME"
+          go run ./tools/check_paths
+      - name: 엔진 받기
+        run: |
+          python3 - <<'P' > e.txt
+          import json
+          e = json.load(open("third_party/engine.json"))["linux/amd64"]
+          print(e["url"], e["archive_sha256"], e["member"], e["sha256"])
+          P
+          read -r url a member s < e.txt; rm e.txt
+          mkdir -p "$RUNNER_TEMP/k"; curl -fsSL "$url" -o "$RUNNER_TEMP/k.tgz"
+          echo "$a  $RUNNER_TEMP/k.tgz" | sha256sum -c
+          tar -xzf "$RUNNER_TEMP/k.tgz" -C "$RUNNER_TEMP/k"
+          echo "$s  $RUNNER_TEMP/k/$member" | sha256sum -c
+          echo "DRC_TEST_KOPIA=$RUNNER_TEMP/k/$member" >> "$GITHUB_ENV"
+      - name: 시험 칸을 쓸 수 있게
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: go vet ./...
+      - run: GOOS=windows go vet ./...
+      - name: PostgreSQL 18.7 · 전용 임시 폴더에만 설치
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o pg.tbz https://ftp.postgresql.org/pub/source/v18.7/postgresql-18.7.tar.bz2
+          echo "441dfae4280cae3e0425e5f876f80559fb0731c140f1aae22b3e5a54d0411bfd  pg.tbz" | sha256sum -c
+          tar -xjf pg.tbz
+          cd postgresql-18.7
+          ./configure --prefix="$RUNNER_TEMP/pg" --with-ssl=openssl --without-icu --without-readline > ../configure.log
+          make -s -j4
+          make -s install
+          make -s -C contrib/amcheck install
+          test -f "$RUNNER_TEMP/pg/share/postgresql/extension/amcheck.control"
+          "$RUNNER_TEMP/pg/bin/postgres" --version
+          echo "DRC_TEST_PG=$RUNNER_TEMP/pg/bin" >> "$GITHUB_ENV"
+      - name: 공통 회귀와 실제 PostgreSQL 복원
+        run: |
+          go test -count=3 -v -run '^TestTailIsNotFooled$' ./internal/db
+          go test -count=1 -timeout 75m ./...
+          go test -count=1 -v -run '^TestSameMeansSameRows$' ./internal/db | tee "$RUNNER_TEMP/pg-check"
+          grep -q -- '--- PASS: TestSameMeansSameRows' "$RUNNER_TEMP/pg-check"
+
   my:
     strategy:
       fail-fast: false
