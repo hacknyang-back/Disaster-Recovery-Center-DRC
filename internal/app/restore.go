@@ -160,6 +160,7 @@ func (a *App) Files(ctx context.Context, item, store, snap, dir string) (out []F
 
 // Restored 는 되살린 결과다. 어디에 두었고, 원본 기록과 견줘 어땠는지.
 type Restored struct {
+	subset   bool
 	Bytes    int64            `json:"bytes,omitempty"`   // 직접 비교한 내용
 	Quality  string           `json:"quality,omitempty"` // Windows에서 확인한 속성과 범위
 	Path     string           `json:"path"`
@@ -233,7 +234,7 @@ func (a *App) RestoreAt(item, store, snap, sub, parent string, at time.Time) *Jo
 		if err != nil {
 			return Restored{Path: into.Path()}, err
 		}
-		r := Restored{Path: into.Path(), Snapshot: snap, AsOf: t.Head.AsOf, Files: c, Missing: miss, Seconds: time.Since(t0).Seconds(), Bytes: compared}
+		r := Restored{subset: sub != "", Path: into.Path(), Snapshot: snap, AsOf: t.Head.AsOf, Files: c, Missing: miss, Seconds: time.Since(t0).Seconds(), Bytes: compared}
 		r.OK, r.Text = core.FilesText(c, miss, t.Head.Scope)
 		if c.Missing+c.Mismatch > 0 || len(miss) > 0 {
 			return r, errors.New("되살렸지만 " + r.Text)

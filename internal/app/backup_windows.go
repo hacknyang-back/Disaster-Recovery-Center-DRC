@@ -117,6 +117,9 @@ func (a *App) doWindows(ctx context.Context, j *Job) (any, error) {
 		}
 		// 원래 ACL을 그대로 옮기지 않는다. 같은 것으로 확인된 경우에만 범위를 넓힌다.
 		r.Quality = "limited"
+		if err == nil && r.OK {
+			a.restoreCreated(ctx, j.Item, r)
+		}
 		openDisk, e := a.handOver(at)
 		if openDisk {
 			r.Text += ". 이 디스크에는 폴더 권한이 없어서, 이 디스크를 여는 사람은 누구나 되살린 자료를 볼 수 있습니다"
@@ -149,7 +152,7 @@ func describeRestore(r *Restored, err error) {
 		r.Text = "검사한 범위에서 완전 복원. " + r.Text
 	}
 	if r.Quality != "failed" {
-		r.Text += fmt.Sprintf(". SHA-256 일치 %d개, %d바이트. Windows 접근 권한은 새로 설정하며 생성 시각과 추가 데이터 스트림은 복원하지 않습니다", r.Files.HashEqual, r.Bytes)
+		r.Text += fmt.Sprintf(". SHA-256 일치 %d개, %d바이트. Windows 권한은 새로 설정합니다. 숨김과 추가 스트림은 강제로 옮기지 않습니다. 생성 시각은 이 PC에 기록이 있는 쓰기 가능한 일반 파일만 복원을 시도합니다", r.Files.HashEqual, r.Bytes)
 	}
 }
 
@@ -362,6 +365,11 @@ func (a *App) backupWindows(ctx context.Context, j *Job, it core.Item, s core.St
 	record := recordedCoverage{coverage: view}
 	if r.Result == core.ResOK {
 		record.Attributes = inspectAttributes(ctx, from, t)
+		if record.Attributes.Created != "" {
+			if err := writeFile(a.creationPath(it.ID), record.Attributes.times); err != nil {
+				a.note(j, "파일 생성 시각을 기록하지 못했습니다")
+			}
+		}
 	}
 	if b, e := json.Marshal(record); e == nil {
 		if err := writeFile(a.coveragePath(it.ID), b); err != nil {

@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -269,8 +270,11 @@ func (a *App) coverageOf(s State) map[string]*folderStatus {
 // ACL 원문, 계정 이름이나 별도 스트림 내용은 기록하지 않는다. 정렬된 원본
 // 기록표에 있는 상대 경로만 비교한다. 증거가 없거나 읽지 못하면 확인 불가다.
 type attributes struct {
-	Digest  string `json:"acl,omitempty"`
-	Streams int    `json:"streams,omitempty"`
+	Digest                                                               string `json:"acl,omitempty"`
+	Streams                                                              int    `json:"streams,omitempty"`
+	Owner, Group, DACL, Inheritance, Hidden, Created, Modified, ReadOnly string
+	Zones, Hard, Sparse, Encrypted                                       int
+	times                                                                []byte
 }
 type recordedCoverage struct {
 	coverage
@@ -284,29 +288,69 @@ func inspectAttributes(ctx context.Context, root string, t *manifest.Table) attr
 		return a
 	}
 	defer dir.Close()
+	modified, readOnly := sha256.New(), sha256.New()
 	h := sha256.New()
+	owner, group, dacl, inherit, hidden := sha256.New(), sha256.New(), sha256.New(), sha256.New(), sha256.New()
 	for _, e := range t.Entries {
 		name := manifest.Name(e)
 		if ctx.Err() != nil || e.Why != "" || e.Vol || (e.Type != "f" && e.Type != "d") || !filepath.IsLocal(filepath.FromSlash(name)) {
 			return attributes{}
 		}
-		acl, extra, err := windows.Metadata(dir, filepath.FromSlash(name))
+		m, err := windows.Inspect(dir, filepath.FromSlash(name))
 		if err != nil {
 			return attributes{}
 		}
 		h.Write([]byte(name))
 		h.Write([]byte{0})
-		h.Write(acl[:])
-		if extra {
+		h.Write(m.ACL[:])
+		owner.Write(m.Owner[:])
+		group.Write(m.Group[:])
+		dacl.Write(m.Access[:])
+		inherit.Write(m.Inherited[:])
+		modified.Write(binary.LittleEndian.AppendUint64(nil, uint64(m.Modified)))
+		if m.ReadOnly {
+			readOnly.Write([]byte{1})
+		} else {
+			readOnly.Write([]byte{0})
+		}
+		if m.Hidden {
+			hidden.Write([]byte{1})
+		} else {
+			hidden.Write([]byte{0})
+		}
+		if e.Type == "f" {
+			a.times = binary.LittleEndian.AppendUint64(a.times, uint64(m.Created))
+		}
+		if m.Hard {
+			a.Hard++
+		}
+		if m.Sparse {
+			a.Sparse++
+		}
+		if m.Encrypted {
+			a.Encrypted++
+		}
+		if m.Zone {
+			a.Zones++
+		}
+		if m.Extra {
 			a.Streams++
 		}
 	}
 	a.Digest = hex.EncodeToString(h.Sum(nil))
+	a.Owner = hex.EncodeToString(owner.Sum(nil))
+	a.Group = hex.EncodeToString(group.Sum(nil))
+	a.DACL = hex.EncodeToString(dacl.Sum(nil))
+	a.Inheritance = hex.EncodeToString(inherit.Sum(nil))
+	a.Modified = hex.EncodeToString(modified.Sum(nil))
+	a.ReadOnly = hex.EncodeToString(readOnly.Sum(nil))
+	a.Hidden = hex.EncodeToString(hidden.Sum(nil))
+	a.Created = fmt.Sprintf("%x", sha256.Sum256(a.times))
 	return a
 }
 
 func (a *App) checkAttributes(ctx context.Context, item string, r *Restored) {
-	if !r.OK || r.Snapshot == "" {
+	if r.subset || !r.OK || r.Snapshot == "" {
 		return
 	}
 	b, err := os.ReadFile(a.coveragePath(item))
@@ -322,11 +366,31 @@ func (a *App) checkAttributes(ctx context.Context, item string, r *Restored) {
 	if observed.Digest == "" {
 		return
 	}
+	original := stored.Attributes
+	if original.Created == "" {
+		r.Text += ". 예전 사본이라 생성 시각과 숨김 속성을 확인할 수 없습니다"
+		return
+	}
+	for _, v := range []struct{ key, was, got string }{
+		{"소유자", original.Owner, observed.Owner}, {"그룹", original.Group, observed.Group}, {"접근 권한(DACL)", original.DACL, observed.DACL}, {"상속 권한", original.Inheritance, observed.Inheritance}, {"파일 생성 시각", original.Created, observed.Created}, {"수정 시각", original.Modified, observed.Modified}, {"읽기 전용", original.ReadOnly, observed.ReadOnly}, {"숨김", original.Hidden, observed.Hidden},
+	} {
+		if v.was != v.got {
+			r.Text += ". " + v.key + " 다름"
+		} else {
+			r.Text += ". " + v.key + " 일치"
+		}
+	}
+	if original.Zones > 0 {
+		r.Text += fmt.Sprintf(". 인터넷 출처 표시 %d개가 없어질 수 있습니다. 열기 전에 파일을 검사하세요", original.Zones)
+	}
+	if original.Hard+original.Sparse+original.Encrypted > 0 {
+		r.Text += fmt.Sprintf(". 하드 링크 %d개, 희소 파일 %d개, 암호화 파일 %d개는 원래 형식을 보장하지 않습니다", original.Hard, original.Sparse, original.Encrypted)
+	}
 	if stored.Attributes.Digest != observed.Digest {
 		r.Text += ". 원본과 소유자 또는 접근 권한이 다릅니다"
 	} else {
 		r.Text += ". 기록한 파일과 하위 폴더의 소유자와 접근 권한이 같습니다"
-		if stored.Attributes.Streams == 0 && observed.Streams == 0 {
+		if stored.Attributes.Streams == 0 && observed.Streams == 0 && original.Created == observed.Created && original.Hidden == observed.Hidden && original.ReadOnly == observed.ReadOnly && original.Modified == observed.Modified && original.Hard+original.Sparse+original.Encrypted+observed.Hard+observed.Sparse+observed.Encrypted == 0 {
 			r.Quality = "complete"
 		}
 	}
@@ -336,3 +400,49 @@ func (a *App) checkAttributes(ctx context.Context, item string, r *Restored) {
 }
 
 func shrunk(before, after int64) bool { return before >= 1<<20 && after < before/2 }
+
+func (a *App) creationPath(item string) string { return a.path("creation-" + digest(item) + ".bin") }
+
+// 저장소의 설정이나 명령을 실행하지 않는다. 이 PC의 마지막 기록과 번호·개수·
+// 비교값이 일치할 때만 새 폴더 안의 파일을 연다. 자료와 접근 권한은 바꾸지 않는다.
+func (a *App) restoreCreated(ctx context.Context, item string, r Restored) {
+	if r.subset || !r.OK || r.Snapshot == "" || r.Files.HashEqual != r.Files.Total {
+		return
+	}
+	var rec recordedCoverage
+	b, err := os.ReadFile(a.coveragePath(item))
+	if err != nil || json.Unmarshal(b, &rec) != nil || rec.Snapshot != r.Snapshot || rec.Attributes.Created == "" {
+		return
+	}
+	raw, err := os.ReadFile(a.creationPath(item))
+	if err != nil || int64(len(raw)) != 8*r.Files.Total || fmt.Sprintf("%x", sha256.Sum256(raw)) != rec.Attributes.Created {
+		return
+	}
+	t, err := manifest.Read(a.manifest(r.Snapshot))
+	if err != nil || t.Head.Item != item || t.Files() != r.Files.Total {
+		return
+	}
+	dir, err := os.OpenRoot(r.Path)
+	if err != nil {
+		return
+	}
+	defer dir.Close()
+	for _, e := range t.Entries {
+		if ctx.Err() != nil || e.Why != "" || e.Vol {
+			return
+		}
+		if e.Type == "d" {
+			continue
+		}
+		if e.Type != "f" || len(raw) < 8 {
+			return
+		}
+		at := int64(binary.LittleEndian.Uint64(raw))
+		raw = raw[8:]
+		name := filepath.FromSlash(manifest.Name(e))
+		if !filepath.IsLocal(name) || strings.Contains(name, ":") {
+			return
+		}
+		_ = windows.RestoreCreated(dir, name, at) // 판정은 적용 후 다시 읽어 내린다.
+	}
+}

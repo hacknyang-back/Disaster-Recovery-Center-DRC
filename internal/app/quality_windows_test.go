@@ -169,3 +169,68 @@ func TestWindowsSpace(t *testing.T) {
 		t.Fatal(note, err)
 	}
 }
+
+func TestWindowsFileCreationAndLimits(t *testing.T) {
+	o := newOffice(t)
+	src := t.TempDir()
+	put(t, src, map[string]string{"날짜": "abcdef", "숨김": "other"})
+	p := filepath.Join(src, "날짜")
+	at := win.NsecToFiletime(time.Date(2016, 1, 2, 3, 4, 5, 0, time.UTC).UnixNano())
+	f, err := os.OpenFile(p, os.O_RDWR, 0)
+	must(t, err)
+	must(t, win.SetFileTime(win.Handle(f.Fd()), &at, nil, nil))
+	must(t, f.Close())
+	hidden, err := win.UTF16PtrFromString(filepath.Join(src, "숨김"))
+	must(t, err)
+	must(t, win.SetFileAttributes(hidden, win.FILE_ATTRIBUTE_HIDDEN))
+	must(t, os.WriteFile(p+":Zone.Identifier", []byte("[ZoneTransfer]\r\nZoneId=3\r\n"), 0600))
+	first := as[core.Run](t, o.job("/api/setup", map[string]string{"folder": src, "store": filepath.Join(t.TempDir(), "repo")}).Result)
+	if first.Result != core.ResOK {
+		t.Fatal(first.Result)
+	}
+	r := as[Restored](t, o.job("/api/restore", map[string]string{"item": first.Item, "store": first.Store, "snapshot": first.Snapshot, "parent": t.TempDir()}).Result)
+	if !r.OK || r.Quality != "limited" || !strings.Contains(r.Text, "숨김") || !strings.Contains(r.Text, "상속") || !strings.Contains(r.Text, "출처") {
+		t.Error("속성 한계 안내 누락", r.Text)
+	}
+	g, err := os.Open(filepath.Join(r.Path, "날짜"))
+	must(t, err)
+	defer g.Close()
+	var info win.ByHandleFileInformation
+	must(t, win.GetFileInformationByHandle(win.Handle(g.Fd()), &info))
+	if info.CreationTime != at {
+		t.Fatal("생성 시각이 다름")
+	}
+}
+
+func TestWindowsLinkedMetadata(t *testing.T) {
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	f, err := root.Create("sparse")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var n uint32
+	err = win.DeviceIoControl(win.Handle(f.Fd()), 0x900c4, nil, 0, nil, 0, &n, nil) // FSCTL_SET_SPARSE
+	f.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = root.Link("sparse", "other"); err != nil {
+		t.Fatal(err)
+	}
+	m, err := windows.Inspect(root, "other")
+	if err != nil || !m.Hard || !m.Sparse {
+		t.Fatalf("hard=%v sparse=%v err=%v", m.Hard, m.Sparse, err)
+	}
+	if windows.RestoreCreated(root, "sparse", time.Now().Add(-time.Hour).UnixNano()) == nil {
+		t.Fatal("changed a shared file")
+	}
+	after, err := windows.Inspect(root, "other")
+	if err != nil || after.Created != m.Created {
+		t.Fatal("link changed")
+	}
+}

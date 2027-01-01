@@ -36,6 +36,7 @@ func TestWindowsCoverage(t *testing.T) {
 	check := func(snapshot, want string) {
 		t.Helper()
 		v := Restored{OK: true, Path: other, Snapshot: snapshot, Quality: "limited", Files: core.FileCompare{Total: first.Files, HashEqual: first.Files}}
+		o.a.restoreCreated(t.Context(), first.Item, v)
 		o.a.checkAttributes(t.Context(), first.Item, &v)
 		describeRestore(&v, nil)
 		if v.Quality != want {
@@ -43,6 +44,12 @@ func TestWindowsCoverage(t *testing.T) {
 		}
 	}
 	check("old", "limited")
+	check(first.Snapshot, "limited") // 자료만 복사한 새 파일은 수정 시각이 다르다
+	for _, e := range entries {
+		info, err := e.Info()
+		must(t, err)
+		must(t, os.Chtimes(filepath.Join(other, e.Name()), info.ModTime(), info.ModTime()))
+	}
 	check(first.Snapshot, "complete")
 	must(t, os.WriteFile(filepath.Join(other, "일반")+":memo", []byte("추가"), 0600))
 	check(first.Snapshot, "limited")
