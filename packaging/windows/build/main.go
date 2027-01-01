@@ -35,6 +35,7 @@ func must(err error) {
 func sum(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
 
 func main() {
+	exeOnly := flag.Bool("exe-only", false, "개발 시험용 실행 파일 세 개만 만듭니다")
 	v := flag.String("version", "", "버전(예: 0.3.0)")
 	engine := flag.String("engine", "", "엔진이 있는 폴더")
 	out := flag.String("out", "dist", "둘 곳")
@@ -78,6 +79,12 @@ func main() {
 		"THIRD_PARTY.md":           read("third_party/THIRD_PARTY.md"),
 	}
 	must(os.MkdirAll(*out, 0o755))
+	if *exeOnly {
+		for _, name := range []string{"drc.exe", "drc-fetch.exe", "drc-drill.exe"} {
+			must(os.WriteFile(filepath.Join(*out, name), files[name], 0755))
+		}
+		return
+	}
 	var sums strings.Builder
 	save := func(name string, b []byte) {
 		must(os.WriteFile(filepath.Join(*out, name), b, 0o644))

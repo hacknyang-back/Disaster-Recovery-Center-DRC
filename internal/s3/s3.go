@@ -202,6 +202,7 @@ func (c *Client) do(ctx context.Context, r req) (*http.Response, error) {
 		}
 		return nil, engine.ErrUnreachable
 	}
+	monitorResponse(res)
 	if d, err := http.ParseTime(res.Header.Get("Date")); err == nil {
 		c.skew.Store(int64(d.Sub(now).Round(time.Second)))
 	}

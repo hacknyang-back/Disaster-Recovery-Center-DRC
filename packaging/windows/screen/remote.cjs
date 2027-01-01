@@ -12,7 +12,10 @@ async function run(cfg) {
   const { Dir: root, Old: old, Bin: bin, Engine: engine, Far: q } = cfg;
   const playwright = require(path.join(bin, 'node_modules', 'playwright-core'));
   const src = path.join(root, '자료'), repo = path.join(root, '사본'), out = path.join(root, '꺼낸 곳');
-  const exe = path.join(bin, 'drc.exe');
+  const current = path.join(bin, 'drc.exe');
+  const legacy = process.env.DRC_TEST_BASE04;
+  let exe = legacy || current;
+  if (legacy) assert.equal(path.resolve(legacy), path.join(bin, 'private', 'base04end03.exe'));
   const env = { ...process.env, DRC_HOME: path.join(root, 'state'), DRC_ENGINE: engine, TEMP: root, TMP: root };
   const opts = { env, windowsHide: true, cwd: root, timeout: 120000, stdio: ['ignore','pipe','ignore'] };
   const call = (name, ...args) => execFileSync(name, args, opts).toString();
@@ -80,6 +83,16 @@ async function run(cfg) {
     await page.getByText('마지막 정상 백업',{exact:true}).first().waitFor();
     await until(s=>!s.jobs.length);
     log('home');
+    if (!legacy) {
+      await button('저부하로 전환').click();
+      await button('일반으로 전환').waitFor();
+      await button('30분 일시정지').click();
+      await button('지금 재개').click();
+      await button('30분 일시정지').waitFor();
+      await button('일반으로 전환').click();
+      await button('저부하로 전환').waitFor();
+      log('controls');
+    }
     await restore('',0,first);
     log('local03');
     await go('home');
@@ -111,15 +124,30 @@ async function run(cfg) {
     log('progress');
     // 실제 에이전트가 전송 중에 비정상 종료한 뒤 새 프로세스에서 이어 간다.
     assert.ok((await state()).jobs.some(j => j.kind === 'copy'));
+    if (legacy) {
+      await waitJob('copy',1);
+      log('base04-copied');
+    }
     await page.goto('about:blank');
     const ended = new Promise(resolve => agent.once('exit',resolve));
     assert.ok(agent.kill());
     await ended;
+    exe = current;
     agent = launch();
     await page.goto(await ticket());
     await page.getByText('마지막 정상 백업',{exact:true}).first().waitFor();
     await go('stores');
     await button('지금 복사').waitFor();
+    if (legacy) {
+      const far = (await state()).target.stores.find(t=>t.place==='far').id;
+      await until(s=>!s.jobs.length);
+      fs.renameSync(src,src+'-offline');
+      fs.renameSync(repo,repo+'-offline');
+      await restore(far,0,second);
+      assert.equal(faults.length,0);
+      log('base04-restored');
+      return;
+    }
     const pending = await state();
     if (!pending.jobs.some(j=>j.kind==='copy') && !pending.done.some(j=>j.kind==='copy' && !j.error)) {
       await button('지금 복사').click();

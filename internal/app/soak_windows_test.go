@@ -18,7 +18,7 @@ import (
 	"time"
 )
 
-func soakScreen(t *testing.T, o *office) func() {
+func soakScreen(t *testing.T, o *office, latency ...bool) func() {
 	var u struct{ URL string }
 	must(t, o.ask(o.pipe, "http://drc", "POST", "/api/own/ticket", nil, &u))
 	base := os.Getenv("DRC_TEST_BROWSER_DIR")
@@ -29,12 +29,22 @@ func soakScreen(t *testing.T, o *office) func() {
  try {
  const p=await b.newPage();
  await p.route('**/*',r=>new URL(r.request().url()).hostname==='127.0.0.1'?r.continue():r.abort());
- const rl=require('node:readline').createInterface({input:process.stdin});let ready;
- for await(const u of rl){if(ready)break;await p.goto(u);await p.locator('.drc-answer').waitFor();ready=true;process.stdout.write('1');}
+ const rl=require('node:readline').createInterface({input:process.stdin});let ready,done=false,probe; const samples=[];
+ const sample=async()=>{while(!done){
+ const at=performance.now();
+ await p.evaluate(async()=>{const response=await fetch('/api/state',{headers:{'X-DRC-Key':sessionStorage.getItem('drc.key')}});if(!response.ok)throw Error();await response.json();await new Promise(resolve=>requestAnimationFrame(()=>resolve()));});
+ samples.push(performance.now()-at);await new Promise(resolve=>setTimeout(resolve,200));
+ }};
+ for await(const u of rl){if(ready)break;await p.goto(u);await p.locator('.drc-answer').waitFor();ready=true;process.stdout.write('1');if(process.env.NOAH_TEST_P95)probe=sample();}
+ done=true;
+ if(probe){await probe;samples.sort((a,b)=>a-b);if(samples.length<5)throw Error();process.stdout.write('samples='+samples.length+' p95_ms='+samples[Math.ceil(samples.length*.95)-1].toFixed(2));}
  if(!ready)process.exitCode=2;
  } finally {await b.close()}
  })().catch(()=>process.exit(3))`)
 	c.Dir = base
+	if len(latency) > 0 {
+		c.Env = append(os.Environ(), "NOAH_TEST_P95=1")
+	}
 	w, err := c.StdinPipe()
 	must(t, err)
 	out, err := c.StdoutPipe()
@@ -47,6 +57,13 @@ func soakScreen(t *testing.T, o *office) func() {
 	must(t, err)
 	return func() {
 		w.Close()
+		summary, e := io.ReadAll(out)
+		if e != nil {
+			t.Error(e)
+		}
+		if len(latency) > 0 {
+			t.Log(string(summary))
+		}
 		if c.Wait() != nil {
 			t.Error("화면을 열지 못함")
 		}
@@ -132,12 +149,19 @@ func TestWindowsHour(t *testing.T) {
 		must(t, e)
 		report, _ := json.Marshal(timer(mode))
 		t.Logf("cycle=%d activeAt=%.1f goroutines=%d tmp=%d work=%d metrics=%s", i, elapsed.Seconds(), runtime.NumGoroutine(), len(files), len(work), report)
+		logKinds(t, i, "work")
 		if elapsed >= time.Hour {
+			if i < 60 {
+				t.Fatal("60 cycles incomplete")
+			}
 			break
 		}
 		if delay > 0 {
 			time.Sleep(delay)
 			idle, _ := json.Marshal(timer(active))
+			logKinds(t, i, "idle")
+			skew := time.Now().UnixMilli() - start.UnixMilli() - time.Since(start).Milliseconds()
+			t.Logf("wall_minus_monotonic_ms=%d", skew)
 			t.Logf("idle=%.1f elapsed=%.1f goroutines=%d metrics=%s", delay.Seconds(), time.Since(start).Seconds(), runtime.NumGoroutine(), strings.TrimSpace(string(idle)))
 		}
 	}

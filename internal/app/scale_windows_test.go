@@ -46,14 +46,20 @@ func (r byteMeter) Read(b []byte) (int, error) {
 
 func TestWindowsScale(t *testing.T) {
 	for _, size := range []int64{100, 1024, 2048} {
-		t.Run(fmt.Sprintf("%dMiB", size), func(t *testing.T) { measureScale(t, size, false) })
+		t.Run(fmt.Sprintf("%dMiB", size), func(t *testing.T) { measureScale(t, size, false, 0) })
 	}
 }
 
 // NTFS 변경 시각을 조작하지 않고 다시 읽는 안전 시간 10분을 기다린다.
-func TestWindowsSettledScale(t *testing.T) { measureScale(t, 1024, true) }
+func TestWindowsSettledScale(t *testing.T) { measureScale(t, 1024, true, 0) }
 
-func measureScale(t *testing.T, size int64, settled bool) {
+func TestWindowsSmallScale(t *testing.T) {
+	for _, files := range []int{1000, 10000, 50000} {
+		t.Run(fmt.Sprint(files), func(t *testing.T) { measureScale(t, 0, false, files) })
+	}
+}
+
+func measureScale(t *testing.T, size int64, settled bool, tiny int) {
 	o := newOffice(t)
 	free, err := o.a.plat.FreeBytes(o.dir)
 	must(t, err)
@@ -71,7 +77,19 @@ func measureScale(t *testing.T, size int64, settled bool) {
 		must(t, err)
 		must(t, f.Close())
 	}
-	write(big, 0, size)
+	if tiny == 0 {
+		write(big, 0, size)
+	} else {
+		for i := range tiny {
+			folder := filepath.Join(src, fmt.Sprintf("set-%03d", i/500))
+			if i%500 == 0 {
+				must(t, os.Mkdir(folder, 0700))
+			}
+			var b [512]byte
+			rand.Read(b[:])
+			must(t, os.WriteFile(filepath.Join(folder, fmt.Sprintf("file-%d", i)), b[:], 0600))
+		}
+	}
 	if settled {
 		time.Sleep(10*time.Minute + 3*time.Second)
 	}
@@ -81,6 +99,12 @@ func measureScale(t *testing.T, size int64, settled bool) {
 	forward := httputil.NewSingleHostReverseProxy(backend)
 	var sent atomic.Int64
 	var names sync.Map
+	var obsMu sync.Mutex
+	sums := map[string]int64{}
+	record := func(k string, n int64) { obsMu.Lock(); sums[k] += n; obsMu.Unlock() }
+	o.a.mu.Lock()
+	o.a.loadMode.Measure = record
+	o.a.mu.Unlock()
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPut {
 			if k, ok := strings.CutPrefix(r.URL.Path, "/"+q.Bucket+"/"+q.Prefix); ok && (strings.HasPrefix(k, "p") || strings.HasPrefix(k, "q") || strings.HasPrefix(k, "x")) {
@@ -90,7 +114,9 @@ func measureScale(t *testing.T, size int64, settled bool) {
 			}
 			r.Body = byteMeter{r.Body, &sent}
 		}
+		started := time.Now()
 		forward.ServeHTTP(w, r)
+		record("proxy_ns", time.Since(started).Nanoseconds())
 	}))
 	defer proxy.Close()
 	q.Endpoint = proxy.Listener.Addr().String()
@@ -102,6 +128,11 @@ func measureScale(t *testing.T, size int64, settled bool) {
 	defer meter(stopMeter)
 	measure := func(name string) {
 		t.Helper()
+		obsMu.Lock()
+		clear(sums)
+		obsMu.Unlock()
+		done := sync.OnceValue(sampleScratch(o.dir))
+		defer done()
 		meter(active)
 		start := time.Now()
 		var r core.Run
@@ -158,9 +189,23 @@ func measureScale(t *testing.T, size int64, settled bool) {
 		}
 		took := time.Since(start)
 		remote := meter(active)
+		peak := done()
+		obsMu.Lock()
+		detail, _ := json.Marshal(sums)
+		obsMu.Unlock()
+		t.Logf("tiny=%d scale=%d mode=%s scratch=%d detail=%s", tiny, size, name, peak, detail)
 		metrics, _ := json.Marshal([]map[string]counts{cpu, remote})
 		t.Logf("scale=%d mode=%s files=%d bytes=%d delta=%d put=%d blobs=%d local_ms=%d far_ms=%d metrics=%s", size, name, r.Files, r.Bytes, stored-previous, sent.Load(), copyRun.Bytes, local.Milliseconds(), took.Milliseconds(), metrics)
 		previous = stored
+		if tiny > 0 {
+			if int(r.Files) != tiny {
+				t.Fatal("작은 파일 누락")
+			}
+			if name == "unchanged" && sent.Load() >= int64(tiny*512) {
+				t.Fatal("전체 내용 재전송")
+			}
+			return
+		}
 		if name == "unchanged" || name == "rename" || name == "move" || name == "duplicate" || name == "patch" {
 			if sent.Load() >= size<<19 {
 				t.Error("일부 변경에 절반 이상을 보냄", name)
@@ -172,7 +217,7 @@ func measureScale(t *testing.T, size int64, settled bool) {
 	}
 	measure("first")
 	measure("unchanged")
-	if settled {
+	if settled || tiny > 0 {
 		return
 	}
 	write(big, size/2, 1)
@@ -211,4 +256,36 @@ func measureScale(t *testing.T, size int64, settled bool) {
 		}
 	}
 	t.Logf("scale=%d restored=%d", size, len(versions))
+}
+
+// 노아가 소유한 두 임시 폴더에서만 논리 크기를 표본 조사한다.
+func sampleScratch(base string) func() int64 {
+	stop := make(chan struct{})
+	result := make(chan int64, 1)
+	go func() {
+		var peak int64
+		tick := time.NewTicker(500 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			select {
+			case <-stop:
+				result <- peak
+				return
+			case <-tick.C:
+				var n int64
+				for _, dir := range []string{"tmp", "work"} {
+					_ = filepath.WalkDir(filepath.Join(base, dir), func(path string, d os.DirEntry, e error) error {
+						if e == nil && d.Type().IsRegular() {
+							if i, err := d.Info(); err == nil {
+								n += i.Size()
+							}
+						}
+						return nil
+					})
+				}
+				peak = max(n, peak)
+			}
+		}
+	}()
+	return func() int64 { close(stop); return <-result }
 }
