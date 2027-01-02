@@ -1,23 +1,17 @@
-[한국어](README.md)　/　**HackNyang**　/　Stable release
-
-# DRC · Noah · Windows x64 · Linux amd64
+# HackNyang DRC · Noah
 
 **Restore files to find out whether a backup is usable.**
 
+[Windows v0.4.1](https://github.com/hacknyang-back/Disaster-Recovery-Center-DRC/releases/tag/v0.4.1)　·　[Linux v0.6.0](https://github.com/hacknyang-back/Disaster-Recovery-Center-DRC/releases/tag/v0.6.0)　·　Windows x64 · Linux amd64　·　[한국어](README.md)
+
+**Quick start**　Choose the Windows 0.4.1 installer or ZIP. For Linux 0.6.0, extract the separate archive and run install.sh.
+
 Restore a Windows folder to a new location. On Linux, use a database drill to distinguish a completed backup from a successful recovery.
 
-[Windows](docs/windows/README.md) · [Linux](https://github.com/hacknyang-back/Disaster-Recovery-Center-DRC/blob/0d5ae0341450495a2b27c6e287b261f2e078fc9e/README.md) · [Tests](https://github.com/hacknyang-back/Disaster-Recovery-Center-DRC/blob/1948b8b8d161585053f15174a0d3e1040d6eb202/docs/windows/STATUS.md) · [History](https://github.com/hacknyang-back/Disaster-Recovery-Center-DRC/blob/1948b8b8d161585053f15174a0d3e1040d6eb202/CHANGELOG.md) · [Roadmap & gaps](https://github.com/hacknyang-back/Disaster-Recovery-Center-DRC/blob/1948b8b8d161585053f15174a0d3e1040d6eb202/ROADMAP.md)
+<p align="center"><img src="docs/img/home.png" width="620" alt="HackNyang DRC · Noah — Restore files to find out whether a backup is usable."></p>
 
-<details open>
-<summary>View screenshot · DRC · Noah · v0.4.1</summary>
-
-![DRC · Noah — Restore files to find out whether a backup is usable.](docs/img/home.png)
-
-</details>
-
-### Install & download
-
-Choose the Windows 0.4.1 installer or ZIP. For Linux 0.6.0, extract the separate archive and run install.sh.
+<details>
+<summary><strong>Files and SHA-256</strong></summary>
 
 #### [Windows v0.4.1](https://github.com/hacknyang-back/Disaster-Recovery-Center-DRC/releases/tag/v0.4.1) · 2027-01-01 UTC
 
@@ -35,10 +29,15 @@ Choose the Windows 0.4.1 installer or ZIP. For Linux 0.6.0, extract the separate
 
 [SHA256SUMS](https://github.com/hacknyang-back/Disaster-Recovery-Center-DRC/releases/download/v0.6.0/SHA256SUMS)
 
-Before opening a file, compare its SHA-256 with the GitHub release digest above.
+Before launch, compare your file’s SHA-256 with the matching value above.
 
-### Evidence & limits
+</details>
+
+<details>
+<summary><strong>Test results, limitations and development history</strong></summary>
 
 Tests covered isolated MinIO, cross-OS restores, VSS and a 120-minute run. External cloud storage and eight-hour loads remain untested.
 
-The links above document the specified release. The default branch may also describe other versions.
+[Windows](docs/windows/README.md) · [Linux](https://github.com/hacknyang-back/Disaster-Recovery-Center-DRC/blob/0d5ae0341450495a2b27c6e287b261f2e078fc9e/README.md) · [Tests](https://github.com/hacknyang-back/Disaster-Recovery-Center-DRC/blob/1948b8b8d161585053f15174a0d3e1040d6eb202/docs/windows/STATUS.md) · [History](https://github.com/hacknyang-back/Disaster-Recovery-Center-DRC/blob/1948b8b8d161585053f15174a0d3e1040d6eb202/CHANGELOG.md) · [Roadmap & gaps](https://github.com/hacknyang-back/Disaster-Recovery-Center-DRC/blob/1948b8b8d161585053f15174a0d3e1040d6eb202/ROADMAP.md)
+
+</details>
