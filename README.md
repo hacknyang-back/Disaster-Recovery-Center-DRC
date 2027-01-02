@@ -1,5 +1,52 @@
 # 노아 (Noah) · 재해복구 센터 DRC
 
+[English](README.en.md)　/　**HackNyang**　/　정식판
+
+## DRC · Noah · Windows x64 · Linux amd64
+
+**백업한 파일을 다시 열 수 있는지 복원으로 확인합니다.**
+
+Windows에서는 폴더를 새 위치에 복구하세요. Linux에서는 DB 재해 훈련으로 백업 완료와 복구 성공을 구별합니다.
+
+[Windows](docs/windows/README.md) · [Linux](https://github.com/hacknyang-back/Disaster-Recovery-Center-DRC/blob/0d5ae0341450495a2b27c6e287b261f2e078fc9e/README.md) · [검증](https://github.com/hacknyang-back/Disaster-Recovery-Center-DRC/blob/1948b8b8d161585053f15174a0d3e1040d6eb202/docs/windows/STATUS.md) · [개발 기록](https://github.com/hacknyang-back/Disaster-Recovery-Center-DRC/blob/1948b8b8d161585053f15174a0d3e1040d6eb202/CHANGELOG.md) · [계획·남은 검증](https://github.com/hacknyang-back/Disaster-Recovery-Center-DRC/blob/1948b8b8d161585053f15174a0d3e1040d6eb202/ROADMAP.md)
+
+<details>
+<summary>화면 보기 · DRC · Noah · v0.4.1</summary>
+
+![DRC · Noah — 백업한 파일을 다시 열 수 있는지 복원으로 확인합니다.](docs/img/home.png)
+
+</details>
+
+### 설치와 다운로드
+
+Windows 0.4.1은 설치 파일 또는 ZIP을 선택합니다. Linux 0.6.0은 별도 압축을 풀고 install.sh를 사용합니다.
+
+#### [Windows v0.4.1](https://github.com/hacknyang-back/Disaster-Recovery-Center-DRC/releases/tag/v0.4.1) · 2027-01-01 UTC
+
+- [noah-0.4.1-windows-amd64.zip](https://github.com/hacknyang-back/Disaster-Recovery-Center-DRC/releases/download/v0.4.1/noah-0.4.1-windows-amd64.zip)  
+  SHA-256 `c0560dda3a7d0c7733423cbb3510c83f014bbef5020441171ef9aa3c0528b70c`
+- [noah-setup-0.4.1.exe](https://github.com/hacknyang-back/Disaster-Recovery-Center-DRC/releases/download/v0.4.1/noah-setup-0.4.1.exe)  
+  SHA-256 `8799f898fea12da07510ad3f0ed86fc615215b149d2e26e9da20506b6cd73b26`
+
+[SHA256SUMS-windows](https://github.com/hacknyang-back/Disaster-Recovery-Center-DRC/releases/download/v0.4.1/SHA256SUMS-windows)
+
+#### [Linux v0.6.0](https://github.com/hacknyang-back/Disaster-Recovery-Center-DRC/releases/tag/v0.6.0) · 2026-12-27 UTC
+
+- [noah-0.6.0-linux-amd64.tar.gz](https://github.com/hacknyang-back/Disaster-Recovery-Center-DRC/releases/download/v0.6.0/noah-0.6.0-linux-amd64.tar.gz)  
+  SHA-256 `ed035a3e33740a458bd0d38dfbb9fd0c02b6e3f8ee611ca5cfed2a0b2c67d9c6`
+
+[SHA256SUMS](https://github.com/hacknyang-back/Disaster-Recovery-Center-DRC/releases/download/v0.6.0/SHA256SUMS)
+
+실행 전 파일별 SHA-256을 위 GitHub 릴리스 값과 대조하세요.
+
+### 확인한 범위와 한계
+
+격리 MinIO와 두 OS 간 복원, VSS, 120분 시험 기록이 있습니다. 실제 외부 클라우드나 8시간 부하는 미확인입니다.
+
+위 근거는 링크한 발행판 기준입니다. 아래에는 기본 브랜치의 상세 사용법과 이전 판의 기록이 포함될 수 있습니다.
+
+---
+
 백업은 많이들 합니다. 그런데 그 백업으로 **정말 되살아나는지** 해 본 사람은 적습니다.
 노아는 폴더와 DB(PostgreSQL, MariaDB, MySQL)를 백업한 다음, 그 사본을 떼어 놓은 자리에 **실제로 되살려 보고** 원본 기록과 하나씩 견줍니다. DB는 정말로 켜서 줄마다 봅니다. 모두 같았을 때만 초록색입니다. 해 보지 않았으면 "모름"이라고 씁니다.
 
