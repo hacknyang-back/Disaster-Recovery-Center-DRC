@@ -1,3 +1,51 @@
+# HackNyang DRC · Noah · 노아
+
+**백업한 파일을 다시 열 수 있는지 복원으로 확인합니다.**
+
+[Windows v0.4.1](https://github.com/hacknyang-back/Disaster-Recovery-Center-DRC/releases/tag/v0.4.1)　·　[Linux v0.6.0](https://github.com/hacknyang-back/Disaster-Recovery-Center-DRC/releases/tag/v0.6.0)　·　Windows x64 · Linux amd64　·　[English](README.en.md)
+
+**빠른 시작**　Windows 0.4.1은 설치 파일 또는 ZIP을 선택합니다. Linux 0.6.0은 별도 압축을 풀고 install.sh를 사용합니다.
+
+Windows에서는 폴더를 새 위치에 복구하세요. Linux에서는 DB 재해 훈련으로 백업 완료와 복구 성공을 구별합니다.
+
+<p align="center"><img src="docs/img/home.png" width="620" alt="HackNyang DRC · Noah · 노아 — 백업한 파일을 다시 열 수 있는지 복원으로 확인합니다."></p>
+
+<details>
+<summary><strong>설치 파일과 SHA-256</strong></summary>
+
+#### [Windows v0.4.1](https://github.com/hacknyang-back/Disaster-Recovery-Center-DRC/releases/tag/v0.4.1) · 2027-01-01 UTC
+
+- [noah-0.4.1-windows-amd64.zip](https://github.com/hacknyang-back/Disaster-Recovery-Center-DRC/releases/download/v0.4.1/noah-0.4.1-windows-amd64.zip)  
+  SHA-256 `c0560dda3a7d0c7733423cbb3510c83f014bbef5020441171ef9aa3c0528b70c`
+- [noah-setup-0.4.1.exe](https://github.com/hacknyang-back/Disaster-Recovery-Center-DRC/releases/download/v0.4.1/noah-setup-0.4.1.exe)  
+  SHA-256 `8799f898fea12da07510ad3f0ed86fc615215b149d2e26e9da20506b6cd73b26`
+
+[SHA256SUMS-windows](https://github.com/hacknyang-back/Disaster-Recovery-Center-DRC/releases/download/v0.4.1/SHA256SUMS-windows)
+
+#### [Linux v0.6.0](https://github.com/hacknyang-back/Disaster-Recovery-Center-DRC/releases/tag/v0.6.0) · 2026-12-27 UTC
+
+- [noah-0.6.0-linux-amd64.tar.gz](https://github.com/hacknyang-back/Disaster-Recovery-Center-DRC/releases/download/v0.6.0/noah-0.6.0-linux-amd64.tar.gz)  
+  SHA-256 `ed035a3e33740a458bd0d38dfbb9fd0c02b6e3f8ee611ca5cfed2a0b2c67d9c6`
+
+[SHA256SUMS](https://github.com/hacknyang-back/Disaster-Recovery-Center-DRC/releases/download/v0.6.0/SHA256SUMS)
+
+실행 전 받은 파일의 SHA-256을 위 값과 대조하세요.
+
+</details>
+
+<details>
+<summary><strong>검증 결과와 한계 · 개발 기록</strong></summary>
+
+격리 MinIO와 두 OS 간 복원, VSS, 120분 시험 기록이 있습니다. 실제 외부 클라우드나 8시간 부하는 미확인입니다.
+
+[Windows](docs/windows/README.md) · [Linux](https://github.com/hacknyang-back/Disaster-Recovery-Center-DRC/blob/0d5ae0341450495a2b27c6e287b261f2e078fc9e/README.md) · [검증](https://github.com/hacknyang-back/Disaster-Recovery-Center-DRC/blob/1948b8b8d161585053f15174a0d3e1040d6eb202/docs/windows/STATUS.md) · [개발 기록](https://github.com/hacknyang-back/Disaster-Recovery-Center-DRC/blob/1948b8b8d161585053f15174a0d3e1040d6eb202/CHANGELOG.md) · [계획·남은 검증](https://github.com/hacknyang-back/Disaster-Recovery-Center-DRC/blob/1948b8b8d161585053f15174a0d3e1040d6eb202/ROADMAP.md)
+
+</details>
+
+---
+
+> **상세 사용법과 개발 기록**
+
 # 노아 (Noah) · 재해복구 센터 DRC
 
 백업은 많이들 합니다. 그런데 그 백업으로 **정말 되살아나는지** 해 본 사람은 적습니다.
